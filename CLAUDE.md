@@ -38,7 +38,10 @@
   every key of a chunk but the last carries `pasted`, so a one-line prompt can tell a newline
   inside a paste from the enter that ends the chunk; the last key of a chunk is never marked,
   or a fast typist loses their enter. A masked prompt keeps a pasted newline, so a private
-  key pastes whole.
+  key pastes whole. Outside the composer a chunk is replayed key by key, so a paste
+  there is caught first (`isPasteChunk`, three different characters): in the sidebar it
+  goes to the composer, and where no text goes it goes nowhere — a dropped path once
+  made threads with its `n` and archived them with its `x`, and a `y` answers an approval.
   Test the TUI in tmux with small delays between `send-keys`, and capture with
   `tmux capture-pane -p -e` to see colours.
 - A dropped file is read on the machine the *client* runs on, and its bytes go inline over the

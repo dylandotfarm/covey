@@ -2445,6 +2445,22 @@ export function App({ store }: { store: Store }) {
     // `input` and never `rawInput`: the terminal's own window reports have
     // already been taken out of it, and one left in would be run as a command.
     if (termOpen && input.length > 1 && !special) { handleTerminalKey(input, rawKey); return; }
+    // A paste where a bare letter is a command is never replayed as keys: a
+    // dropped path held an `n` and an `x`, and the sidebar made a thread and
+    // archived one. In the sidebar the paste goes to the composer, which is
+    // where the reader meant the file to go. Where no text goes, it goes
+    // nowhere, and an approval is one of those places — a `y` in a path would
+    // allow the tool call.
+    if (input.length > 1 && !special && !editing && Ed.isPasteChunk(input) && !takesText()) {
+      if (state.focus === "sidebar" && !state.overlay && !pending && state.view) {
+        store.setFocus("composer");
+        pasteText(input);
+      } else {
+        const why = state.overlay ? "this panel takes no text" : pending ? "answer the request first" : "open a thread first";
+        store.notify(`covey did not use the paste: ${why}`, "warning");
+      }
+      return;
+    }
     if (input.length > 1 && !special && !(editing && !/^[\r\n]+$/.test(input))) {
       // `pasted` marks a key with more of its chunk behind it. The last
       // character of a chunk is never marked: whatever ends a chunk is the
@@ -2468,6 +2484,17 @@ export function App({ store }: { store: Store }) {
     }
     handleKey(input, rawKey);
   });
+
+  /**
+   * Whether the keys go to a field that takes text, where a paste is text and
+   * replays as text: a prompt, a pick's filter, the palette, or the answer to
+   * a question.
+   */
+  function takesText(): boolean {
+    const ov = state.overlay;
+    if (ov) return ov.kind === "input" || ov.kind === "pick" || ov.kind === "palette";
+    return state.focus === "composer" && pending?.kind === "question";
+  }
 
   function handleKey(input: string, key: any) {
     // quit
