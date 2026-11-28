@@ -58,6 +58,24 @@ export function normalisePaste(s: string): string {
   return s.replace(/\r\n?/g, "\n").replace(/\t/g, " ".repeat(TAB_WIDTH));
 }
 
+/**
+ * Whether a chunk that arrived outside the composer is a paste and not keys.
+ *
+ * Ink hands a batch of fast keys and a paste to `useInput` as one string, and
+ * covey replays a batch key by key wherever a bare letter is a command. A
+ * dropped file arrives as a paste of its path, so in the sidebar the path
+ * `/tmp/next.png` was an `n` that made a thread and an `x` that archived one.
+ *
+ * Covey asks for no bracketed paste, so the chunk carries no mark, and the
+ * test is the shape of the chunk. A held key repeats one character, and a
+ * reader who types two keys inside one paint makes a chunk of two. Three
+ * different characters inside one read is a paste: a person cannot type that
+ * fast, and every path has more than three.
+ */
+export function isPasteChunk(chunk: string): boolean {
+  return new Set(chunk).size >= 3;
+}
+
 // ---------------------------------------------------------------------------
 // Wrapping
 // ---------------------------------------------------------------------------

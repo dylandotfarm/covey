@@ -2438,13 +2438,35 @@ export function App({ store }: { store: Store }) {
     // `editing` is the composer taking text. The shell takes text too, and
     // not through the composer's rules: a paste there is a chip (#128) and a
     // paste at a shell prompt is the command.
-    const editing = state.focus === "composer" && !state.overlay && !termOpen && !pending;
+    //
+    // The focus is read from the store and not from this render: a paste in
+    // the sidebar moves it, and a terminal can write one dropped path in two
+    // reads (#130). The second half can arrive before React paints the move,
+    // and a tail read against the old focus is sidebar keys again.
+    const focus = store.getState().focus;
+    const editing = focus === "composer" && !state.overlay && !termOpen && !pending;
     // A chunk the shell is to have goes in whole. Replayed key by key it would
     // paint once per character, which for a pasted command line is the whole
     // frame budget spent on a paste the reader cannot read mid-flight anyway.
     // `input` and never `rawInput`: the terminal's own window reports have
     // already been taken out of it, and one left in would be run as a command.
     if (termOpen && input.length > 1 && !special) { handleTerminalKey(input, rawKey); return; }
+    // A paste where a bare letter is a command is never replayed as keys: a
+    // dropped path held an `n` and an `x`, and the sidebar made a thread and
+    // archived one. In the sidebar the paste goes to the composer, which is
+    // where the reader meant the file to go. Where no text goes, it goes
+    // nowhere, and an approval is one of those places — a `y` in a path would
+    // allow the tool call.
+    if (input.length > 1 && !special && !editing && Ed.isPasteChunk(input) && !takesText()) {
+      if (focus === "sidebar" && !state.overlay && !pending && state.view) {
+        store.setFocus("composer");
+        pasteText(input);
+      } else {
+        const why = state.overlay ? "this panel takes no text" : pending ? "answer the request first" : "open a thread first";
+        store.notify(`covey did not use the paste: ${why}`, "warning");
+      }
+      return;
+    }
     if (input.length > 1 && !special && !(editing && !/^[\r\n]+$/.test(input))) {
       // `pasted` marks a key with more of its chunk behind it. The last
       // character of a chunk is never marked: whatever ends a chunk is the
@@ -2468,6 +2490,17 @@ export function App({ store }: { store: Store }) {
     }
     handleKey(input, rawKey);
   });
+
+  /**
+   * Whether the keys go to a field that takes text, where a paste is text and
+   * replays as text: a prompt, a pick's filter, the palette, or the answer to
+   * a question.
+   */
+  function takesText(): boolean {
+    const ov = state.overlay;
+    if (ov) return ov.kind === "input" || ov.kind === "pick" || ov.kind === "palette";
+    return store.getState().focus === "composer" && pending?.kind === "question";
+  }
 
   function handleKey(input: string, key: any) {
     // quit
@@ -2549,7 +2582,8 @@ export function App({ store }: { store: Store }) {
       store.setFocus(sidebarVisible && state.focus === "composer" ? "sidebar" : "composer");
       return;
     }
-    if (state.focus === "sidebar") return handleSidebarKey(input, key);
+    // The store's focus and not this render's, for the reason `useInput` gives.
+    if (store.getState().focus === "sidebar") return handleSidebarKey(input, key);
     return handleComposerKey(input, key);
   }
 
