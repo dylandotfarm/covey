@@ -2438,7 +2438,13 @@ export function App({ store }: { store: Store }) {
     // `editing` is the composer taking text. The shell takes text too, and
     // not through the composer's rules: a paste there is a chip (#128) and a
     // paste at a shell prompt is the command.
-    const editing = state.focus === "composer" && !state.overlay && !termOpen && !pending;
+    //
+    // The focus is read from the store and not from this render: a paste in
+    // the sidebar moves it, and a terminal can write one dropped path in two
+    // reads (#130). The second half can arrive before React paints the move,
+    // and a tail read against the old focus is sidebar keys again.
+    const focus = store.getState().focus;
+    const editing = focus === "composer" && !state.overlay && !termOpen && !pending;
     // A chunk the shell is to have goes in whole. Replayed key by key it would
     // paint once per character, which for a pasted command line is the whole
     // frame budget spent on a paste the reader cannot read mid-flight anyway.
@@ -2452,7 +2458,7 @@ export function App({ store }: { store: Store }) {
     // nowhere, and an approval is one of those places — a `y` in a path would
     // allow the tool call.
     if (input.length > 1 && !special && !editing && Ed.isPasteChunk(input) && !takesText()) {
-      if (state.focus === "sidebar" && !state.overlay && !pending && state.view) {
+      if (focus === "sidebar" && !state.overlay && !pending && state.view) {
         store.setFocus("composer");
         pasteText(input);
       } else {
@@ -2493,7 +2499,7 @@ export function App({ store }: { store: Store }) {
   function takesText(): boolean {
     const ov = state.overlay;
     if (ov) return ov.kind === "input" || ov.kind === "pick" || ov.kind === "palette";
-    return state.focus === "composer" && pending?.kind === "question";
+    return store.getState().focus === "composer" && pending?.kind === "question";
   }
 
   function handleKey(input: string, key: any) {
@@ -2576,7 +2582,8 @@ export function App({ store }: { store: Store }) {
       store.setFocus(sidebarVisible && state.focus === "composer" ? "sidebar" : "composer");
       return;
     }
-    if (state.focus === "sidebar") return handleSidebarKey(input, key);
+    // The store's focus and not this render's, for the reason `useInput` gives.
+    if (store.getState().focus === "sidebar") return handleSidebarKey(input, key);
     return handleComposerKey(input, key);
   }
 
