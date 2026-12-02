@@ -264,7 +264,7 @@ five and six days earlier, which is the whole argument for having it.
   plain data and a picker here reads the same list.
 - **The painted line list and the hit test read one array.** `Screen::cells` is
   that array. Keep two copies of it and a click lands on the row above the one
-  under the pointer — the same rule `App.tsx` follows for the sidebar.
+  under the pointer — the same rule the TUI's `app/model.ts` follows for the sidebar.
 - **A placement owns its cells.** Do not write over a media rectangle and do not
   expect the renderer to blend with what is under it.
 - **Everything a daemon says goes through the queue.** If you find yourself

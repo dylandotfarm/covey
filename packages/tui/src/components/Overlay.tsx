@@ -18,7 +18,7 @@ export function OverlayView({ overlay, cursor, filter, checked, width, height, u
   // Rendered in place of the transcript (not floated): Ink cannot paint an
   // opaque background under an absolutely positioned box.
   const frame = (title: string, body: React.ReactNode, footer: string) => (
-    /* `100%`, not `width`: see the root box in `App.tsx`. */
+    /* `100%`, not `width`: see the root box in `app/view.tsx`. */
     <Box flexDirection="column" width="100%" height={height} alignItems="center" paddingTop={Math.max(0, Math.floor((height - maxRows - 6) / 2))}>
       {/* `maxWidth` as well as `width`, because this box is a cross-axis item
           and flex-shrink does not reach it: `w` is worked out from the `width`

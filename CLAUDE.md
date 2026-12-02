@@ -31,7 +31,7 @@
   starts may inherit it: the daemon spawns the Claude sessions, and a command such as
   `npm install` under `NODE_ENV=production` installs without the devDependencies and says
   nothing. `clientEnv.test.ts` and `nodeEnv.test.ts` hold both halves.
-- Ink 7 batches fast keystrokes and pastes into one `useInput` call; `App.tsx` splits them.
+- Ink 7 batches fast keystrokes and pastes into one `useInput` call; `onInput` in `app/keys.ts` splits them.
   Two rules come out of that, and #128 is what happens without them. A handler that runs
   inside one chunk sees state from the render before it, so the overlay's field is read from
   `ovFilterRef`, never from `ovFilter` — write both, decide on the ref, paint the state. And
@@ -163,7 +163,7 @@
   `q=2`, because the terminal's answer would arrive on stdin and `useInput` would read it
   as typing — which is also why every `CSI … t` the terminal writes back, covey's own
   cell size answer and the window reports some terminals send unasked, is taken out in
-  `App.tsx` (`takeWindowReports`) before the mouse parse. Match one whole and you match
+  `app/keys.ts` (`takeWindowReports`) before the mouse parse. Match one whole and you match
   nothing: ink splits a chunk into one event per escape sequence and then drops that
   event's *leading* escape, so the answer arrives as `[6;34;16t`, and the guard that
   wanted the escape put thirty-eight of them in a reader's composer. It is read from
@@ -505,6 +505,21 @@
   needs no ctrl fallback, unlike covey's cmd bindings: under the kitty protocol it is
   codepoint 96 with ctrl, and without it the terminal sends a bare NUL that Ink's legacy
   parser turns into `String.fromCharCode(0 + 96)` — the backtick either way.
+- `components/App.tsx` is a shell of a few lines. `app/model.ts` builds the model of one
+  render (`useAppModel`, a chain of hooks called in a fixed order, so every effect runs
+  where it ran when they were one function), and every handler in `src/app` is a plain
+  function that takes that model as `app` first. A handler reads the model of the render
+  that made it, which is what a closure inside `App()` read — so a callback an overlay
+  holds still sees the state of the render that opened it, and a value that must be read
+  *now* comes from `store.getState()` or a ref, as before. `app/view.tsx` paints, with
+  plain functions and never new components, so the React tree stays one level deep.
+  Add a handler to the module of its area, not back into `App()`.
+- `pnpm run check:code` (`scripts/check-code.mjs`) holds two rules over every `.ts` and
+  `.tsx` file: a function has 80 lines or less, with its closures counted, and no `any`.
+  It is a ratchet over `scripts/check-code-baseline.json`, which records the breaks that
+  were in the code before the check: a new break fails, a recorded one that grows fails,
+  and one that shrinks fails until `--update` writes the lower number down. Never raise a
+  number in that file to make a change pass; split the function.
 - Ink cannot paint under `position="absolute"`; overlays render in place of the transcript.
 - A paint is the client's dearest act — 30–45 ms of its one thread on this project's
   Pi, at 120×45 with a 200-item transcript — and the keyboard waits behind it. So the
@@ -528,7 +543,7 @@
   level of detail: `prefs.theme`, no command carries it, no daemon hears it. Two things
   follow. Never read a colour into a module-level constant; it would freeze at the theme
   the process started in. And anything that memoises painted lines — `ItemLines`, the
-  `useMemo`s in `App.tsx` — has to watch `themeGeneration()`, because an item does not
+  `useMemo`s in `app/model.ts` — has to watch `themeGeneration()`, because an item does not
   change when the colours do, and a frame repainted around a stale transcript is what that
   number exists to prevent. `theme.test.ts` measures every theme, not just the default:
   a palette that fails the contrast rules is one a reader cannot use.
@@ -546,7 +561,7 @@
   drags the screen away from the reader again (#114). A count of 0 is "follow the bottom"
   and has no anchor.
 - Screen rows are not row indices: the sidebar puts a blank line above each top-level
-  row after the first and windows a long tree. `sidebar.ts` builds the painted line list and `App.tsx` gives
+  row after the first and windows a long tree. `sidebar.ts` builds the painted line list and `app/model.ts` gives
   the same array to the renderer and to the mouse hit test — change both or neither.
   **The window is the reader's, and the cursor pulls it only when the cursor moves**
   (#204). It was the other way for a year — `sidebarCells` centred the list on the
@@ -706,7 +721,7 @@
   that has branches but no *default* is not that case: `remoteDefaultRef` falls back to
   main and then master, and that clone stands.
 - A notice is the only channel a failure has, and it lives on the title bar's one row.
-  So it is measured before it is painted (`barNotice` in `App.tsx`): an error or a
+  So it is measured before it is painted (`computeTitleBar` in `app/view.tsx`): an error or a
   warning takes the whole bar and the title steps aside, and what will not fit goes from
   the *middle* (`elide`), because a line reads "what failed: why" and the repository's
   name alone can be fifty columns. Never hand that row an unbounded `Text` — Ink wraps it

@@ -519,7 +519,7 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
       //
       // `media` marks the row as well (#163), so a plain click paints the
       // picture over the transcript on a terminal that can. The mark is set
-      // whether or not this terminal can paint: `App.tsx` decides that, and a
+      // whether or not this terminal can paint: `app/preview.ts` decides that, and a
       // click that cannot paint says so rather than doing nothing.
       for (const f of item.files ?? []) {
         const link = threadFileUri(item.threadId, f.path, o.links);

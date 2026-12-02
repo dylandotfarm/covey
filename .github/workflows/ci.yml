@@ -22,6 +22,11 @@ jobs:
       # crates — see scripts/crate-age.mjs.
       - name: dependency age policy (7 days), crates
         run: node scripts/crate-age.mjs check
+      # A function has 80 lines or less, and the code does not use `any`. The
+      # check is a ratchet over scripts/check-code-baseline.json, which records
+      # each break that was in the code before the check existed.
+      - name: function length and any
+        run: node scripts/check-code.mjs
       - run: pnpm run build
       - run: pnpm test
   # The Rust desktop client (issue #142). Its own job because it is its own

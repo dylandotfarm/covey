@@ -164,7 +164,7 @@ export type Overlay =
    * different thing on the screen: a line saying covey is fetching, the rows the
    * terminal paints the picture over, and the sentence saying which of the four
    * things went wrong. `id`, `cols` and `rows` are the terminal's own: the
-   * picture is already in the terminal by the time they are set, and `App.tsx`
+   * picture is already in the terminal by the time they are set, and `app/model.ts`
    * forgets it again when this overlay closes.
    */
   | {

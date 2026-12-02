@@ -55,7 +55,7 @@ export function inkOptions(store: Store): RenderOptions {
     // `reportEventTypes` is what makes modified special keys (cmd+delete,
     // alt+arrows) parse with the right modifier — without it they fall back to
     // the legacy CSI form, where Ink folds super into meta. It also turns on
-    // key *release* events, which App.tsx has to drop or every key doubles.
+    // key *release* events, which `app/keys.ts` has to drop or every key doubles.
     kittyKeyboard: { mode: "auto", flags: ["disambiguateEscapeCodes", "reportEventTypes"] },
   };
 }

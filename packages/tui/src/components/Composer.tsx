@@ -73,7 +73,7 @@ export function Composer({ thread, value, cursor, focused, width, pending, machi
   // from the right, where the machine's name is.
   const limitReset = limit && width > 70 ? limitResetLabel(limit, now) : null;
   return (
-    /* `100%`, not `width`: see the root box in `App.tsx`. The width prop is
+    /* `100%`, not `width`: see the root box in `app/view.tsx`. The width prop is
        still what the editor wraps to; this box has to be the width the terminal
        really is, because a frame is painted from it before React has caught up
        with a resize. */

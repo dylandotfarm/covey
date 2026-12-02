@@ -63,7 +63,7 @@ async function paint(width: number, height: number, keys: string[]): Promise<str
 /**
  * The panes a reader meets. Each is a pane the panel paints whole, measured
  * against the note as it stands; the first is an 80x30 terminal, which is what
- * `App.tsx` hands the overlay as `mainW` and `transcriptH`.
+ * `app/view.tsx` hands the overlay as `mainW` and `transcriptH`.
  */
 const PANES: [number, number, number][] = [[50, 24, 8], [50, 22, 6], [46, 20, 2], [70, 24, 20], [90, 18, 8]];
 
