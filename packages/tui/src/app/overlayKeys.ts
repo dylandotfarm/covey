@@ -1,7 +1,7 @@
 import { USAGE_WINDOWS, type PickOption } from "../store.js";
 import { filterOptions } from "../components/Overlay.js";
 import { type UsageGroupBy } from "@covey/protocol";
-import type { AppCtx } from "./model.js";
+import type { AppCtx, AppKey } from "./model.js";
 import { handleMediaKey } from "./preview.js";
 import { handleRunKey } from "./runs.js";
 import { handleSecretsKey } from "./secrets.js";
@@ -9,7 +9,7 @@ import { handleSecretsKey } from "./secrets.js";
 /** What `g` cycles through in the usage overlay. */
 const USAGE_GROUPINGS: UsageGroupBy[] = ["thread", "project", "model", "machine"];
 
-export function handleOverlayKey(app: AppCtx, input: string, key: any) {
+export function handleOverlayKey(app: AppCtx, input: string, key: AppKey) {
   const { ovCursor, ovFilterRef, ovToggle, setOvCursor, setOvFilter, setOvToggle, state, store } = app;
   const ov = state.overlay!;
   if (key.escape) {

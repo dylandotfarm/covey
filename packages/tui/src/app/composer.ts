@@ -4,11 +4,11 @@ import { tagSpanAt, cutTag } from "../attachments.js";
 import { stepHistory, sentMessages } from "../history.js";
 import { acceptCommand } from "../commands.js";
 import { acceptMention } from "../mentions.js";
-import type { AppCtx } from "./model.js";
+import type { AppCtx, AppKey } from "./model.js";
 import { handleEscape } from "./keys.js";
 import { chipTags, pasteClipboard } from "./paste.js";
 
-export function handleComposerKey(app: AppCtx, input: string, key: any) {
+export function handleComposerKey(app: AppCtx, input: string, key: AppKey) {
   const { answerDraft, answersGiven, caret, draft, editorRows, menu, pending, questionCursor, setAnswerDraft, setAnswersGiven, setCaret, setDraft, setMenuClosed, setMenuIndex, setQuestionCursor, setWalk, state, store, walk } = app;
   const running = state.view?.thread?.latestTurn?.state === "running";
   // While the `/` menu is open it takes the keys that mean "choose", and

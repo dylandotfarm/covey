@@ -4,7 +4,7 @@ import { OPEN_GESTURE } from "./shared.js";
 import { truncate } from "../lines.js";
 import { threadFileUri } from "../links.js";
 import { loadPreview, nextImageId } from "../mediaView.js";
-import type { AppCtx } from "./model.js";
+import type { AppCtx, AppKey } from "./model.js";
 
 /**
  * Paint one of a thread's files over the transcript (#163).
@@ -78,7 +78,7 @@ export function showMedia(app: AppCtx, files: MediaRef[], at: number) {
  * and the count beside the name is what says there is no more to see. `h`
  * and `l` come along because the rest of covey's overlays take them.
  */
-export function handleMediaKey(app: AppCtx, ov: Overlay & { kind: "media" }, input: string, key: any) {
+export function handleMediaKey(app: AppCtx, ov: Overlay & { kind: "media" }, input: string, key: AppKey) {
   const step = key.leftArrow || key.upArrow || input === "h" || input === "k" ? -1
     : key.rightArrow || key.downArrow || input === "l" || input === "j" ? 1
     : 0;

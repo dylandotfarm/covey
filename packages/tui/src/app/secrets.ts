@@ -1,6 +1,6 @@
 import { type Overlay, groupOfProject, type SidebarRow, secretPanelKeys } from "../store.js";
 import { secretKeyError } from "@covey/protocol";
-import type { AppCtx } from "./model.js";
+import type { AppCtx, AppKey } from "./model.js";
 
 export function backToSecrets(app: AppCtx, ov: Extract<Overlay, { kind: "secrets" }>, at: number) {
   const { setOvCursor, setOvFilter, store } = app; store.setOverlay(ov); setOvFilter(""); setOvCursor(at); }
@@ -50,7 +50,7 @@ export function openSecrets(app: AppCtx, row: SidebarRow) {
  * A value is never read back, because covey keeps no way to read one: enter
  * writes a new value over the old, it does not edit it.
  */
-export function handleSecretsKey(app: AppCtx, ov: Extract<Overlay, { kind: "secrets" }>, input: string, key: any) {
+export function handleSecretsKey(app: AppCtx, ov: Extract<Overlay, { kind: "secrets" }>, input: string, key: AppKey) {
   const { openInput, openPick, openSecretInput, ovCursor, setOvCursor, state, store } = app;
   const keys = secretPanelKeys(state, ov);
   const at = Math.min(ovCursor, Math.max(0, keys.length - 1));

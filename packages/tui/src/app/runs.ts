@@ -3,7 +3,7 @@ import { type RunTask, type Run, type RunMember, runMemberStateLabel, type RunMe
 import { truncate } from "../lines.js";
 import { projectPool } from "@covey/client";
 import { type Overlay, type PickOption, machineFleet } from "../store.js";
-import type { AppCtx } from "./model.js";
+import type { AppCtx, AppKey } from "./model.js";
 import { project } from "./projects.js";
 
 /** The states the operator sets by hand in the run panel, in `t`'s order. */
@@ -72,7 +72,7 @@ export function backToRun(app: AppCtx, ov: Extract<Overlay, { kind: "run" }>, at
  * under the cursor and the row a key acts on are the same array — the same
  * rule the sidebar and the browser follow.
  */
-export function handleRunKey(app: AppCtx, ov: Extract<Overlay, { kind: "run" }>, input: string, key: any) {
+export function handleRunKey(app: AppCtx, ov: Extract<Overlay, { kind: "run" }>, input: string, key: AppKey) {
   const { openInput, openPick, ovCursor, setOvCursor, store } = app;
   const run = store.run(ov.machine, ov.runId);
   if (!run) { store.setOverlay(null); return; }

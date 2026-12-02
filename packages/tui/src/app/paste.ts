@@ -168,8 +168,8 @@ export async function sendLarge(app: AppCtx, threadId: string, base: string, lar
         said = now;
         store.notify(uploadingLabel(f.name, sent, total));
       }));
-    } catch (e: any) {
-      store.notify(e?.message ?? String(e), "error");
+    } catch (e) {
+      store.notify((e as { message?: string } | null)?.message ?? String(e), "error");
     } finally {
       // Whatever happened: a file nothing is carrying must be droppable
       // again, or one failure would refuse that path for the session.

@@ -1,3 +1,4 @@
+import type { UserMessageItem } from "@covey/protocol";
 import { type Key } from "ink";
 import { appendFileSync } from "node:fs";
 import { takeWindowReports } from "../media.js";
@@ -5,7 +6,7 @@ import { parseMouse } from "../mouse.js";
 import * as Ed from "../editor.js";
 import { PERMISSION_CYCLE } from "./shared.js";
 import { rewindAction } from "../rewind.js";
-import type { AppCtx } from "./model.js";
+import type { AppCtx, AppKey } from "./model.js";
 import { expandLastTool, handleMouse, scrollPane, stopDragScroll } from "./pointer.js";
 import { pasteText } from "./paste.js";
 import { handleOverlayKey } from "./overlayKeys.js";
@@ -115,7 +116,7 @@ export function takesText(app: AppCtx): boolean {
   return store.getState().focus === "composer" && pending?.kind === "question";
 }
 
-export function handleKey(app: AppCtx, input: string, key: any) {
+export function handleKey(app: AppCtx, input: string, key: AppKey) {
   const { draft, exit, menu, pane, quitArmed, quitTimer, setCaret, setDraft, setQuitArmed, sidebarVisible, state, store, termOpen, transcriptH } = app;
   // quit
   if (key.ctrl && input === "c") {
@@ -210,7 +211,7 @@ export function handleKey(app: AppCtx, input: string, key: any) {
  * takes shift and the page keys and leaves the bare arrows to the history,
  * because at a prompt ↑ means "what did I just run" in every shell there is.
  */
-export function handleTerminalKey(app: AppCtx, input: string, key: any) {
+export function handleTerminalKey(app: AppCtx, input: string, key: AppKey) {
   const { state, store, transcriptH } = app;
   const term = state.terminal!;
   // The pane's own key, and esc, both put the transcript back. Neither ends
@@ -304,11 +305,11 @@ export function handleEscape(app: AppCtx) {
 export function openRewind(app: AppCtx) {
   const { openPick, state, store } = app;
   const t = state.view?.thread;
-  const turns = [...(state.view?.items.values() ?? [])].filter((i) => i.kind === "user" && i.turnId && !i.queued && !i.folded).sort((a, b) => b.seq - a.seq);
+  const turns = [...(state.view?.items.values() ?? [])].filter((i): i is UserMessageItem => i.kind === "user" && !!i.turnId && !i.queued && !i.folded).sort((a, b) => b.seq - a.seq);
   if (!t || turns.length === 0) return store.notify("no turns to revert", "error");
-  return openPick("Revert to before which turn?", turns.map((u) => ({ id: u.turnId!, label: (u as any).text.split("\n")[0].slice(0, 70), hint: new Date(u.createdAt).toLocaleTimeString() })), (turnId) => {
+  return openPick("Revert to before which turn?", turns.map((u) => ({ id: u.turnId!, label: u.text.split("\n")[0]!.slice(0, 70), hint: new Date(u.createdAt).toLocaleTimeString() })), (turnId) => {
     const u = turns.find((x) => x.turnId === turnId)!;
-    openPick(`Revert files and conversation to before "${(u as any).text.slice(0, 40)}"?`, [{ id: "no", label: "Cancel" }, { id: "yes", label: "Revert — this turn and everything after it are discarded" }], (ans) => {
+    openPick(`Revert files and conversation to before "${u.text.slice(0, 40)}"?`, [{ id: "no", label: "Cancel" }, { id: "yes", label: "Revert — this turn and everything after it are discarded" }], (ans) => {
       store.setOverlay(null);
       if (ans === "yes") void store.revertTurn(t.id, turnId);
     });

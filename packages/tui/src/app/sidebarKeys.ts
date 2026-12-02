@@ -1,11 +1,11 @@
 import { type SidebarRow, threadGroupKey, runKey, fleetRowKey, projectsArchiveKey, archiveKey, machinesKey, poolMachines, machineLabel, type PickOption } from "../store.js";
 import { DEFAULT_FLEET } from "@covey/client";
-import type { AppCtx } from "./model.js";
+import type { AppCtx, AppKey } from "./model.js";
 import { activateRow } from "./palette.js";
 import { addProject, changeBase, makeGit, moveThread, newThread } from "./projects.js";
 import { openSecrets } from "./secrets.js";
 
-export function handleSidebarKey(app: AppCtx, input: string, key: any) {
+export function handleSidebarKey(app: AppCtx, input: string, key: AppKey) {
   const { cursor, moveCursor, openInput, openPick, rows, setCursorKey, state, store } = app;
   const row = rows[cursor];
   if (key.upArrow || input === "k") return moveCursor(-1);

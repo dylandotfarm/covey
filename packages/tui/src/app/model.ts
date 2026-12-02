@@ -1,6 +1,6 @@
 import type { Store } from "../store.js";
 import { useSyncExternalStore, useState, useEffect, useRef, useMemo } from "react";
-import { useApp, useStdout } from "ink";
+import { useApp, useStdout, type Key } from "ink";
 import { type CellSize, ASSUMED_CELL, graphicsEnabled, CELL_SIZE_QUERY, kittyDelete } from "../media.js";
 import * as Ed from "../editor.js";
 import { type HistoryWalk } from "../history.js";
@@ -36,7 +36,8 @@ const PREVIEW_MS = 120;
 /** Where the last pasted chunk left the draft, and when (see `pasteSeam`). */
 export type PasteSeam = { at: number; value: string; caret: number; chip?: { from: Ed.EditState; raw: string } };
 
-export function useAppModel(store: Store) {
+/** The store, the terminal it paints into, and the size of one cell. */
+function useScreen(store: Store) {
   const state = useSyncExternalStore(store.subscribe, store.getState);
   const { exit } = useApp();
   const { stdout } = useStdout();
@@ -62,7 +63,13 @@ export function useAppModel(store: Store) {
     timer.unref?.();
     return () => { clearTimeout(timer); };
   }, [stdout, size.cols, size.rows]);
+  return { state, exit, stdout, size, setSize, cellSize };
+}
 
+type M1 = ReturnType<typeof useScreen> & { store: Store };
+
+/** The sidebar cursor and window, and the overlay's cursor and field. */
+function useOverlayState(m: M1) {
   /**
    * The sidebar cursor is a row key, not an index. The tree re-sorts under it
    * — a turn on any machine moves its thread to the top of its project — and
@@ -103,6 +110,13 @@ export function useAppModel(store: Store) {
     paintFilter(ovFilterRef.current);
   };
   const [ovToggle, setOvToggle] = useState(false);
+  return { cursorKey, setCursorKey, lastCursor, sidebarTopLine, setSidebarTopLine, ovCursor, setOvCursor, ovFilter, paintFilter, ovFilterRef, setOvFilter, ovToggle, setOvToggle };
+}
+
+type M2 = M1 & ReturnType<typeof useOverlayState>;
+
+/** The composer's draft and the state of a question being answered. */
+function useComposerState(m: M2) {
   const [draft, setDraft] = useState("");
   const [caret, setCaret] = useState(0);
   // Where the last pasted chunk left the draft, and when. A terminal can write
@@ -146,6 +160,13 @@ export function useAppModel(store: Store) {
    * draft is the person's own text — see `history.ts`.
    */
   const [walk, setWalk] = useState<HistoryWalk | null>(null);
+  return { draft, setDraft, caret, setCaret, pasteSeam, uploading, answerDraft, setAnswerDraft, questionCursor, setQuestionCursor, answersGiven, setAnswersGiven, menuIndex, setMenuIndex, menuClosed, setMenuClosed, quitArmed, setQuitArmed, quitTimer, interruptedAt, armedAt, walk, setWalk };
+}
+
+type M3 = M2 & ReturnType<typeof useComposerState>;
+
+/** What the mouse left behind: the last press, and a drag that scrolls. */
+function usePointerState(m: M3) {
   /** Transcript line the mouse went down on, so a click can fold what it hit. */
   const pressedLine = useRef<number | null>(null);
   /** The last press, so the next one can tell a double click from a click. */
@@ -159,7 +180,14 @@ export function useAppModel(store: Store) {
   const dragScroll = useRef<{ dir: number; timer: ReturnType<typeof setInterval> } | null>(null);
   /** The latest step, so the timer never calls a stale render's closure. */
   const dragStep = useRef<(dir: number) => void>(() => {});
+  return { pressedLine, clickRun, dragScroll, dragStep };
+}
 
+type M4 = M3 & ReturnType<typeof usePointerState>;
+
+/** The sidebar's rows and window, and the width left for the main pane. */
+function useFrame(m: M4) {
+  const { cursorKey, lastCursor, sidebarTopLine, size, state } = m;
   const rows = useMemo(() => sidebarRows(state), [state]);
   const cursor = cursorIndex(rows, cursorKey, lastCursor.current);
   const sidebarVisible = !state.sidebarCollapsed && size.cols >= 70;
@@ -173,6 +201,14 @@ export function useAppModel(store: Store) {
   const cellTop = sidebarTop(allCells, cursor, sidebarH, sidebarTopLine, false);
   const cells = useMemo(() => sidebarWindow(allCells, cellTop, sidebarH), [allCells, cellTop, sidebarH]);
   const mainW = size.cols - (sidebarVisible ? SIDEBAR_W : 0);
+  return { rows, cursor, sidebarVisible, sidebarH, allCells, cellTop, cells, mainW };
+}
+
+type M5 = M4 & ReturnType<typeof useFrame>;
+
+/** The composer's prefix menu, and the rows it and the composer take. */
+function useComposerMenu(m: M5) {
+  const { answerDraft, answersGiven, caret, draft, mainW, menuClosed, menuIndex, questionCursor, size, state, store } = m;
   const pending = store.pendingRequest();
   // Wrap here rather than in Composer: the box has to be sized to the wrapped
   // row count, so both need the same answer.
@@ -214,6 +250,14 @@ export function useAppModel(store: Store) {
     + (menu ? menuHeight(menu) : 0);
   const transcriptH = Math.max(3, size.rows - composerRows - 2 - 1);
   const questionUi = useMemo(() => ({ cursor: questionCursor, answered: answersGiven }), [questionCursor, answersGiven]);
+  return { pending, editorRows, maxEditorRows, composerActive, token, mention, mentionDirPath, listing, commandItems, mentionItems, menuKind, menuItems, menu, composerRows, transcriptH, questionUi };
+}
+
+type M6 = M5 & ReturnType<typeof useComposerMenu>;
+
+/** The transcript's lines, and the pictures among them. */
+function useTranscriptLayout(m: M6) {
+  const { mainW, questionUi, state } = m;
   // A path in the transcript belongs to the daemon's host, and the file
   // manager belongs to this one. So paths are only openable when the thread's
   // machine is the loopback one; a URL is openable from any machine.
@@ -273,7 +317,14 @@ export function useAppModel(store: Store) {
   const mediaRows = useMemo(() => [...layout.media.entries()].sort((a, b) => a[0] - b[0]), [layout.media]);
   /** The same list, as the preview walks it with the arrow keys (#165). */
   const mediaRefs = useMemo<MediaRef[]>(() => mediaRows.map(([, ref]) => ref), [mediaRows]);
+  return { viewMachine, viewHome, viewProjectId, viewRepoUrl, viewFileBase, linkCtx, itemLines, themeGen, baseLayout, layout, mediaRows, mediaRefs };
+}
 
+type M7 = M6 & ReturnType<typeof useTranscriptLayout>;
+
+/** The diff's and the shell's lines, and the scroll over the transcript. */
+function useScroll(m: M7) {
+  const { layout, mainW, state, store, themeGen, transcriptH } = m;
   const diffLines = useMemo(() => (state.diffView?.diff ? diffToLines(state.diffView.diff.patch, mainW - 2) : []), [state.diffView?.diff, mainW, themeGen]);
   /**
    * The shell's rows, hoisted out of `TerminalPanel` for the same reason the
@@ -296,7 +347,14 @@ export function useAppModel(store: Store) {
   /** Scroll to `n` lines from the bottom, and anchor on the line that lands under the top row. */
   const scrollTo = (n: number) => store.setScroll(n, anchorAt(layout, n, transcriptH));
   const machineName = state.view ? (state.machines.get(state.view.machine)?.info?.name ?? "") : "";
+  return { diffLines, terminalLines, scrollFromBottom, liveScroll, scrollTo, machineName };
+}
 
+type M8 = M7 & ReturnType<typeof useScroll>;
+
+/** Keep the sidebar cursor on a row that exists, and its window on the cursor. */
+function useCursorEffects(m: M8) {
+  const { allCells, cursor, cursorKey, lastCursor, rows, setCursorKey, setSidebarTopLine, sidebarH } = m;
   useEffect(() => { lastCursor.current = cursor; }, [cursor]);
   /**
    * The cursor pulls the window to itself, and only when the cursor moves.
@@ -331,6 +389,14 @@ export function useAppModel(store: Store) {
     if (isMachinesRowKey(to.key) && !isMachinesRowKey(cursorKey)) { setCursorKey(""); return; }
     setCursorKey(to.key);
   }, [rows, cursorKey, cursor]);
+  return {  };
+}
+
+type M9 = M8 & ReturnType<typeof useCursorEffects>;
+
+/** Keep the answer, the drafts and the menu in step with what is open. */
+function useDraftEffects(m: M9) {
+  const { draft, exit, mention, mentionDirPath, pending, setAnswerDraft, setAnswersGiven, setCaret, setDraft, setMenuClosed, setMenuIndex, setQuestionCursor, setWalk, state, store, token } = m;
   // Reset the answer buffer when a different request comes up, so a stale
   // half-typed answer never carries into the next question.
   const pendingId = pending && (pending.kind === "approval" || pending.kind === "question") ? pending.requestId : null;
@@ -350,7 +416,14 @@ export function useAppModel(store: Store) {
   // The daemon holds the files, so the directory behind an `@` has to be
   // fetched. `loadDir` reads each one once.
   useEffect(() => { if (mentionDirPath !== null) void store.loadDir(mentionDirPath); }, [mentionDirPath, threadKey, store]);
+  return { pendingId, threadKey, menuKey };
+}
 
+type M10 = M9 & ReturnType<typeof useDraftEffects>;
+
+/** The overlay openers, the cursor moves, and what the current row acts on. */
+function useRowContext(m: M10) {
+  const { cursor, lastCursor, rows, setCursorKey, setOvCursor, setOvFilter, setOvToggle, sidebarVisible, state, store, transcriptH } = m;
   const openPick = (title: string, options: PickOption[], onPick: (id: string, checked: boolean) => void, toggle?: string, onCancel?: () => void, many?: { marked: Set<string>; onMany: (ids: string[]) => void }) => { setOvCursor(0); setOvFilter(""); setOvToggle(false); store.setOverlay({ kind: "pick", title, options, onPick, toggle, onCancel, many }); };
   /** A pick of many: space marks, enter hands over the marked ids. */
   const openPickMany = (title: string, options: PickOption[], marked: string[], onMany: (ids: string[]) => void) => openPick(title, options, () => {}, undefined, undefined, { marked: new Set(marked), onMany });
@@ -421,7 +494,14 @@ export function useAppModel(store: Store) {
     const t = setTimeout(() => void store.select({ machine: hoverMachine, threadId: hoverThread }, previewPage(transcriptH)), PREVIEW_MS);
     return () => clearTimeout(t);
   }, [sidebarVisible, state.focus, hoverMachine, hoverThread, openMachine, openThread, transcriptH, store]);
+  return { openPick, openPickMany, openInput, openSecretInput, currentRow, moveCursor, pointCursor, rowContext, rowCtx, contextMachine, contextProject, projectCtx, hoverMachine, hoverThread, openMachine, openThread };
+}
 
+type M11 = M10 & ReturnType<typeof useRowContext>;
+
+/** Which pane holds the main area, and what follows from it. */
+function usePane(m: M11) {
+  const { currentRow, layout, mainW, sidebarVisible, state, stdout, store, transcriptH } = m;
   /**
    * The main pane stands in for the conversation while the cursor is on a
    * project or a machine. The archived folder is a container, not a place, so
@@ -488,8 +568,37 @@ export function useAppModel(store: Store) {
     if (shownImage == null) return;
     return () => { stdout.write(kittyDelete(shownImage)); };
   }, [shownImage, stdout]);
-  return { store, state, exit, stdout, size, setSize, cellSize, cursorKey, setCursorKey, lastCursor, sidebarTopLine, setSidebarTopLine, ovCursor, setOvCursor, ovFilter, paintFilter, ovFilterRef, setOvFilter, ovToggle, setOvToggle, draft, setDraft, caret, setCaret, pasteSeam, uploading, answerDraft, setAnswerDraft, questionCursor, setQuestionCursor, answersGiven, setAnswersGiven, menuIndex, setMenuIndex, menuClosed, setMenuClosed, quitArmed, setQuitArmed, quitTimer, interruptedAt, armedAt, walk, setWalk, pressedLine, clickRun, dragScroll, dragStep, rows, cursor, sidebarVisible, sidebarH, allCells, cellTop, cells, mainW, pending, editorRows, maxEditorRows, composerActive, token, mention, mentionDirPath, listing, commandItems, mentionItems, menuKind, menuItems, menu, composerRows, transcriptH, questionUi, viewMachine, viewHome, viewProjectId, viewRepoUrl, viewFileBase, linkCtx, itemLines, themeGen, baseLayout, layout, mediaRows, mediaRefs, diffLines, terminalLines, scrollFromBottom, liveScroll, scrollTo, machineName, pendingId, threadKey, menuKey, openPick, openPickMany, openInput, openSecretInput, currentRow, moveCursor, pointCursor, rowContext, rowCtx, contextMachine, contextProject, projectCtx, hoverMachine, hoverThread, openMachine, openThread, summaryRow, pane, termOpen, transcriptOnScreen, shortOfScreen, overlayRun, TRANSCRIPT_TOP, mainX0, shownImage };
+  return { summaryRow, pane, termOpen, transcriptOnScreen, shortOfScreen, overlayRun, TRANSCRIPT_TOP, mainX0, shownImage };
 }
+
+type M12 = M11 & ReturnType<typeof usePane>;
+
+/**
+ * Everything the screen reads, built a step at a time. Each step is a hook
+ * that reads what the steps before it made, in the order the hooks ran when
+ * they were all one function, so every effect still runs in the same order.
+ */
+export function useAppModel(store: Store) {
+  const m1: M1 = { store, ...useScreen(store) };
+  const m2: M2 = { ...m1, ...useOverlayState(m1) };
+  const m3: M3 = { ...m2, ...useComposerState(m2) };
+  const m4: M4 = { ...m3, ...usePointerState(m3) };
+  const m5: M5 = { ...m4, ...useFrame(m4) };
+  const m6: M6 = { ...m5, ...useComposerMenu(m5) };
+  const m7: M7 = { ...m6, ...useTranscriptLayout(m6) };
+  const m8: M8 = { ...m7, ...useScroll(m7) };
+  const m9: M9 = { ...m8, ...useCursorEffects(m8) };
+  const m10: M10 = { ...m9, ...useDraftEffects(m9) };
+  const m11: M11 = { ...m10, ...useRowContext(m10) };
+  const m12: M12 = { ...m11, ...usePane(m11) };
+  return m12;
+}
+
+/**
+ * A key as a handler sees it: ink's, and `pasted` when more of the chunk it
+ * came in follows it (#128).
+ */
+export type AppKey = Key & { pasted?: boolean };
 
 /** Everything App's handlers read: the state, the layout, and the setters. */
 export type AppCtx = ReturnType<typeof useAppModel>;
