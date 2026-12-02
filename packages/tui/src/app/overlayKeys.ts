@@ -1,3 +1,7 @@
+/**
+ * The keys while an overlay is open: a pick, a prompt, the palette, and the
+ * panels that hand their keys on to their own handlers.
+ */
 import { USAGE_WINDOWS, type PickOption } from "../store.js";
 import { filterOptions } from "../components/Overlay.js";
 import { type UsageGroupBy } from "@covey/protocol";

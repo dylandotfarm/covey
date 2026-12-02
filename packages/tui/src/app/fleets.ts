@@ -1,3 +1,7 @@
+/**
+ * The fleets: which one an act belongs to, and the picks and prompts that
+ * add a machine to one, make one, rename one, and open its panel.
+ */
 import { machineFleet, type PickOption, fleetMachines, fleetRowKey } from "../store.js";
 import { DEFAULT_FLEET, isDefaultFleet, fleetKey, fleetNameError } from "@covey/client";
 import type { AppCtx } from "./model.js";

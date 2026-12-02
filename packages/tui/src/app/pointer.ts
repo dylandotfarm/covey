@@ -273,8 +273,164 @@ export function scrollOverlay(app: AppCtx, ev: MouseEvent) {
   setOvCursor((c) => Math.max(0, Math.min(rows - 1, c - delta)));
 }
 
+/** A wheel notch outside an overlay: the sidebar window, or the open pane. */
+function handleWheel(app: AppCtx, ev: MouseEvent, inSidebar: boolean) {
+  const { allCells, cursor, layout, liveScroll, scrollTo, setSidebarTopLine, sidebarH, store, summaryRow, terminalLines, transcriptH } = app;
+  // One row a notch, alt for half a page. 0 is a sideways notch, which
+  // nothing here scrolls; it must not load older lines either, so leave
+  // before any of that.
+  const delta = wheelDelta(ev, Math.floor(transcriptH / 2));
+  if (delta === 0) return;
+  // The sidebar has a window of its own, so a notch over it moves that
+  // window and nothing else. The cursor stays where it is: the cursor
+  // opens the thread it lands on, and a scroll must never change what is
+  // open. That is why the sidebar answered the wheel not at all until it
+  // had a window — the notch had nowhere to go but the cursor.
+  //
+  // A sidebar with nothing to scroll does not swallow the notch. The tree
+  // fits the screen for most readers, and a notch that did nothing there
+  // would be worse than the conversation scrolling, which is what a notch
+  // anywhere else in the terminal does.
+  //
+  // A notch does not call `setFocus`. Scrolling is not a click.
+  if (inSidebar && allCells.length > sidebarH) {
+    // Functional, for the reason every other notch reads from the store:
+    // a chunk holds several notches and is replayed one at a time, and
+    // `sidebarTopLine` is the last render's snapshot, which does not move
+    // inside the loop. A notch up goes towards the first row.
+    // Half of *this* pane for the modifier, not half of the transcript:
+    // the two panes are different heights and a page is a page of what is
+    // under the pointer.
+    const step = wheelDelta(ev, Math.floor(sidebarH / 2));
+    setSidebarTopLine((top) => sidebarTop(allCells, cursor, sidebarH, top - step, false));
+    return;
+  }
+  // Where the pointer is does not otherwise choose the target: a scroll
+  // anywhere in the terminal scrolls the conversation that is open.
+  // Scrolling is how you move inside what you are reading, and it must
+  // never move you between things to read.
+  //
+  // Same rule as `scrollPane`: a chunk holds several notches and is
+  // replayed one at a time, so every notch measures from the store rather
+  // than from `state`, which is the last render's snapshot and does not
+  // move inside the loop. Read the snapshot and five notches move one row.
+  const live = store.getState();
+  const livePane = paneOf(live, !!summaryRow);
+  if (livePane === "diff") return store.setDiffScroll(live.diffView!.scroll - delta);
+  if (livePane === "terminal") {
+    const max = Math.max(0, terminalLines.length - Math.max(1, transcriptH - 2));
+    return store.setTerminalScroll(Math.max(0, Math.min(max, live.terminal!.scroll + delta)));
+  }
+  const max = Math.max(0, layout.lines.length - transcriptH);
+  const next = Math.min(max, Math.max(0, liveScroll(live) + delta));
+  scrollTo(next);
+  if (next >= max && live.view?.hasMore) void store.loadOlder();
+}
+
+/** A press outside an overlay: a sidebar row, the transcript, or the composer. */
+function handlePress(app: AppCtx, ev: MouseEvent, inSidebar: boolean, inTranscript: boolean) {
+  const { cells, clickRun, pointCursor, pressedLine, rows, store } = app;
+  stopDragScroll(app);
+  store.clearSelection();
+  pressedLine.current = null;
+  const run = countClick(clickRun.current, ev, Date.now());
+  clickRun.current = run;
+  if (inSidebar) {
+    // Sidebar rows are chrome, not content: a click does what the keyboard
+    // would — move the cursor there and activate the row — instead of
+    // starting a text selection.
+    store.setFocus("sidebar");
+    const idx = rowAtScreenRow(cells, ev.row, SIDEBAR_TOP);
+    if (idx == null) return;
+    pointCursor(idx);
+    activateRow(app, rows[idx]);
+    return;
+  }
+  if (inTranscript) return pressTranscript(app, ev, run);
+  store.setFocus("composer");
+}
+
+/** A press in the transcript: open a link, select by click count, or start a selection. */
+function pressTranscript(app: AppCtx, ev: MouseEvent, run: ReturnType<typeof countClick>) {
+  const { layout, pressedLine, state, store, termOpen } = app;
+  store.setFocus("composer");
+  const hit = hitTest(app, ev);
+  if (hit?.exact && (ev.alt || ev.ctrl) && !state.diffView && !termOpen) {
+    const uri = linkAt(layout.lines[hit.line] ?? [], hit.col);
+    // A modified click that lands on no link starts no selection
+    // either: it asked to open something, and nothing was there.
+    if (uri) openLink(app, uri);
+    else store.notify(`no link here — ${OPEN_GESTURE} a path or a URL`);
+    return;
+  }
+  // A plain click selects, and says what the reader had to hold. The
+  // terminal keeps cmd for itself, so a reader who clicks a #N and
+  // sees nothing happen has no other way to learn the gesture.
+  //
+  // The words, not the target: the notice shares its row with the title
+  // bar, which already crowds it below about 94 columns (#87), and the
+  // reader is pointing at the target as they read this.
+  // A row `covey show` drew answers a plain click with the picture, so
+  // naming the browser route there would teach a gesture the reader did
+  // not need. The row keeps the link, and ctrl+click still takes it.
+  if (hit?.exact && run.count === 1 && !state.diffView && !termOpen && !layout.media.has(hit.line)) {
+    const uri = linkAt(layout.lines[hit.line] ?? [], hit.col);
+    if (uri) store.notify(`${OPEN_GESTURE} to ${uri.startsWith("file://") ? "reveal this file" : "open this link"}`);
+  }
+  // A second or a third press selects instead of starting a drag, and
+  // must not fold what the first press already toggled underneath it.
+  if (hit?.exact && run.count >= 2) return selectByClickCount(app, hit, run.count);
+  pressedLine.current = hit?.exact ? hit.line : null;
+  if (hit) store.beginSelection(hit.pane, hit.line, hit.col);
+}
+
+/** A drag: extend the selection, or scroll when the pointer is past an edge. */
+function handleDrag(app: AppCtx, ev: MouseEvent) {
+  const { TRANSCRIPT_TOP, store, transcriptH } = app;
+  // The store, not `state`: a press and the drag after it can arrive in
+  // one chunk, and `state` is the snapshot from before either of them.
+  const sel = store.getState().selection;
+  if (!sel) { stopDragScroll(app); return; }
+  // Past the top or the bottom edge the drag scrolls instead of pointing.
+  // A selection that could not leave the screen was most of the reason
+  // selecting anything longer than a paragraph was not worth trying.
+  const above = ev.row < TRANSCRIPT_TOP;
+  const below = ev.row >= TRANSCRIPT_TOP + transcriptH;
+  if (above || below) return startDragScroll(app, above ? -1 : 1);
+  stopDragScroll(app);
+  const hit = hitTest(app, ev, sel.pane);
+  if (hit) store.extendSelection(hit.line, hit.col);
+}
+
+/** A release: end a drag selection, or treat a press and release on one row as a click. */
+function handleRelease(app: AppCtx) {
+  const { layout, mediaRefs, mediaRows, pressedLine, state, store, termOpen } = app;
+  // The button is up, so nothing is dragging any more. This is the leak:
+  // a release outside the pane used to leave the timer running.
+  stopDragScroll(app);
+  const line = pressedLine.current;
+  pressedLine.current = null;
+  // Same rule again. A quick click arrives as one chunk, so at this point
+  // `state.selection` is still null and the selection the press just made
+  // would never be ended — leaving an empty one behind for ever.
+  const sel = store.getState().selection;
+  if (sel?.dragging && store.endSelection()) { copySelection(app, sel); return; }
+  // Press and release on the same spot is a click, not a drag: on a row
+  // that folds something — a `>_` group, a tool call, a thought — it does
+  // what the keyboard would.
+  if (line != null && !state.diffView && !termOpen) {
+    // A file row comes first: it is the one row of a note that is not the
+    // fold, and a plain click there asked for the picture. The whole list
+    // goes with it, so the arrow keys can walk on from whichever was hit.
+    const at = mediaRows.findIndex(([ln]) => ln === line);
+    if (at >= 0) return openMediaPreview(app, mediaRefs, at);
+    const id = layout.toggles.get(line);
+    if (id) store.toggleItem(id);
+  }
+}
+
 export function handleMouse(app: AppCtx, ev: MouseEvent) {
-  const { TRANSCRIPT_TOP, allCells, cells, clickRun, cursor, layout, liveScroll, mediaRefs, mediaRows, pointCursor, pressedLine, rows, scrollTo, setSidebarTopLine, sidebarH, sidebarVisible, state, store, summaryRow, termOpen, terminalLines, transcriptH } = app;
+  const { TRANSCRIPT_TOP, sidebarVisible, state, store, transcriptH } = app;
   // An overlay covers the screen, so the conversation behind it is not what
   // the pointer is on. The wheel still means something there; nothing else
   // does.
@@ -288,151 +444,8 @@ export function handleMouse(app: AppCtx, ev: MouseEvent) {
   const inSidebar = sidebarVisible && ev.col <= SIDEBAR_W;
   const inTranscript = ev.row >= TRANSCRIPT_TOP && ev.row < TRANSCRIPT_TOP + transcriptH && !inSidebar;
 
-  if (ev.kind === "wheel") {
-    // One row a notch, alt for half a page. 0 is a sideways notch, which
-    // nothing here scrolls; it must not load older lines either, so leave
-    // before any of that.
-    const delta = wheelDelta(ev, Math.floor(transcriptH / 2));
-    if (delta === 0) return;
-    // The sidebar has a window of its own, so a notch over it moves that
-    // window and nothing else. The cursor stays where it is: the cursor
-    // opens the thread it lands on, and a scroll must never change what is
-    // open. That is why the sidebar answered the wheel not at all until it
-    // had a window — the notch had nowhere to go but the cursor.
-    //
-    // A sidebar with nothing to scroll does not swallow the notch. The tree
-    // fits the screen for most readers, and a notch that did nothing there
-    // would be worse than the conversation scrolling, which is what a notch
-    // anywhere else in the terminal does.
-    //
-    // A notch does not call `setFocus`. Scrolling is not a click.
-    if (inSidebar && allCells.length > sidebarH) {
-      // Functional, for the reason every other notch reads from the store:
-      // a chunk holds several notches and is replayed one at a time, and
-      // `sidebarTopLine` is the last render's snapshot, which does not move
-      // inside the loop. A notch up goes towards the first row.
-      // Half of *this* pane for the modifier, not half of the transcript:
-      // the two panes are different heights and a page is a page of what is
-      // under the pointer.
-      const step = wheelDelta(ev, Math.floor(sidebarH / 2));
-      setSidebarTopLine((top) => sidebarTop(allCells, cursor, sidebarH, top - step, false));
-      return;
-    }
-    // Where the pointer is does not otherwise choose the target: a scroll
-    // anywhere in the terminal scrolls the conversation that is open.
-    // Scrolling is how you move inside what you are reading, and it must
-    // never move you between things to read.
-    //
-    // Same rule as `scrollPane`: a chunk holds several notches and is
-    // replayed one at a time, so every notch measures from the store rather
-    // than from `state`, which is the last render's snapshot and does not
-    // move inside the loop. Read the snapshot and five notches move one row.
-    const live = store.getState();
-    const livePane = paneOf(live, !!summaryRow);
-    if (livePane === "diff") return store.setDiffScroll(live.diffView!.scroll - delta);
-    if (livePane === "terminal") {
-      const max = Math.max(0, terminalLines.length - Math.max(1, transcriptH - 2));
-      return store.setTerminalScroll(Math.max(0, Math.min(max, live.terminal!.scroll + delta)));
-    }
-    const max = Math.max(0, layout.lines.length - transcriptH);
-    const next = Math.min(max, Math.max(0, liveScroll(live) + delta));
-    scrollTo(next);
-    if (next >= max && live.view?.hasMore) void store.loadOlder();
-    return;
-  }
-
-  if (ev.kind === "press") {
-    stopDragScroll(app);
-    store.clearSelection();
-    pressedLine.current = null;
-    const run = countClick(clickRun.current, ev, Date.now());
-    clickRun.current = run;
-    if (inSidebar) {
-      // Sidebar rows are chrome, not content: a click does what the keyboard
-      // would — move the cursor there and activate the row — instead of
-      // starting a text selection.
-      store.setFocus("sidebar");
-      const idx = rowAtScreenRow(cells, ev.row, SIDEBAR_TOP);
-      if (idx == null) return;
-      pointCursor(idx);
-      activateRow(app, rows[idx]);
-      return;
-    }
-    if (inTranscript) {
-      store.setFocus("composer");
-      const hit = hitTest(app, ev);
-      if (hit?.exact && (ev.alt || ev.ctrl) && !state.diffView && !termOpen) {
-        const uri = linkAt(layout.lines[hit.line] ?? [], hit.col);
-        // A modified click that lands on no link starts no selection
-        // either: it asked to open something, and nothing was there.
-        if (uri) openLink(app, uri);
-        else store.notify(`no link here — ${OPEN_GESTURE} a path or a URL`);
-        return;
-      }
-      // A plain click selects, and says what the reader had to hold. The
-      // terminal keeps cmd for itself, so a reader who clicks a #N and
-      // sees nothing happen has no other way to learn the gesture.
-      //
-      // The words, not the target: the notice shares its row with the title
-      // bar, which already crowds it below about 94 columns (#87), and the
-      // reader is pointing at the target as they read this.
-      // A row `covey show` drew answers a plain click with the picture, so
-      // naming the browser route there would teach a gesture the reader did
-      // not need. The row keeps the link, and ctrl+click still takes it.
-      if (hit?.exact && run.count === 1 && !state.diffView && !termOpen && !layout.media.has(hit.line)) {
-        const uri = linkAt(layout.lines[hit.line] ?? [], hit.col);
-        if (uri) store.notify(`${OPEN_GESTURE} to ${uri.startsWith("file://") ? "reveal this file" : "open this link"}`);
-      }
-      // A second or a third press selects instead of starting a drag, and
-      // must not fold what the first press already toggled underneath it.
-      if (hit?.exact && run.count >= 2) return selectByClickCount(app, hit, run.count);
-      pressedLine.current = hit?.exact ? hit.line : null;
-      if (hit) store.beginSelection(hit.pane, hit.line, hit.col);
-      return;
-    }
-    store.setFocus("composer");
-    return;
-  }
-
-  if (ev.kind === "drag") {
-    // The store, not `state`: a press and the drag after it can arrive in
-    // one chunk, and `state` is the snapshot from before either of them.
-    const sel = store.getState().selection;
-    if (!sel) { stopDragScroll(app); return; }
-    // Past the top or the bottom edge the drag scrolls instead of pointing.
-    // A selection that could not leave the screen was most of the reason
-    // selecting anything longer than a paragraph was not worth trying.
-    const above = ev.row < TRANSCRIPT_TOP;
-    const below = ev.row >= TRANSCRIPT_TOP + transcriptH;
-    if (above || below) return startDragScroll(app, above ? -1 : 1);
-    stopDragScroll(app);
-    const hit = hitTest(app, ev, sel.pane);
-    if (hit) store.extendSelection(hit.line, hit.col);
-    return;
-  }
-
-  if (ev.kind === "release") {
-    // The button is up, so nothing is dragging any more. This is the leak:
-    // a release outside the pane used to leave the timer running.
-    stopDragScroll(app);
-    const line = pressedLine.current;
-    pressedLine.current = null;
-    // Same rule again. A quick click arrives as one chunk, so at this point
-    // `state.selection` is still null and the selection the press just made
-    // would never be ended — leaving an empty one behind for ever.
-    const sel = store.getState().selection;
-    if (sel?.dragging && store.endSelection()) { copySelection(app, sel); return; }
-    // Press and release on the same spot is a click, not a drag: on a row
-    // that folds something — a `>_` group, a tool call, a thought — it does
-    // what the keyboard would.
-    if (line != null && !state.diffView && !termOpen) {
-      // A file row comes first: it is the one row of a note that is not the
-      // fold, and a plain click there asked for the picture. The whole list
-      // goes with it, so the arrow keys can walk on from whichever was hit.
-      const at = mediaRows.findIndex(([ln]) => ln === line);
-      if (at >= 0) return openMediaPreview(app, mediaRefs, at);
-      const id = layout.toggles.get(line);
-      if (id) store.toggleItem(id);
-    }
-  }
+  if (ev.kind === "wheel") return handleWheel(app, ev, inSidebar);
+  if (ev.kind === "press") return handlePress(app, ev, inSidebar, inTranscript);
+  if (ev.kind === "drag") return handleDrag(app, ev);
+  if (ev.kind === "release") return handleRelease(app);
 }

@@ -3,7 +3,7 @@
  *
  * `esc` has four earlier jobs and this one comes last. The three above the
  * composer are already done by the time this runs: an overlay closes itself
- * (`App.tsx` → `handleOverlayKey`), the diff pane closes itself, and the `/`
+ * (`app/overlayKeys.ts` → `handleOverlayKey`), the diff pane closes itself, and the `/`
  * prefix menu closes itself. The fourth is here: a running turn is interrupted.
  * Only a press that finds nothing to close and nothing to stop can be half of
  * a chord.

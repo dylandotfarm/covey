@@ -35,7 +35,7 @@
  *
  * Every escape carries `q=2`, which tells the terminal to answer neither an OK
  * nor an error. covey has no route for an answer: the terminal would write it
- * to stdin, and `useInput` in `App.tsx` would read it as the reader's typing.
+ * to stdin, and `onInput` in `app/keys.ts` would read it as the reader's typing.
  */
 
 /**

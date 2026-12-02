@@ -1119,7 +1119,7 @@ what to press.
 
 **The window over the tree is the reader's own.** `sidebarCells` gives every row one line and
 puts a blank above each heading; `sidebarTop` says which line the pane starts at, and
-`App.tsx` hands the slice to the painter and to the mouse hit test together, for the reason
+`app/model.ts` hands the slice to the painter and to the mouse hit test together, for the reason
 the transcript's lines are built in one place. The cursor pulls that window only as far as it
 must to be seen, and only when the cursor itself moves — the effect that asks for the pull is
 keyed on the cursor's *key*, not on its index, because the index changes whenever a turn
@@ -1456,7 +1456,7 @@ Three rows, all written to this machine's `config.json` and read at the next sta
   writes the chosen palette *into* it. Nothing has to be re-imported or rebuilt, and no
   module may read a colour into a constant of its own — that would freeze at the palette
   the process started in. What does have to be told is anything holding painted lines:
-  `ItemLines` and the layout memos in `App.tsx` watch `themeGeneration()`, because an item
+  `ItemLines` and the layout memos in `app/model.ts` watch `themeGeneration()`, because an item
   does not change when the colours do.
 
   covey does not paint the ground; the terminal does. So each theme names the background it

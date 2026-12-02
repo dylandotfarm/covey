@@ -196,6 +196,59 @@ export function reveal(app: AppCtx, shown: { value: string; caret: number }, liv
 }
 
 /**
+ * The drop half of `pasteText`: give back a chip whose path the chunk names
+ * again, or attach the files the chunk names, whole or joined onto the seam.
+ * The reveal comes before any read, and the whole chunk before the join.
+ *
+ * @returns true when the chunk was handled here, so the caller stops rather
+ *   than putting the chunk in the draft as text.
+ */
+function pasteDrop(app: AppCtx, raw: string, seam: PasteSeam | null): boolean {
+  const { caret, draft, state, store } = app;
+  if (!state.view) return false;
+  const live = store.attachments(state.view.threadId);
+  // The paths this chunk names, read once: it is what decides a reveal and
+  // what a chip records, and the two must never disagree.
+  const paths = droppedPathText(raw);
+  // The same path pasted again gives the path back: the chip becomes the
+  // text it stood for, where it stands. It is the only way back from a
+  // file to the path that names it, and it is the rule a block of pasted
+  // text already follows below (`revealPaste`). Before the read, because
+  // the file is already attached and reading it again is megabytes for a
+  // chip covey is about to take out.
+  const back = revealDrop(draft, paths, live);
+  if (back) { reveal(app, back, live); return true; }
+  // A path the terminal wrote in two goes (#130) is one path the second
+  // time it is pasted as well, so the join reveals as readily as the whole
+  // chunk — and the half standing in the draft goes with it.
+  const join = seam ? splitDropJoin(seam.value.slice(0, seam.caret), raw) : null;
+  if (join) {
+    const cut = seam!.value.slice(0, join.start) + seam!.value.slice(seam!.caret);
+    const backJoin = revealDrop(cut, droppedPathText(join.text), live);
+    if (backJoin) { reveal(app, backJoin, live); return true; }
+  }
+  const whole = readDroppedFiles(raw);
+  const split = seam ? readSplitDrop(seam.value.slice(0, seam.caret), raw) : null;
+  // A directory that exists is also what the front half of a cut path
+  // leaves behind, so a join that names a file beats it (#130). Anything
+  // else the chunk reads as on its own is what the reader dropped.
+  if (isDrop(whole) && !(split && isDirectoryDrop(whole))) {
+    report(app, whole);
+    // The small files chip now and the large ones wait on the reader, so a
+    // drop of one of each is not held up by the question about the other.
+    const did = attach(app, whole.attachments, whole.failed, { value: draft, caret }, paths);
+    if (askLarge(app, whole.large, paths) || did) return true;
+  }
+  if (split) {
+    report(app, split.drop);
+    const cut = { value: seam!.value.slice(0, split.start) + seam!.value.slice(seam!.caret), caret: split.start };
+    const did = attach(app, split.drop.attachments, split.drop.failed, cut, droppedPathText(split.text));
+    if (askLarge(app, split.drop.large, droppedPathText(split.text), did ? undefined : cut) || did) return true;
+  }
+  return false;
+}
+
+/**
  * Put a pasted chunk into the draft. A drag-and-drop arrives as a paste of
  * the file's path, so a chunk that names files becomes attachments; anything
  * else is ordinary text.
@@ -220,47 +273,7 @@ export function pasteText(app: AppCtx, raw: string, textOnly = false) {
   // arrived whole, and joining it onto the chip of a paste a moment earlier
   // would leave one chip where the reader made two.
   const seam = textOnly ? null : openSeam(app);
-  if (state.view && !textOnly) {
-    const live = store.attachments(state.view.threadId);
-    // The paths this chunk names, read once: it is what decides a reveal and
-    // what a chip records, and the two must never disagree.
-    const paths = droppedPathText(raw);
-    // The same path pasted again gives the path back: the chip becomes the
-    // text it stood for, where it stands. It is the only way back from a
-    // file to the path that names it, and it is the rule a block of pasted
-    // text already follows below (`revealPaste`). Before the read, because
-    // the file is already attached and reading it again is megabytes for a
-    // chip covey is about to take out.
-    const back = revealDrop(draft, paths, live);
-    if (back) return reveal(app, back, live);
-    // A path the terminal wrote in two goes (#130) is one path the second
-    // time it is pasted as well, so the join reveals as readily as the whole
-    // chunk — and the half standing in the draft goes with it.
-    const join = seam ? splitDropJoin(seam.value.slice(0, seam.caret), raw) : null;
-    if (join) {
-      const cut = seam!.value.slice(0, join.start) + seam!.value.slice(seam!.caret);
-      const backJoin = revealDrop(cut, droppedPathText(join.text), live);
-      if (backJoin) return reveal(app, backJoin, live);
-    }
-    const whole = readDroppedFiles(raw);
-    const split = seam ? readSplitDrop(seam.value.slice(0, seam.caret), raw) : null;
-    // A directory that exists is also what the front half of a cut path
-    // leaves behind, so a join that names a file beats it (#130). Anything
-    // else the chunk reads as on its own is what the reader dropped.
-    if (isDrop(whole) && !(split && isDirectoryDrop(whole))) {
-      report(app, whole);
-      // The small files chip now and the large ones wait on the reader, so a
-      // drop of one of each is not held up by the question about the other.
-      const did = attach(app, whole.attachments, whole.failed, { value: draft, caret }, paths);
-      if (askLarge(app, whole.large, paths) || did) return;
-    }
-    if (split) {
-      report(app, split.drop);
-      const cut = { value: seam!.value.slice(0, split.start) + seam!.value.slice(seam!.caret), caret: split.start };
-      const did = attach(app, split.drop.attachments, split.drop.failed, cut, droppedPathText(split.text));
-      if (askLarge(app, split.drop.large, droppedPathText(split.text), did ? undefined : cut) || did) return;
-    }
-  }
+  if (!textOnly && pasteDrop(app, raw, seam)) return;
   // Ordinary text. Normalise line endings and tabs first: what the draft
   // holds and what a chip holds are the one string, so what the reader sees
   // revealed is what the turn carries.

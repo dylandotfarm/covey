@@ -1,3 +1,6 @@
+/**
+ * The environment panel of a project or a thread (#126), and its keys.
+ */
 import { type Overlay, groupOfProject, type SidebarRow, secretPanelKeys } from "../store.js";
 import { secretKeyError } from "@covey/protocol";
 import type { AppCtx, AppKey } from "./model.js";

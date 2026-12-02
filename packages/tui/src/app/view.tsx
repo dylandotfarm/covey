@@ -17,19 +17,39 @@ import { Composer } from "../components/Composer.js";
 import type { AppCtx } from "./model.js";
 import { modelNow } from "./models.js";
 
-export function renderApp(app: AppCtx) {
-  const { answerDraft, caret, cells, cursor, diffLines, draft, editorRows, layout, machineName, mainW, maxEditorRows, menu, ovCursor, ovFilter, ovToggle, overlayRun, pane, pending, rows, scrollFromBottom, sidebarVisible, size, state, store, summaryRow, terminalLines, transcriptH } = app;
+/** The colour and weight of one part of the title bar, and its link. */
+type BarTone = { color: string; bold?: boolean; link?: string };
 
-  // ---- render ---------------------------------------------------------------------
-  const notice = state.notice;
-  // The title bar's own width: `mainW`, less the four columns its
-  // `paddingX={2}` takes. `layoutTitleBar` shares it out (#87).
-  const barRoom = Math.max(0, mainW - 4);
-  // Overlays that belong to a machine (update progress, directory browsing)
-  // read their live data from that machine's state, not from the overlay.
-  const overlayMachine = state.overlay && state.overlay.kind === "update" ? state.machines.get(state.overlay.machine) : undefined;
-  const overlayUpdate = state.overlay?.kind === "update" ? (state.overlay.claude ? overlayMachine?.claudeInstall : overlayMachine?.update) ?? null : null;
-  const overlayMachineName = overlayMachine?.info?.name ?? overlayMachine?.saved.name;
+/** The title bar of one render, laid out, with the tone of each part. */
+type TitleBar = { bar: ReturnType<typeof layoutTitleBar>; barTones: BarTone[] };
+
+/** Computes the hint ladder the title bar shows when nothing was raised. */
+function titleBarHints(app: AppCtx): string[] {
+  const { pane, scrollFromBottom, state } = app;
+  // The hint the bar shows when nothing was raised, longest form first. The
+  // bar takes the longest one that fits whole beside the title and shows
+  // nothing when none does, so a hint is never cut (`layoutTitleBar`, #87).
+  // At its foot each ladder keeps the one thing the screen does not already
+  // say: the key a reader could not guess, or — while the transcript is
+  // scrolled — that it is, which is the news there and is nowhere else on the
+  // screen. The key back follows on the rung above it.
+  // The shell's two ladders end on a key and not on a word, because the panel
+  // already says it is a shell and already says `running`: what the screen
+  // does not say is how to get out of it, and how to stop the thing it runs.
+  return pane === "terminal"
+    ? (state.terminal!.busy
+      ? ["running · ctrl+c interrupt · ctrl+` hides", "ctrl+c interrupt · ctrl+` hides", "ctrl+c interrupt"]
+      : ["shell · ↑ recall · ctrl+l clear · ctrl+d end · ctrl+` hides", "↑ recall · ctrl+d end · ctrl+` hides", "ctrl+d end · ctrl+` hides", "ctrl+` hides"])
+    : pane === "diff" ? ["diff: j/k scroll · d close", "d close"]
+    : scrollFromBottom > 0 ? ["scrolled · cmd+shift+g follows", "scrolled"]
+    : state.focus === "sidebar" ? ["↑↓ browse · enter open · click works too", "↑↓ browse · enter open", "enter open"]
+    : state.view?.thread?.latestTurn?.state === "running" ? ["esc interrupt · ctrl+k commands", "esc interrupt"]
+    : ["esc esc rewind · ↑ recall · ctrl+k", "↑ recall · ctrl+k", "ctrl+k"];
+}
+
+/** Computes the parts of the title bar and the tone of each part. */
+function titleBarParts(app: AppCtx): { barParts: BarPart[]; barTones: BarTone[] } {
+  const { state, store, summaryRow } = app;
   const header = state.view?.thread;
   const headerProject = header && state.machines.get(state.view!.machine)?.projects.get(header.projectId);
   // The title bar follows the pane: naming the open thread over a project
@@ -51,37 +71,6 @@ export function renderApp(app: AppCtx) {
     : summaryRow.kind === "fleet" ? `${summaryRow.machineCount ?? 0} machine${summaryRow.machineCount === 1 ? "" : "s"}`
     : summaryRow.kind === "machines" ? `${summaryRow.count ?? 0}`
     : "machine");
-  // The hint the bar shows when nothing was raised, longest form first. The
-  // bar takes the longest one that fits whole beside the title and shows
-  // nothing when none does, so a hint is never cut (`layoutTitleBar`, #87).
-  // At its foot each ladder keeps the one thing the screen does not already
-  // say: the key a reader could not guess, or — while the transcript is
-  // scrolled — that it is, which is the news there and is nowhere else on the
-  // screen. The key back follows on the rung above it.
-  // The shell's two ladders end on a key and not on a word, because the panel
-  // already says it is a shell and already says `running`: what the screen
-  // does not say is how to get out of it, and how to stop the thing it runs.
-  const barHints = pane === "terminal"
-    ? (state.terminal!.busy
-      ? ["running · ctrl+c interrupt · ctrl+` hides", "ctrl+c interrupt · ctrl+` hides", "ctrl+c interrupt"]
-      : ["shell · ↑ recall · ctrl+l clear · ctrl+d end · ctrl+` hides", "↑ recall · ctrl+d end · ctrl+` hides", "ctrl+d end · ctrl+` hides", "ctrl+` hides"])
-    : pane === "diff" ? ["diff: j/k scroll · d close", "d close"]
-    : scrollFromBottom > 0 ? ["scrolled · cmd+shift+g follows", "scrolled"]
-    : state.focus === "sidebar" ? ["↑↓ browse · enter open · click works too", "↑↓ browse · enter open", "enter open"]
-    : state.view?.thread?.latestTurn?.state === "running" ? ["esc interrupt · ctrl+k commands", "esc interrupt"]
-    : ["esc esc rewind · ↑ recall · ctrl+k", "↑ recall · ctrl+k", "ctrl+k"];
-  // An error or a warning takes the whole bar and the title steps aside: it
-  // lasts eight seconds, it is the only channel a failure has, and the row
-  // the title names is on the screen in front of the reader anyway. Anything
-  // else keeps to two thirds, so the title beside it stays worth reading.
-  // The two columns are the gap the notice's own box holds open.
-  // `elide`, not `truncate`: a failure reads "what failed: why", and at any
-  // pane narrow enough to matter the repository's name is longer than the
-  // room. Cut from the end and every clone failure reads the same — "could
-  // not clone github.com/owner/repo: no co…" — which is the reader back
-  // where they started. A hint gets none of this: it is cut from neither end.
-  const loud = notice?.tone === "error" || notice?.tone === "warning";
-  const barNotice = notice ? elide(notice.text, loud ? Math.max(0, barRoom - 2) : Math.max(24, Math.floor((barRoom * 2) / 3))) : "";
   // The pane's own name first and `keep`, so it is the part that is truncated
   // when the row runs out; everything beside it is shown whole or dropped.
   const barParts: BarPart[] = summaryRow ? [{ text: summaryTitle || "", keep: true }, { text: summarySub || "" }]
@@ -96,10 +85,98 @@ export function renderApp(app: AppCtx) {
   // field on `BarPart`, because `layoutTitleBar` is about columns alone. The
   // link belongs here rather than in the row below: a part is painted by the
   // entry beside it, and nothing has to know which index the pull request is.
-  const barTones: { color: string; bold?: boolean; link?: string }[] = summaryRow ? [{ color: T.text, bold: true }, { color: T.subtle }]
+  const barTones: BarTone[] = summaryRow ? [{ color: T.text, bold: true }, { color: T.subtle }]
     : header ? [{ color: T.text, bold: true }, { color: T.subtle }, { color: T.awaiting, link: header.pullRequest?.url }, { color: T.warning }]
     : [{ color: T.subtle }];
+  return { barParts, barTones };
+}
+
+/** Computes the title bar: its parts, their tones, the hint and the notice. */
+function computeTitleBar(app: AppCtx): TitleBar {
+  const { mainW, state } = app;
+  const notice = state.notice;
+  // The title bar's own width: `mainW`, less the four columns its
+  // `paddingX={2}` takes. `layoutTitleBar` shares it out (#87).
+  const barRoom = Math.max(0, mainW - 4);
+  const barHints = titleBarHints(app);
+  // An error or a warning takes the whole bar and the title steps aside: it
+  // lasts eight seconds, it is the only channel a failure has, and the row
+  // the title names is on the screen in front of the reader anyway. Anything
+  // else keeps to two thirds, so the title beside it stays worth reading.
+  // The two columns are the gap the notice's own box holds open.
+  // `elide`, not `truncate`: a failure reads "what failed: why", and at any
+  // pane narrow enough to matter the repository's name is longer than the
+  // room. Cut from the end and every clone failure reads the same — "could
+  // not clone github.com/owner/repo: no co…" — which is the reader back
+  // where they started. A hint gets none of this: it is cut from neither end.
+  const loud = notice?.tone === "error" || notice?.tone === "warning";
+  const barNotice = notice ? elide(notice.text, loud ? Math.max(0, barRoom - 2) : Math.max(24, Math.floor((barRoom * 2) / 3))) : "";
+  const { barParts, barTones } = titleBarParts(app);
   const bar = layoutTitleBar(barParts, notice ? { kind: "notice", text: barNotice } : { kind: "hint", forms: barHints }, barRoom);
+  return { bar, barTones };
+}
+
+/** Renders the title-bar row from the title bar that `computeTitleBar` made. */
+function renderTitleBar(app: AppCtx, { bar, barTones }: TitleBar) {
+  const notice = app.state.notice;
+  return (
+    <Box height={1} paddingX={2} justifyContent="space-between">
+      {/* Every part is already cut to the columns it was given, so this
+          box asks for no more than the row has and nothing here shrinks
+          by design. It keeps its own shrink as a net all the same: Ink
+          measures with `string-width` and `layoutTitleBar` with covey's
+          own `width`, and the two read a handful of characters — a
+          combining mark, some of the emoji — differently. */}
+      <Box>
+        {bar.parts.map((part, i) => part && (
+          <Text key={i} color={barTones[i]?.color} bold={barTones[i]?.bold} wrap="truncate">
+            {part.gap ? " ".repeat(PART_GAP) : ""}{barTones[i]?.link && HYPERLINKS ? osc8(barTones[i]!.link!, part.text) : part.text}
+          </Text>
+        ))}
+      </Box>
+      {/* Its own box, and one that never shrinks: `space-between`
+          otherwise takes the room off both sides at once, and the two
+          texts end up against each other with the reason half gone.
+          The title gives way instead, because the reader can see the
+          row the title names and cannot see the reason. */}
+      {bar.right && (
+        <Box flexShrink={0} marginLeft={RIGHT_GAP}>
+          <Text color={notice ? (notice.tone === "error" ? T.danger : notice.tone === "warning" ? T.warning : notice.tone === "success" ? T.success : T.muted) : T.faint} wrap="truncate">{bar.right}</Text>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+/** Renders the main pane: the overlay, the shell, the diff, a summary or the transcript. */
+function renderMainPane(app: AppCtx) {
+  const { diffLines, layout, mainW, ovCursor, ovFilter, ovToggle, overlayRun, pane, scrollFromBottom, state, store, summaryRow, terminalLines, transcriptH } = app;
+  // Overlays that belong to a machine (update progress, directory browsing)
+  // read their live data from that machine's state, not from the overlay.
+  const overlayMachine = state.overlay && state.overlay.kind === "update" ? state.machines.get(state.overlay.machine) : undefined;
+  const overlayUpdate = state.overlay?.kind === "update" ? (state.overlay.claude ? overlayMachine?.claudeInstall : overlayMachine?.update) ?? null : null;
+  const overlayMachineName = overlayMachine?.info?.name ?? overlayMachine?.saved.name;
+  return (
+    /* `pane`, never a chain of its own: this is the order the keys and
+       the mouse follow too, and three readings of it is what #10's
+       first draft got wrong. */
+    pane === "overlay"
+      ? <OverlayView overlay={state.overlay!} cursor={ovCursor} filter={ovFilter} checked={ovToggle} width={mainW} height={transcriptH} update={overlayUpdate} machineName={overlayMachineName} tick={state.tick} run={overlayRun} machineNameOf={(id) => store.machineNameOf(id)} secretKeys={state.overlay!.kind === "secrets" ? secretPanelKeys(state, state.overlay!) : undefined} />
+      : pane === "terminal"
+        ? <TerminalPanel view={state.terminal!} width={mainW} height={transcriptH} lines={terminalLines} selection={state.selection} />
+        : pane === "diff"
+          ? <DiffPanel view={state.diffView!} width={mainW} height={transcriptH} lines={diffLines} selection={state.selection} />
+          : pane === "summary"
+            ? <Summary state={state} row={summaryRow!} width={mainW} height={transcriptH} />
+            : <Transcript view={state.view} layout={layout} height={transcriptH} scrollFromBottom={scrollFromBottom} width={mainW} selection={state.selection} />
+  );
+}
+
+export function renderApp(app: AppCtx) {
+  const { answerDraft, caret, cells, cursor, draft, editorRows, machineName, mainW, maxEditorRows, menu, pending, rows, sidebarVisible, size, state, transcriptH } = app;
+
+  // ---- render ---------------------------------------------------------------------
+  const titleBar = computeTitleBar(app);
   return (
     /* One invariant holds this screen together: nothing covey paints may be
        wider than the terminal it is painted into. Ink's incremental renderer
@@ -144,48 +221,13 @@ export function renderApp(app: AppCtx) {
             named the repository and the one thing that would fix it (#176).
             `truncate` keeps the front and says there is more, which is the
             half a reader can act on. */}
-        <Box height={1} paddingX={2} justifyContent="space-between">
-          {/* Every part is already cut to the columns it was given, so this
-              box asks for no more than the row has and nothing here shrinks
-              by design. It keeps its own shrink as a net all the same: Ink
-              measures with `string-width` and `layoutTitleBar` with covey's
-              own `width`, and the two read a handful of characters — a
-              combining mark, some of the emoji — differently. */}
-          <Box>
-            {bar.parts.map((part, i) => part && (
-              <Text key={i} color={barTones[i]?.color} bold={barTones[i]?.bold} wrap="truncate">
-                {part.gap ? " ".repeat(PART_GAP) : ""}{barTones[i]?.link && HYPERLINKS ? osc8(barTones[i]!.link!, part.text) : part.text}
-              </Text>
-            ))}
-          </Box>
-          {/* Its own box, and one that never shrinks: `space-between`
-              otherwise takes the room off both sides at once, and the two
-              texts end up against each other with the reason half gone.
-              The title gives way instead, because the reader can see the
-              row the title names and cannot see the reason. */}
-          {bar.right && (
-            <Box flexShrink={0} marginLeft={RIGHT_GAP}>
-              <Text color={notice ? (notice.tone === "error" ? T.danger : notice.tone === "warning" ? T.warning : notice.tone === "success" ? T.success : T.muted) : T.faint} wrap="truncate">{bar.right}</Text>
-            </Box>
-          )}
-        </Box>
+        {renderTitleBar(app, titleBar)}
         {/* Truncated because this is a length, not a box: laid out with a
             `mainW` from the terminal before last it would wrap onto a second row
             and make the frame taller than the screen it is going to. */}
         <Box height={1}><Text color={T.border} wrap="truncate">{"─".repeat(Math.max(0, mainW))}</Text></Box>
         <Box height={transcriptH} flexDirection="column">
-          {/* `pane`, never a chain of its own: this is the order the keys and
-              the mouse follow too, and three readings of it is what #10's
-              first draft got wrong. */}
-          {pane === "overlay"
-            ? <OverlayView overlay={state.overlay!} cursor={ovCursor} filter={ovFilter} checked={ovToggle} width={mainW} height={transcriptH} update={overlayUpdate} machineName={overlayMachineName} tick={state.tick} run={overlayRun} machineNameOf={(id) => store.machineNameOf(id)} secretKeys={state.overlay!.kind === "secrets" ? secretPanelKeys(state, state.overlay!) : undefined} />
-            : pane === "terminal"
-              ? <TerminalPanel view={state.terminal!} width={mainW} height={transcriptH} lines={terminalLines} selection={state.selection} />
-              : pane === "diff"
-                ? <DiffPanel view={state.diffView!} width={mainW} height={transcriptH} lines={diffLines} selection={state.selection} />
-                : pane === "summary"
-                  ? <Summary state={state} row={summaryRow!} width={mainW} height={transcriptH} />
-                  : <Transcript view={state.view} layout={layout} height={transcriptH} scrollFromBottom={scrollFromBottom} width={mainW} selection={state.selection} />}
+          {renderMainPane(app)}
         </Box>
         <Composer thread={state.view?.thread ?? null} value={draft} cursor={caret} focused={state.focus === "composer"} width={mainW} pending={pending} machineName={machineName} model={state.view?.thread ? modelNow(app, { hover: "thread", target: { machine: state.view.machine, fleet: machineFleet(state, state.view.machine), projectId: state.view.thread.projectId, threadId: state.view.thread.id } }).name : ""} rows={editorRows} maxRows={maxEditorRows} answerDraft={answerDraft} menu={menu} />
       </Box>

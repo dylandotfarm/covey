@@ -70,38 +70,47 @@ export function onInput(app: AppCtx, rawInput: string, rawKey: Key) {
   // where the reader meant the file to go. Where no text goes, it goes
   // nowhere, and an approval is one of those places — a `y` in a path would
   // allow the tool call.
-  if (input.length > 1 && !special && !editing && Ed.isPasteChunk(input) && !takesText(app)) {
-    if (focus === "sidebar" && !state.overlay && !pending && state.view) {
-      store.setFocus("composer");
-      pasteText(app, input);
-    } else {
-      const why = state.overlay ? "this panel takes no text" : pending ? "answer the request first" : "open a thread first";
-      store.notify(`covey did not use the paste: ${why}`, "warning");
-    }
-    return;
-  }
-  if (input.length > 1 && !special && !(editing && !/^[\r\n]+$/.test(input))) {
-    // `pasted` marks a key with more of its chunk behind it. The last
-    // character of a chunk is never marked: whatever ends a chunk is the
-    // last thing the reader did, whether they pasted it or typed it, and a
-    // rule that dropped it would eat the enter of a fast typist. Only the
-    // one-line prompts read this (#128).
-    const chars = [...input];
-    for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i]!;
-      const k = { ...rawKey, pasted: i < chars.length - 1 };
-      if (ch === "\r" || ch === "\n") handleKey(app, "", { ...k, return: true });
-      else if (ch === "\t") handleKey(app, "", { ...k, tab: true });
-      else if (ch === "\x1b") handleKey(app, "", { ...k, escape: true });
-      else handleKey(app, ch, k);
-    }
-    return;
-  }
+  if (input.length > 1 && !special && !editing && Ed.isPasteChunk(input) && !takesText(app)) { routePasteChunk(app, input, focus); return; }
+  if (input.length > 1 && !special && !(editing && !/^[\r\n]+$/.test(input))) { replayChunk(app, input, rawKey); return; }
   if (editing && input.length > 1 && !special) {
     pasteText(app, input);
     return;
   }
   handleKey(app, input, rawKey);
+}
+
+/**
+ * A paste chunk outside a field that takes text. In the sidebar with a
+ * thread open, it goes to the composer. Everywhere else, covey drops it and
+ * tells the reader why.
+ */
+function routePasteChunk(app: AppCtx, input: string, focus: string) {
+  const { pending, state, store } = app;
+  if (focus === "sidebar" && !state.overlay && !pending && state.view) {
+    store.setFocus("composer");
+    pasteText(app, input);
+  } else {
+    const why = state.overlay ? "this panel takes no text" : pending ? "answer the request first" : "open a thread first";
+    store.notify(`covey did not use the paste: ${why}`, "warning");
+  }
+}
+
+/** Replay a chunk of several characters to `handleKey`, one key at a time. */
+function replayChunk(app: AppCtx, input: string, rawKey: Key) {
+  // `pasted` marks a key with more of its chunk behind it. The last
+  // character of a chunk is never marked: whatever ends a chunk is the
+  // last thing the reader did, whether they pasted it or typed it, and a
+  // rule that dropped it would eat the enter of a fast typist. Only the
+  // one-line prompts read this (#128).
+  const chars = [...input];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    const k = { ...rawKey, pasted: i < chars.length - 1 };
+    if (ch === "\r" || ch === "\n") handleKey(app, "", { ...k, return: true });
+    else if (ch === "\t") handleKey(app, "", { ...k, tab: true });
+    else if (ch === "\x1b") handleKey(app, "", { ...k, escape: true });
+    else handleKey(app, ch, k);
+  }
 }
 
 /**
@@ -117,20 +126,9 @@ export function takesText(app: AppCtx): boolean {
 }
 
 export function handleKey(app: AppCtx, input: string, key: AppKey) {
-  const { draft, exit, menu, pane, quitArmed, quitTimer, setCaret, setDraft, setQuitArmed, sidebarVisible, state, store, termOpen, transcriptH } = app;
+  const { menu, pane, sidebarVisible, state, store, termOpen, transcriptH } = app;
   // quit
-  if (key.ctrl && input === "c") {
-    if (state.overlay) { store.setOverlay(null); return; }
-    // In the shell ctrl+c is the shell's, as it is in any terminal: it stops
-    // the command, and the reader who means to leave covey presses esc first.
-    if (termOpen) { void store.interruptTerminal(); return; }
-    if (state.focus === "composer" && draft.length > 0) { setDraft(""); setCaret(0); return; }
-    if (quitArmed) { store.shutdown(); exit(); return; }
-    setQuitArmed(true); store.notify("press ctrl+c again to quit");
-    if (quitTimer.current) clearTimeout(quitTimer.current);
-    quitTimer.current = setTimeout(() => setQuitArmed(false), 1500);
-    return;
-  }
+  if (handleQuitKey(app, input, key)) return;
   // overlays capture everything
   if (state.overlay) { handleOverlayKey(app, input, key); return; }
   /* ctrl+` opens the thread's shell, and does it from anywhere — the
@@ -200,6 +198,26 @@ export function handleKey(app: AppCtx, input: string, key: AppKey) {
   // The store's focus and not this render's, for the reason `useInput` gives.
   if (store.getState().focus === "sidebar") return handleSidebarKey(app, input, key);
   return handleComposerKey(app, input, key);
+}
+
+/**
+ * ctrl+c, which closes an overlay, stops the shell's command, empties the
+ * draft, or arms the quit, in that order. Returns true when the key was
+ * ctrl+c.
+ */
+function handleQuitKey(app: AppCtx, input: string, key: AppKey): boolean {
+  const { draft, exit, quitArmed, quitTimer, setCaret, setDraft, setQuitArmed, state, store, termOpen } = app;
+  if (!(key.ctrl && input === "c")) return false;
+  if (state.overlay) { store.setOverlay(null); return true; }
+  // In the shell ctrl+c is the shell's, as it is in any terminal: it stops
+  // the command, and the reader who means to leave covey presses esc first.
+  if (termOpen) { void store.interruptTerminal(); return true; }
+  if (state.focus === "composer" && draft.length > 0) { setDraft(""); setCaret(0); return true; }
+  if (quitArmed) { store.shutdown(); exit(); return true; }
+  setQuitArmed(true); store.notify("press ctrl+c again to quit");
+  if (quitTimer.current) clearTimeout(quitTimer.current);
+  quitTimer.current = setTimeout(() => setQuitArmed(false), 1500);
+  return true;
 }
 
 /**

@@ -1,3 +1,7 @@
+/**
+ * The acts on a project: add one, put a machine in its pool, make a local
+ * project a repository, change its base, and start or move a thread in it.
+ */
 import { type PickOption, fleetMachines, machineLabel, groupOfProject, type SidebarRow, machineFleet } from "../store.js";
 import { branchOptions, DEFAULT_BASE, repoOptions } from "../repos.js";
 import { localProjectError, localProjectId, type Project } from "@covey/protocol";

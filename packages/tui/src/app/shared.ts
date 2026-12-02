@@ -1,3 +1,6 @@
+/**
+ * Constants that more than one part of the screen reads.
+ */
 import { hyperlinksEnabled, openGesture } from "../links.js";
 import { type PermissionMode } from "@covey/protocol";
 

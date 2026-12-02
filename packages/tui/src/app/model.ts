@@ -1,3 +1,8 @@
+/**
+ * The model of the client's one screen: the state, the layout, and the
+ * setters every handler in `src/app` reads. `useAppModel` builds it once per
+ * render, and a handler reads the model of the render that made it.
+ */
 import type { Store } from "../store.js";
 import { useSyncExternalStore, useState, useEffect, useRef, useMemo } from "react";
 import { useApp, useStdout, type Key } from "ink";

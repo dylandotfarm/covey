@@ -1,3 +1,6 @@
+/**
+ * The picture preview (#163, #165): open one, walk to the next, and its keys.
+ */
 import { type MediaRef, type Overlay } from "../store.js";
 import { graphicsEnabled, mediaBox, kittyTransmit } from "../media.js";
 import { OPEN_GESTURE } from "./shared.js";

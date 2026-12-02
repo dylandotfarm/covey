@@ -15,8 +15,11 @@ import { startRun } from "./runs.js";
 import { lodPick, machinePanel, settingsPanel, updateClient } from "./settings.js";
 import { askMachine, fleetPanel, newFleet, pickFleet } from "./fleets.js";
 
+type PaletteThread = NonNullable<AppCtx["state"]["view"]>["thread"] | undefined;
+type PaletteSubject = ReturnType<typeof modelSubject>;
+
 export function palette(app: AppCtx) {
-  const { contextProject, openInput, openPick, projectCtx, state, store } = app;
+  const { openPick, state } = app;
   const t = state.view?.thread;
   // The models of the machine the open thread runs on. A thread on a Pi and
   // a thread on a laptop may be offered different lists, because the two
@@ -24,28 +27,17 @@ export function palette(app: AppCtx) {
   const ms = modelSubject(app);
   const now = ms ? modelNow(app, ms) : null;
   const modelRow: PickOption | null = ms && now ? { id: "model", label: `Model for ${modelSubjectName(app, ms)}: ${now.name}`, hint: modelSourceLabel(now.from) } : null;
+  // The machines the client stopped dialling: the retry row counts them, and the retry pick dials them again.
+  const offline = state.order.filter((k) => state.machines.get(k)?.conn === "offline");
+  const opts = paletteOptions(app, t, modelRow, offline);
+  openPick("Commands", opts, (id) => runPaletteCommand(app, id, t, ms, offline));
+}
+
+/** Builds the rows of the command palette, in the order the reader sees them. */
+function paletteOptions(app: AppCtx, t: PaletteThread, modelRow: PickOption | null, offline: string[]): PickOption[] {
+  const { contextProject, state, store } = app;
   const opts: PickOption[] = [];
-  if (t) {
-    opts.push({ id: "move", label: "Move thread to another machine", hint: "m" });
-    opts.push({ id: "rename", label: "Rename thread", hint: "r" });
-    if (modelRow) opts.push(modelRow);
-    opts.push({ id: "mode", label: `Permission mode: ${t.permissionMode}` });
-    opts.push({ id: "streaming", label: t.streaming ? "Streaming: on — text arrives token by token" : "Streaming: off — each reply lands whole", hint: "this thread" });
-    opts.push({ id: "diff", label: "Show changes from the last turn", hint: "d" });
-    opts.push({ id: "shell", label: "Open a shell in this thread's directory", hint: "ctrl+`" });
-    if (t.latestTurn?.state === "running") opts.push({ id: "background", label: "Background the running tool calls", hint: "ctrl+b" });
-    opts.push({ id: "revert", label: "Revert to before a turn… (files + conversation)" });
-    if (t.queuedTurns > 0) opts.push({ id: "clearqueue", label: `Cancel ${t.queuedTurns} queued message${t.queuedTurns === 1 ? "" : "s"}` });
-    opts.push({ id: "archive", label: t.archivedAt ? "Unarchive thread" : "Archive thread", hint: "x" });
-    // Who merges the thread's pull request. Offered only while a watch runs:
-    // there is nothing to merge before one, and nothing left after.
-    if (t.watch?.state === "watching") opts.push({ id: "merge", label: t.watch.merge === "auto" ? `Merge policy: auto — covey merges #${t.watch.number} when it is green` : `Merge policy: manual — a person merges #${t.watch.number}`, hint: "M" });
-    // The issue and the pull request open in the browser (#108): the web
-    // client has the view in the page; the terminal has the link.
-    if (t.issue) opts.push({ id: "openissue", label: `Open issue #${t.issue.number} on GitHub${t.issue.title ? ` — ${truncate(t.issue.title, 50)}` : ""}`, hint: "browser" });
-    if (t.pullRequest) opts.push({ id: "openpr", label: `Open pull request #${t.pullRequest.number} on GitHub — into ${t.pullRequest.base}`, hint: "browser" });
-    opts.push({ id: "stop", label: "Stop session process" });
-  }
+  if (t) opts.push(...threadOptions(t, modelRow));
   if (!t && modelRow) opts.push(modelRow);
   opts.push({ id: "new", label: "New thread — in its own worktree", hint: "n" });
   opts.push({ id: "addproject", label: "Add project — pick a repository, make one, or give a URL; then the machines", hint: "a" });
@@ -68,7 +60,6 @@ export function palette(app: AppCtx) {
   opts.push({ id: "machine", label: "Machine control panel — update, restart, defaults, session memory", hint: "enter on a machine" });
   // Only offered when there is something to retry, so the list does not grow
   // a row that does nothing when every machine is up.
-  const offline = state.order.filter((k) => state.machines.get(k)?.conn === "offline");
   if (offline.length) opts.push({ id: "retry", label: `Retry ${offline.length === 1 ? state.machines.get(offline[0]!)!.saved.name : `${offline.length} offline machines`}`, hint: "the client stopped dialling" });
   opts.push({ id: "updateclient", label: "Update covey — pull, rebuild, relaunch this client", hint: store.clientSource?.commit ?? "" });
   opts.push({ id: "addmachine", label: "Add machine (ws://host:port)", hint: store.fleets().length > 1 ? "into a fleet" : "" });
@@ -77,49 +68,78 @@ export function palette(app: AppCtx) {
   opts.push({ id: "lod", label: `Detail: ${LOD_LABEL[state.lod].label}`, hint: "ctrl+o" });
   opts.push({ id: "settings", label: `Settings — theme, detail, the bell`, hint: themeFor(store.theme).label });
   opts.push({ id: "help", label: "Keyboard help", hint: "?" });
-  openPick("Commands", opts, (id) => {
-    store.setOverlay(null);
-    switch (id) {
-      case "move": return moveThread(app);
-      case "rename": return openInput("Rename thread", (v) => { store.setOverlay(null); void store.threadCommand({ type: "thread.rename", threadId: t!.id, title: v }); }, t!.title);
-      case "model": return ms ? openModelFlow(app, ms) : undefined;
-      case "mode": return openPick("Permission mode", PERMISSION_CYCLE.map((m) => ({ id: m, label: m, hint: m === "bypassPermissions" ? "runs tools without asking" : m === t!.permissionMode ? "current" : "" })), (m) => { store.setOverlay(null); void store.setPermissionMode(t!.id, m as PermissionMode); });
-      case "streaming": return void store.setStreaming(t!.id, !t!.streaming);
-      case "diff": return void store.toggleDiff();
-      case "shell": return void store.toggleTerminal();
-      case "background": return void store.background();
-      case "revert": return openRewind(app);
-      case "clearqueue": { for (const it of [...(state.view?.items.values() ?? [])]) if (it.kind === "user" && it.queued) void store.cancelQueued(it.turnId!); return; }
-      case "quiet": return;
-      case "archive": return void store.threadCommand({ type: "thread.archive", threadId: t!.id, archived: !t!.archivedAt });
-      case "merge": return void store.threadCommand({ type: "thread.setMerge", threadId: t!.id, merge: t!.watch?.merge === "auto" ? "manual" : "auto" });
-      case "openissue": {
-        // The daemon records the URL when `gh` could read the issue; else it is the repository's issues route.
-        const url = t!.issue!.url ?? `${repoUrlOf(state.machines.get(state.view!.machine)?.projects.get(t!.projectId)?.repositoryIdentity) ?? ""}/issues/${t!.issue!.number}`;
-        return url.startsWith("http") ? openLink(app, url) : store.notify("no URL for that issue", "error");
-      }
-      case "openpr": return openLink(app, t!.pullRequest!.url);
-      case "stop": return void store.threadCommand({ type: "session.stop", threadId: t!.id });
-      case "new": return void newThread(app);
-      case "addproject": return addProject(app);
-      case "pooladd": return addToPool(app);
-      case "env": { const at = projectCtx(); return projectSecrets(app, at.machine, at.projectId); }
-      case "run": return startRun(app);
-      case "usage": return void store.loadUsage(0, "thread");
-      case "machine": return machinePanel(app);
-      case "retry": { for (const k of offline) store.retryMachine(k); return; }
-      case "updateclient": return updateClient(app);
-      // The fleet first, because a machine joins one at the moment it is
-      // added: the client tells it so at its first hello, and a machine
-      // added into the wrong fleet has to be moved from its own panel.
-      case "addmachine": return pickFleet(app, "Add a machine to which fleet?", (fleet) => askMachine(app, fleet), true);
-      case "newfleet": return newFleet(app, (fleet) => askMachine(app, fleet));
-      case "rmmachine": return openPick("Remove machine", state.order.map((k) => ({ id: k, label: state.machines.get(k)!.saved.name, hint: k })), (k) => { store.setOverlay(null); store.removeMachine(k); });
-      case "lod": return lodPick(app);
-      case "settings": return settingsPanel(app);
-      case "help": return store.setOverlay({ kind: "help" });
+  return opts;
+}
+
+/** Builds the rows that act on the open thread. */
+function threadOptions(t: NonNullable<PaletteThread>, modelRow: PickOption | null): PickOption[] {
+  const opts: PickOption[] = [];
+  opts.push({ id: "move", label: "Move thread to another machine", hint: "m" });
+  opts.push({ id: "rename", label: "Rename thread", hint: "r" });
+  if (modelRow) opts.push(modelRow);
+  opts.push({ id: "mode", label: `Permission mode: ${t.permissionMode}` });
+  opts.push({ id: "streaming", label: t.streaming ? "Streaming: on — text arrives token by token" : "Streaming: off — each reply lands whole", hint: "this thread" });
+  opts.push({ id: "diff", label: "Show changes from the last turn", hint: "d" });
+  opts.push({ id: "shell", label: "Open a shell in this thread's directory", hint: "ctrl+`" });
+  if (t.latestTurn?.state === "running") opts.push({ id: "background", label: "Background the running tool calls", hint: "ctrl+b" });
+  opts.push({ id: "revert", label: "Revert to before a turn… (files + conversation)" });
+  if (t.queuedTurns > 0) opts.push({ id: "clearqueue", label: `Cancel ${t.queuedTurns} queued message${t.queuedTurns === 1 ? "" : "s"}` });
+  opts.push({ id: "archive", label: t.archivedAt ? "Unarchive thread" : "Archive thread", hint: "x" });
+  // Who merges the thread's pull request. Offered only while a watch runs:
+  // there is nothing to merge before one, and nothing left after.
+  if (t.watch?.state === "watching") opts.push({ id: "merge", label: t.watch.merge === "auto" ? `Merge policy: auto — covey merges #${t.watch.number} when it is green` : `Merge policy: manual — a person merges #${t.watch.number}`, hint: "M" });
+  // The issue and the pull request open in the browser (#108): the web
+  // client has the view in the page; the terminal has the link.
+  if (t.issue) opts.push({ id: "openissue", label: `Open issue #${t.issue.number} on GitHub${t.issue.title ? ` — ${truncate(t.issue.title, 50)}` : ""}`, hint: "browser" });
+  if (t.pullRequest) opts.push({ id: "openpr", label: `Open pull request #${t.pullRequest.number} on GitHub — into ${t.pullRequest.base}`, hint: "browser" });
+  opts.push({ id: "stop", label: "Stop session process" });
+  return opts;
+}
+
+/** Does what the palette row with this id names. */
+function runPaletteCommand(app: AppCtx, id: string, t: PaletteThread, ms: PaletteSubject, offline: string[]) {
+  const { openInput, openPick, projectCtx, state, store } = app;
+  store.setOverlay(null);
+  switch (id) {
+    case "move": return moveThread(app);
+    case "rename": return openInput("Rename thread", (v) => { store.setOverlay(null); void store.threadCommand({ type: "thread.rename", threadId: t!.id, title: v }); }, t!.title);
+    case "model": return ms ? openModelFlow(app, ms) : undefined;
+    case "mode": return openPick("Permission mode", PERMISSION_CYCLE.map((m) => ({ id: m, label: m, hint: m === "bypassPermissions" ? "runs tools without asking" : m === t!.permissionMode ? "current" : "" })), (m) => { store.setOverlay(null); void store.setPermissionMode(t!.id, m as PermissionMode); });
+    case "streaming": return void store.setStreaming(t!.id, !t!.streaming);
+    case "diff": return void store.toggleDiff();
+    case "shell": return void store.toggleTerminal();
+    case "background": return void store.background();
+    case "revert": return openRewind(app);
+    case "clearqueue": { for (const it of [...(state.view?.items.values() ?? [])]) if (it.kind === "user" && it.queued) void store.cancelQueued(it.turnId!); return; }
+    case "quiet": return;
+    case "archive": return void store.threadCommand({ type: "thread.archive", threadId: t!.id, archived: !t!.archivedAt });
+    case "merge": return void store.threadCommand({ type: "thread.setMerge", threadId: t!.id, merge: t!.watch?.merge === "auto" ? "manual" : "auto" });
+    case "openissue": {
+      // The daemon records the URL when `gh` could read the issue; else it is the repository's issues route.
+      const url = t!.issue!.url ?? `${repoUrlOf(state.machines.get(state.view!.machine)?.projects.get(t!.projectId)?.repositoryIdentity) ?? ""}/issues/${t!.issue!.number}`;
+      return url.startsWith("http") ? openLink(app, url) : store.notify("no URL for that issue", "error");
     }
-  });
+    case "openpr": return openLink(app, t!.pullRequest!.url);
+    case "stop": return void store.threadCommand({ type: "session.stop", threadId: t!.id });
+    case "new": return void newThread(app);
+    case "addproject": return addProject(app);
+    case "pooladd": return addToPool(app);
+    case "env": { const at = projectCtx(); return projectSecrets(app, at.machine, at.projectId); }
+    case "run": return startRun(app);
+    case "usage": return void store.loadUsage(0, "thread");
+    case "machine": return machinePanel(app);
+    case "retry": { for (const k of offline) store.retryMachine(k); return; }
+    case "updateclient": return updateClient(app);
+    // The fleet first, because a machine joins one at the moment it is
+    // added: the client tells it so at its first hello, and a machine
+    // added into the wrong fleet has to be moved from its own panel.
+    case "addmachine": return pickFleet(app, "Add a machine to which fleet?", (fleet) => askMachine(app, fleet), true);
+    case "newfleet": return newFleet(app, (fleet) => askMachine(app, fleet));
+    case "rmmachine": return openPick("Remove machine", state.order.map((k) => ({ id: k, label: state.machines.get(k)!.saved.name, hint: k })), (k) => { store.setOverlay(null); store.removeMachine(k); });
+    case "lod": return lodPick(app);
+    case "settings": return settingsPanel(app);
+    case "help": return store.setOverlay({ kind: "help" });
+  }
 }
 
 /**

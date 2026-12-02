@@ -1,3 +1,7 @@
+/**
+ * The run panel: start a run, dispatch it, and the keys that send, move,
+ * mark and add to its members.
+ */
 import { parseTaskList, withIssueTitles, firstUnmet } from "../run.js";
 import { type RunTask, type Run, type RunMember, runMemberStateLabel, type RunMemberState } from "@covey/protocol";
 import { truncate } from "../lines.js";

@@ -13,7 +13,7 @@ export function DiffPanel({ view, width, height, lines, selection }: { view: Non
   const start = Math.min(view.scroll, maxScroll);
   const d = view.diff;
   return (
-    /* `100%`, not `width`: see the root box in `App.tsx`. */
+    /* `100%`, not `width`: see the root box in `app/view.tsx`. */
     <Box flexDirection="column" width="100%" height={height} paddingX={1}>
       <Box height={1}>
         <Text color={T.text} bold>Changes </Text>

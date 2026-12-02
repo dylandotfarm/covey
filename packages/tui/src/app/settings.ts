@@ -1,7 +1,7 @@
 import { LOD_ORDER, LOD_LABEL, type Lod, KNOWN_MODELS, modelLabel, type PermissionMode, type MachineInfo, type ClaudeInstall } from "@covey/protocol";
 import { THEMES, themeFor } from "../theme.js";
 import { buildSkew, buildLine } from "../build.js";
-import { type PickOption, permissionModeLabel, machineFleet, isLoopbackUrl, type AppState } from "../store.js";
+import { type PickOption, permissionModeLabel, machineFleet, isLoopbackUrl, type AppState, type MachineState } from "../store.js";
 import { liveValueLabel, sessionMemoryLabel, idleValueLabel, claudeValueLabel, claudeNotice, liveChoices, budgetValue, idleChoices, claudeChoices, claudeListNote, claudeValue, type BudgetChoice, type HiddenPanel, hiddenPanel } from "@covey/client";
 import type { AppCtx } from "./model.js";
 import { runningTurns } from "./projects.js";
@@ -111,6 +111,20 @@ export function settingsPanel(app: AppCtx) {
   });
 }
 
+/** The settings a machine reports, with the three defaults a daemon too old to send them leaves unset. */
+function machineSettings(info: MachineInfo) {
+  return info.settings ?? { defaultModel: null, defaultPermissionMode: null, defaultStreaming: null };
+}
+
+/** What every part of the machine control panel reads about one machine. */
+interface MachinePanelCtx {
+  machineKey: string;
+  m: MachineState;
+  info: MachineInfo;
+  settings: ReturnType<typeof machineSettings>;
+  budget: MachineInfo["sessionBudget"];
+}
+
 /**
  * Machine control panel — what used to need an ssh session: update the daemon
  * from git and restart it, and set the defaults every new thread on that
@@ -125,16 +139,25 @@ export function machinePanel(app: AppCtx, machineKey = app.contextMachine) {
   // does it rather than reporting the state back at the reader (issue #68).
   if (m.conn !== "connected" || !m.info) { store.retryMachine(machineKey!); return; }
   const info = m.info;
-  const settings = info.settings ?? { defaultModel: null, defaultPermissionMode: null, defaultStreaming: null };
-  const busy = runningTurns(app, machineKey!);
-  // What this machine's Claude Code offers, not what covey was built
-  // knowing: a machine on a newer Claude Code offers newer models. The
-  // built-in list stands in for a daemon too old to send one.
-  const models = info.models ?? KNOWN_MODELS;
+  const settings = machineSettings(info);
   // What `null` resolves to for the two session limits. Only the daemon can
   // say: the live ceiling is read from that machine's memory. Undefined on a
   // daemon built before the field, and the labels then say "default" alone.
   const budget = info.sessionBudget;
+  const ctx: MachinePanelCtx = { machineKey: machineKey!, m, info, settings, budget };
+  const opts = machinePanelOptions(app, ctx);
+  openPick(`${info.name} — ${info.os}/${info.arch} · build ${buildLine(info.build)}${info.claudeCodeVersion ? ` · claude ${info.claudeCodeVersion}` : ""}`, opts, (id) => onMachinePanelPick(app, ctx, id));
+}
+
+/** The rows of the machine control panel, each labelled with the value in force. */
+function machinePanelOptions(app: AppCtx, ctx: MachinePanelCtx): PickOption[] {
+  const { state } = app;
+  const { machineKey, m, info, settings, budget } = ctx;
+  const busy = runningTurns(app, machineKey);
+  // What this machine's Claude Code offers, not what covey was built
+  // knowing: a machine on a newer Claude Code offers newer models. The
+  // built-in list stands in for a daemon too old to send one.
+  const models = info.models ?? KNOWN_MODELS;
   const defaultLabel = settings.defaultModel
     ? modelLabel(settings.defaultModel, models)
     : "from Claude settings";
@@ -152,7 +175,7 @@ export function machinePanel(app: AppCtx, machineKey = app.contextMachine) {
     { id: "archive", label: `Archive when merged: ${settings.archiveOnMerge === false ? "off" : "on"}`, hint: settings.archiveOnMerge === false ? "the merge arrives as a turn" : "no turn when a watch merges" },
     // A fleet is the machine's own answer, so this is where it is set: every
     // client reads it off the machine and groups it the same way.
-    { id: "fleet", label: `Fleet: ${machineFleet(state, machineKey!)}`, hint: "which machines this one works beside" },
+    { id: "fleet", label: `Fleet: ${machineFleet(state, machineKey)}`, hint: "which machines this one works beside" },
     ...(settings.bind ? [{ id: "bind", label: `Reachable on: ${bindLabel(settings.bind)}`, hint: "where the daemon listens; changes at once" }] : []),
     // The memory dial of this machine. A session is a subprocess of about
     // 250 MB, so the ceiling is what the reader is really setting; the hint
@@ -178,73 +201,106 @@ export function machinePanel(app: AppCtx, machineKey = app.contextMachine) {
   // The client's own settings, from the place a reader looks for settings.
   // They belong to this terminal, not to that daemon, and the hint says so.
   opts.push({ id: "settings", label: "covey settings — theme, detail, the bell", hint: "this client, not this machine" });
-  openPick(`${info.name} — ${info.os}/${info.arch} · build ${buildLine(info.build)}${info.claudeCodeVersion ? ` · claude ${info.claudeCodeVersion}` : ""}`, opts, (id) => {
-    switch (id) {
-      case "update": return void confirmUpdate(app, machineKey!);
-      case "restart": return confirmRestart(app, machineKey!);
-      case "model": return openModelFlow(app, { hover: "machine", target: { machine: machineKey!, fleet: machineFleet(state, machineKey!) } });
-      case "mode": return openPick(`Default mode on ${info.name}`, MACHINE_MODES.map((o) => ({
-        ...o, hint: (o.id === "" ? settings.defaultPermissionMode === null : o.id === settings.defaultPermissionMode) ? "current" : o.hint,
-      })), (mid) => {
-        store.setOverlay(null);
-        const mode = (mid || null) as PermissionMode | null;
-        void store.setMachineDefaults(machineKey!, { defaultPermissionMode: mode });
-        store.notify(`${info.name}: new threads start in ${permissionModeLabel(mode)}`, mode === "bypassPermissions" ? "error" : "info");
-      });
-      case "streaming": {
-        store.setOverlay(null);
-        const on = !settings.defaultStreaming;
-        void store.setMachineDefaults(machineKey!, { defaultStreaming: on });
-        store.notify(`${info.name}: new threads ${on ? "show text as it arrives" : "show each reply whole"}`);
-        return;
-      }
-      case "web": {
-        store.setOverlay(null);
-        void store.setWebServer(machineKey!, !settings.webEnabled);
-        return;
-      }
-      case "archive": {
-        store.setOverlay(null);
-        const on = settings.archiveOnMerge === false;
-        void store.setMachineDefaults(machineKey!, { archiveOnMerge: on });
-        // Short on purpose: the notice has one row, and what will not fit
-        // goes from the middle of the sentence.
-        store.notify(`${info.name}: ${on
-          ? "a merged pull request archives its thread"
-          : "the merge arrives as a turn"}`);
-        return;
-      }
-      case "fleet": return pickFleet(app, `Which fleet is ${info.name} in?`, (f) => void store.setMachineFleet(machineKey!, f), true, machineFleet(state, machineKey!));
-      case "bind": return openPick(`Where ${info.name} listens`, BIND_MODES.map((o) => ({ ...o, hint: o.id === settings.bind ? "current" : o.hint })), (bid) => {
-        store.setOverlay(null);
-        if (bid === settings.bind) return;
-        void store.setMachineDefaults(machineKey!, { bind: bid }).then(
-          () => store.notify(`${info.name} now listens on ${bindLabel(bid)}`, "success"),
-          (e: Error) => store.notify(`${info.name}: ${e.message}`, "error"),
-        );
-      });
-      // Both limits take the same shape: `""` clears the setting back to the
-      // daemon's default, and any other id is the number to send. The daemon
-      // re-sweeps on the spot, so a lower ceiling frees memory now.
-      case "live": return openPick(`Live sessions on ${info.name}`, budgetRows(liveChoices(settings.maxLiveSessions, budget)), (v) => {
-        store.setOverlay(null);
-        const n = budgetValue(v);
-        void store.setMachineDefaults(machineKey!, { maxLiveSessions: n });
-        store.notify(`${info.name}: keeps ${n === null ? `as many sessions live as its memory allows${budget ? ` (${budget.liveLimit})` : ""}` : `${n} session${n === 1 ? "" : "s"} live`}`);
-      });
-      case "idle": return openPick(`Release an idle session on ${info.name}`, budgetRows(idleChoices(settings.sessionIdleMinutes, budget)), (v) => {
-        store.setOverlay(null);
-        const n = budgetValue(v);
-        void store.setMachineDefaults(machineKey!, { sessionIdleMinutes: n });
-        store.notify(`${info.name}: ${n === 0
-          ? "keeps an idle session until the live-session limit releases it"
-          : `releases an idle session after ${idleValueLabel(n, budget)}`}`);
-      });
-      case "claude": return void pickClaude(app, machineKey!, info);
-      case "log": { store.setOverlay({ kind: "update", machine: machineKey! }); return; }
-      case "claudeLog": { store.setOverlay({ kind: "update", machine: machineKey!, claude: true }); return; }
-      case "settings": return settingsPanel(app);
+  return opts;
+}
+
+/** Does what the row picked on the machine control panel asks for. */
+function onMachinePanelPick(app: AppCtx, ctx: MachinePanelCtx, id: string) {
+  const { state, store } = app;
+  const { machineKey, info, settings } = ctx;
+  switch (id) {
+    case "update": return void confirmUpdate(app, machineKey);
+    case "restart": return confirmRestart(app, machineKey);
+    case "model": return openModelFlow(app, { hover: "machine", target: { machine: machineKey, fleet: machineFleet(state, machineKey) } });
+    case "mode": return pickMachineMode(app, ctx);
+    case "streaming": {
+      store.setOverlay(null);
+      const on = !settings.defaultStreaming;
+      void store.setMachineDefaults(machineKey, { defaultStreaming: on });
+      store.notify(`${info.name}: new threads ${on ? "show text as it arrives" : "show each reply whole"}`);
+      return;
     }
+    case "web": {
+      store.setOverlay(null);
+      void store.setWebServer(machineKey, !settings.webEnabled);
+      return;
+    }
+    case "archive": {
+      store.setOverlay(null);
+      const on = settings.archiveOnMerge === false;
+      void store.setMachineDefaults(machineKey, { archiveOnMerge: on });
+      // Short on purpose: the notice has one row, and what will not fit
+      // goes from the middle of the sentence.
+      store.notify(`${info.name}: ${on
+        ? "a merged pull request archives its thread"
+        : "the merge arrives as a turn"}`);
+      return;
+    }
+    case "fleet": return pickFleet(app, `Which fleet is ${info.name} in?`, (f) => void store.setMachineFleet(machineKey, f), true, machineFleet(state, machineKey));
+    case "bind": return pickMachineBind(app, ctx);
+    // Both limits take the same shape: `""` clears the setting back to the
+    // daemon's default, and any other id is the number to send. The daemon
+    // re-sweeps on the spot, so a lower ceiling frees memory now.
+    case "live": return pickLiveSessions(app, ctx);
+    case "idle": return pickIdleRelease(app, ctx);
+    case "claude": return void pickClaude(app, machineKey, info);
+    case "log": { store.setOverlay({ kind: "update", machine: machineKey }); return; }
+    case "claudeLog": { store.setOverlay({ kind: "update", machine: machineKey, claude: true }); return; }
+    case "settings": return settingsPanel(app);
+  }
+}
+
+/** The picker for the permission mode new threads on one machine start in. */
+function pickMachineMode(app: AppCtx, ctx: MachinePanelCtx) {
+  const { openPick, store } = app;
+  const { machineKey, info, settings } = ctx;
+  return openPick(`Default mode on ${info.name}`, MACHINE_MODES.map((o) => ({
+    ...o, hint: (o.id === "" ? settings.defaultPermissionMode === null : o.id === settings.defaultPermissionMode) ? "current" : o.hint,
+  })), (mid) => {
+    store.setOverlay(null);
+    const mode = (mid || null) as PermissionMode | null;
+    void store.setMachineDefaults(machineKey, { defaultPermissionMode: mode });
+    store.notify(`${info.name}: new threads start in ${permissionModeLabel(mode)}`, mode === "bypassPermissions" ? "error" : "info");
+  });
+}
+
+/** The picker for where one machine's daemon listens. */
+function pickMachineBind(app: AppCtx, ctx: MachinePanelCtx) {
+  const { openPick, store } = app;
+  const { machineKey, info, settings } = ctx;
+  return openPick(`Where ${info.name} listens`, BIND_MODES.map((o) => ({ ...o, hint: o.id === settings.bind ? "current" : o.hint })), (bid) => {
+    store.setOverlay(null);
+    if (bid === settings.bind) return;
+    void store.setMachineDefaults(machineKey, { bind: bid }).then(
+      () => store.notify(`${info.name} now listens on ${bindLabel(bid)}`, "success"),
+      (e: Error) => store.notify(`${info.name}: ${e.message}`, "error"),
+    );
+  });
+}
+
+/** The picker for how many sessions one machine keeps live. */
+function pickLiveSessions(app: AppCtx, ctx: MachinePanelCtx) {
+  const { openPick, store } = app;
+  const { machineKey, info, settings, budget } = ctx;
+  return openPick(`Live sessions on ${info.name}`, budgetRows(liveChoices(settings.maxLiveSessions, budget)), (v) => {
+    store.setOverlay(null);
+    const n = budgetValue(v);
+    void store.setMachineDefaults(machineKey, { maxLiveSessions: n });
+    store.notify(`${info.name}: keeps ${n === null ? `as many sessions live as its memory allows${budget ? ` (${budget.liveLimit})` : ""}` : `${n} session${n === 1 ? "" : "s"} live`}`);
+  });
+}
+
+/** The picker for how long one machine keeps an idle session. */
+function pickIdleRelease(app: AppCtx, ctx: MachinePanelCtx) {
+  const { openPick, store } = app;
+  const { machineKey, info, settings, budget } = ctx;
+  return openPick(`Release an idle session on ${info.name}`, budgetRows(idleChoices(settings.sessionIdleMinutes, budget)), (v) => {
+    store.setOverlay(null);
+    const n = budgetValue(v);
+    void store.setMachineDefaults(machineKey, { sessionIdleMinutes: n });
+    store.notify(`${info.name}: ${n === 0
+      ? "keeps an idle session until the live-session limit releases it"
+      : `releases an idle session after ${idleValueLabel(n, budget)}`}`);
   });
 }
 

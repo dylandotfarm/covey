@@ -33,7 +33,7 @@ export function TerminalPanel({ view, width, height, lines, selection }: { view:
   const at = view.draft.slice(view.caret, view.caret + 1) || " ";
   const after = view.draft.slice(view.caret + 1);
   return (
-    /* `100%`, not `width`: see the root box in `App.tsx`. */
+    /* `100%`, not `width`: see the root box in `app/view.tsx`. */
     <Box flexDirection="column" width="100%" height={height} paddingX={1}>
       <Box height={1}>
         <Text color={T.text} bold>Shell </Text>
@@ -46,7 +46,7 @@ export function TerminalPanel({ view, width, height, lines, selection }: { view:
       {/* The rows a short log does not fill go *above* it, so the newest line
           is always the one just over the prompt and the reader's eye does not
           have to travel. The transcript is painted flush to its bottom for the
-          same reason, and `hitTest` in `App.tsx` measures this same padding —
+          same reason, and `hitTest` in `app/pointer.ts` measures this same padding —
           change one and the other points at the wrong row. */}
       {Array.from({ length: Math.max(0, bodyH - slice.length) }, (_, i) => <Text key={`pad${i}`}> </Text>)}
       {slice.map((l, i) => (

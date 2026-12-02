@@ -274,7 +274,7 @@ test("and for a drag that narrows a few columns at a time", async () => {
  * width the width of its *content* — and two flexible children whose natural
  * widths overrun the terminal shrink together, rail included. The sidebar is a
  * rail: it is the one part of this screen that is the same width at every
- * terminal size, and the mouse hit test in `App.tsx` reads that width as a
+ * terminal size, and the mouse hit test in `app/pointer.ts` reads that width as a
  * constant.
  */
 test("the sidebar keeps its rail when the pane beside it cannot", async () => {

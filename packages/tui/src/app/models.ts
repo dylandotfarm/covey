@@ -1,3 +1,7 @@
+/**
+ * The model picker: what the row under the cursor names, and the two
+ * screens that choose a model and then where it applies.
+ */
 import { type ModelHover, modelSourceLabel, CLEAR_MODEL, CLEAR_MODEL_ROW, modelScopeTitle, modelScopes, modelScopeOption, type ModelScope } from "@covey/client";
 import { type ModelTarget, machineFleet, fleetMachines, machineLabel, fleetsOf, modelScopeFacts } from "../store.js";
 import { KNOWN_MODELS, modelVersion, modelIsCurrent, modelLabel, type ModelSource, threadModel } from "@covey/protocol";
