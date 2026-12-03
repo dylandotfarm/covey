@@ -277,6 +277,7 @@ export class Engine {
       if (t.status !== "idle" && t.status !== "error" || latestTurn !== t.latestTurn) this.db.putThread({ ...t, status: "idle", latestTurn, queuedTurns: queued.length });
     }
     for (const item of db.runningShellItems()) this.endShellItem(item);
+    this.expireDaemonAsks();
     // `unref` so the sweep never holds the process open: a daemon with no work
     // left must still exit, and a test must not wait on this timer.
     this.sweepTimer = setInterval(() => { this.sweepSessions(); void this.checkCredentials(); }, SWEEP_INTERVAL_MS);
@@ -703,8 +704,30 @@ export class Engine {
     // What the chat makes is the reader's: they asked the chat for it. And it
     // is not the chat's child, because it lives in another project, where a
     // parent the sidebar cannot find would only be noise.
-    const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT } } : cmd;
+    //
+    // And a message the chat sends is the chat's words: `system` is covey's
+    // claim alone, and this route takes a raw command off the socket, so the
+    // claim is refused here as the `command` route refuses it.
+    const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT } }
+      : cmd.type === "turn.send" ? { ...cmd, system: undefined } : cmd;
     return this.dispatch({ ...sent, commandId: randomUUID() }, CHAT_CLIENT, "");
+  }
+
+  /**
+   * The approvals the daemon asked itself before it stopped. Nothing waits on
+   * them now — `daemonAsks` is memory, and the `covey admin` that asked died
+   * with the session — so each one expires rather than offering a reader
+   * buttons that answer "request no longer pending".
+   */
+  private expireDaemonAsks() {
+    const rows = this.db.sql.prepare(
+      "SELECT json FROM items WHERE json_extract(json,'$.kind') = 'approval' AND json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.toolName') = 'covey admin'",
+    ).all() as { json: string }[];
+    for (const r of rows) {
+      const item = JSON.parse(r.json) as ApprovalItem;
+      this.db.putItem({ ...item, status: "expired", updatedAt: new Date().toISOString() });
+      this.recountPending(item.threadId);
+    }
   }
 
   /**

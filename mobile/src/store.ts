@@ -26,7 +26,7 @@
  * goes.
  */
 import { Alert, AppState } from "react-native";
-import { CHAT_OFFLINE, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
 import {
   APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type GitHubAction, type Lod, type MachineInfo,
   type PeerMachine, type QuestionItem, type Thread,
@@ -778,6 +778,7 @@ class Store {
     if (held && !machine) { go(held.machine, held.thread.id); return; }
     const target = machine ? { kind: "open" as const, key: machine } : chatTarget(chatMachines(this.state), chatFleet(this.state));
     if (target.kind === "none") { this.fail(new Error(CHAT_OFFLINE)); return; }
+    if (target.kind === "away") { this.fail(new Error(chatAwayError(this.state.machines.get(target.key)?.name ?? target.key))); return; }
     if (target.kind === "choose") { this.state.choosing = CHAT_CHOOSING; this.schedule(); return; }
     const name = this.state.machines.get(target.key)?.name ?? target.key;
     const client = this.clients.get(target.key);

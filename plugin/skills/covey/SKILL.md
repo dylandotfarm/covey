@@ -529,6 +529,9 @@ The rules:
 - **Name a project by its title or by its id**, and a thread by as much of its
   id as names one. `covey admin projects` and `covey threads --fleet` print
   them.
+- **`thread send` speaks to a thread as the reader would**, so send only
+  what the reader asked you to say there. A message it did not expect
+  starts a turn of work.
 - **A new thread's first message is its brief.** `--text` sends it at once, and
   the thread starts work on it with its own loop, in its own project. Write it
   as the reader would: what to do, and where to stop.

@@ -1,7 +1,7 @@
 {
   "limit": 80,
   "functions": {
-    "mobile/src/App.tsx :: App": 84,
+    "mobile/src/App.tsx :: App": 83,
     "mobile/src/components/Composer.tsx :: Composer": 381,
     "mobile/src/components/ProjectList.tsx :: ProjectList": 146,
     "mobile/src/components/ProjectList.tsx :: ProjectList > <anonymous>": 87,
@@ -10,7 +10,7 @@
     "mobile/src/dictation.ts :: useDictation > useCallback(…)": 90,
     "mobile/src/screens/AddMachineScreen.tsx :: AddMachineScreen": 86,
     "mobile/src/screens/ItemScreen.tsx :: ItemScreen": 182,
-    "mobile/src/screens/ListScreen.tsx :: ListScreen": 89,
+    "mobile/src/screens/ListScreen.tsx :: ListScreen": 88,
     "mobile/src/screens/SettingsScreen.tsx :: SettingsScreen": 288,
     "mobile/src/screens/SheetScreen.tsx :: SheetScreen": 162,
     "mobile/src/screens/ThreadScreen.tsx :: ThreadScreen": 171,

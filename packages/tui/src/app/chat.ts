@@ -1,4 +1,4 @@
-import { CHAT_CHOOSE, CHAT_OFFLINE, chatTarget } from "@covey/client";
+import { CHAT_CHOOSE, CHAT_OFFLINE, chatAwayError, chatTarget } from "@covey/client";
 import { chatMachines, chatRow, machineLabel } from "../store.js";
 import type { AppCtx } from "./model.js";
 
@@ -19,6 +19,7 @@ export function openChatRow(app: AppCtx): void {
   }
   const target = chatTarget(chatMachines(state, row.fleet!), row.fleet!);
   if (target.kind === "none") { store.notify(CHAT_OFFLINE, "warning"); return; }
+  if (target.kind === "away") { store.notify(chatAwayError(machineLabel(state, target.key)), "warning"); return; }
   if (target.kind === "open") { void store.openChat(target.key); return; }
   openPick(CHAT_CHOOSE, target.keys.map((key) => ({ id: key, label: machineLabel(state, key) })), (key) => {
     store.setOverlay(null);

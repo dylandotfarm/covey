@@ -30,6 +30,12 @@ export interface ChatMachine {
 export type ChatTarget =
   /** Ask this machine: it holds the chat, or it is the only one there is. */
   | { kind: "open"; key: string }
+  /**
+   * A machine of the fleet holds the chat and is not connected. Nothing is
+   * asked: a second chat on another machine would split the conversation in
+   * two, and the first one is back when its machine is.
+   */
+  | { kind: "away"; key: string }
   /** The reader picks one of these, in the order given. */
   | { kind: "choose"; keys: string[] }
   /** No machine of the fleet is connected. */
@@ -37,9 +43,13 @@ export type ChatTarget =
 
 /** Which machine of `fleet` to ask for its chat. */
 export function chatTarget(machines: ChatMachine[], fleet: string): ChatTarget {
-  const live = machines.filter((m) => m.connected && fleetKey(m.fleet) === fleetKey(fleet));
-  const holder = live.find((m) => [...m.projects].some(isChatProject));
+  const inFleet = machines.filter((m) => fleetKey(m.fleet) === fleetKey(fleet));
+  const live = inFleet.filter((m) => m.connected);
+  const holds = (m: ChatMachine) => [...m.projects].some(isChatProject);
+  const holder = live.find(holds);
   if (holder) return { kind: "open", key: holder.key };
+  const away = inFleet.find(holds);
+  if (away) return { kind: "away", key: away.key };
   if (live.length === 0) return { kind: "none" };
   if (live.length === 1) return { kind: "open", key: live[0]!.key };
   return { kind: "choose", keys: live.map((m) => m.key) };
@@ -47,6 +57,11 @@ export function chatTarget(machines: ChatMachine[], fleet: string): ChatTarget {
 
 /** The sentence for a fleet with no machine to ask. */
 export const CHAT_OFFLINE = "No machine of this fleet is connected, so there is no covey chat to open";
+
+/** The sentence for a chat whose machine is not connected. */
+export function chatAwayError(machine: string): string {
+  return `The covey chat is on ${machine}, which is not connected. It opens again when ${machine} is back`;
+}
 
 /** The title of the pick, when the reader chooses where the chat starts. */
 export const CHAT_CHOOSE = "Start the covey chat on which machine? Its files and its admin tier stay there";

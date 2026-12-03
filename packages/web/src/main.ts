@@ -5,7 +5,7 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { CHAT_OFFLINE, chatOpenError, chatTarget, applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid } from "@covey/client";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
 import { CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
@@ -369,6 +369,7 @@ const actions: Actions = {
     if (held && !machine) { actions.openThread(held.machine, held.thread.id); return; }
     const target = machine ? { kind: "open" as const, key: machine } : chatTarget(chatMachines(state), chatFleet(state));
     if (target.kind === "none") { fail(new Error(CHAT_OFFLINE)); return; }
+    if (target.kind === "away") { fail(new Error(chatAwayError(state.machines.get(target.key)?.name ?? target.key))); return; }
     if (target.kind === "choose") { state.choosing = CHAT_CHOOSING; schedule(); return; }
     const name = state.machines.get(target.key)?.name ?? target.key;
     const client = clients.get(target.key);

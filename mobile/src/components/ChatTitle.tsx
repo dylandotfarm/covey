@@ -39,6 +39,9 @@ export function ChatTitle() {
   );
 }
 
+/** The list screen's header: its title is the way into the covey chat. */
+export const LIST_OPTIONS = { title: "covey", headerTitle: () => <ChatTitle /> };
+
 /** Which machine the chat starts on, while the reader is choosing. */
 export function ChatChooser() {
   useStore();

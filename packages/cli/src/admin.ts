@@ -2,8 +2,8 @@
  * `covey admin`: the admin tier, from the covey chat's shell (#247).
  *
  * The covey chat is the thread where the reader talks to covey about covey as
- * a whole, so its agent makes and puts away projects and threads, sends a new
- * thread its first message, and sets models and secrets. Each verb here is
+ * a whole, so its agent makes and puts away projects and threads, sends a
+ * message to a thread, and sets models and secrets. Each verb here is
  * one ordinary command a client already sends; what this adds is the gate.
  *
  * The daemon gives the chat's session a key (`COVEY_ADMIN_KEY`) and gives it

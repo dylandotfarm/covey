@@ -27,7 +27,6 @@ import { Empty, Pill, Row, S, useContentInsets } from "../ui";
 import { Icon } from "../Icon";
 import { ProjectList } from "../components/ProjectList";
 import { TopLines } from "../components/TopLines";
-import { ChatChooser } from "../components/ChatTitle";
 import type { Routes } from "../nav";
 
 type Props = NativeStackScreenProps<Routes, "List">;
@@ -84,7 +83,6 @@ export function ListScreen({ navigation }: Props) {
   return (
     <View style={S.screen}>
       <TopLines />
-      <ChatChooser />
       {fleets.length > 1 ? (
         <FlatList
           data={fleets}

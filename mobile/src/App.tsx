@@ -17,7 +17,7 @@ import { loadIconFont } from "./Icon";
 import { T } from "./theme";
 import type { Routes } from "./nav";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { ChatTitle } from "./components/ChatTitle";
+import { LIST_OPTIONS } from "./components/ChatTitle";
 import { ListScreen } from "./screens/ListScreen";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { ThreadScreen } from "./screens/ThreadScreen";
@@ -100,8 +100,7 @@ export function App() {
               contentStyle: { backgroundColor: T.bg },
             }}
           >
-            {/* The title is the way into the covey chat (#247). */}
-            <Stack.Screen name="List" component={ListScreen} options={{ title: "covey", headerTitle: () => <ChatTitle /> }} />
+            <Stack.Screen name="List" component={ListScreen} options={LIST_OPTIONS} />
             {/* The fleet's own name is the title: the reader tapped it, and it
                 is the one word that says which half of their machines this
                 list is. */}

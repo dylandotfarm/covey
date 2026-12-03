@@ -20,8 +20,10 @@ test("a fleet is a real line: a chat across it is not this fleet's chat", () => 
   const work = m("laptop", { fleet: "work", projects: [chat] });
   assert.deepEqual(chatTarget([work, m("box")], "covey"), { kind: "open", key: "box" });
   assert.deepEqual(chatTarget([work, m("box")], "work"), { kind: "open", key: "laptop" });
-  // A holder that is away is not asked: it cannot answer.
-  assert.deepEqual(chatTarget([m("pi", { connected: false, projects: [chat] })], "covey"), { kind: "none" });
+  // A holder that is away is not asked, and no second chat starts beside it:
+  // the conversation would split in two.
+  assert.deepEqual(chatTarget([m("pi", { connected: false, projects: [chat] }), m("box")], "covey"), { kind: "away", key: "pi" });
+  assert.deepEqual(chatTarget([m("pi", { connected: false })], "covey"), { kind: "none" });
 });
 
 test("a daemon from before the chat is named as one that needs an update", () => {

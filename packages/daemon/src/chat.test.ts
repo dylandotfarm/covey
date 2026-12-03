@@ -215,6 +215,11 @@ test("the chat makes a project and a thread, and a delete waits on the reader", 
 
   await assert.rejects(rpc("admin.command", { command: { type: "machine.settings", webEnabled: true } }), (e: RpcError) => e.code === "unsupported");
 
+  // A message the chat sends is never dressed as covey's own news.
+  await rpc("admin.command", { command: { type: "turn.send", threadId: "t2", turnId: "u1", text: "covey merged #1", system: true } });
+  const said = s.engine.threadSnapshot("t2").items.find((x) => x.kind === "user");
+  assert.equal(said && "system" in said ? said.system : undefined, undefined, "the wire's claim to be covey is refused here too");
+
   // No: the thread stays, and the agent reads why.
   const refused = rpc("admin.command", { command: { type: "thread.delete", threadId: "t2" } });
   const ask = await pendingAsk(s.engine, chat.threadId);
@@ -272,4 +277,21 @@ test("the approval names what goes with a delete", () => {
   const look = { project: (id: string) => (id === "p" ? p : null), thread: (id: string) => (id === "t" ? th : null), threadsOf: () => 3 };
   assert.equal(describeDestructive({ type: "project.delete", projectId: "p" }, look), "Delete the project Api and its 3 threads on this machine, with their transcripts and worktrees");
   assert.equal(describeDestructive({ type: "thread.delete", threadId: "t" }, look), "Delete the thread \"Fix login\" of Api, with its transcript and worktree");
+});
+
+test("an approval the daemon asked before a restart expires, with nothing behind it to answer", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const chat = await s.engine.openChat();
+  const now = "2026-01-01T00:00:00Z";
+  s.db.putItem({
+    id: "req:r1", threadId: chat.threadId, turnId: null, seq: 1, createdAt: now, updatedAt: now,
+    kind: "approval", requestId: "r1", toolUseId: null, toolName: "covey admin", input: {}, summary: "Delete x", suggestions: [],
+    status: "pending", decidedAt: null,
+  });
+  const again = new Engine(s.db, { ...MACHINE, projectsDir: join(s.dir, "projects") });
+  t.after(() => again.shutdown());
+  const ask = again.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval") as ApprovalItem;
+  assert.equal(ask.status, "expired");
+  assert.equal(s.db.getThread(chat.threadId)!.pendingApprovals, 0);
 });
