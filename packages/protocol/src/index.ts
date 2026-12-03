@@ -821,6 +821,42 @@ export function localProjectError(name: string): string | null {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// The covey chat (#247)
+// ---------------------------------------------------------------------------
+
+/**
+ * The identity of the covey chat's project: a local project that the daemon
+ * makes itself, where the reader talks to covey about covey as a whole.
+ *
+ * The leading dot is the point. `localProjectId` strips a leading dot, so no
+ * name a reader types can come out as this one, and the reader's own local
+ * project called `covey` stays theirs.
+ */
+export const COVEY_CHAT_LOCAL_ID = ".covey";
+
+/** True for the covey chat's project. Every client leaves it out of the project list: the title row is its way in. */
+export function isChatProject(p: Pick<Project, "kind" | "localId"> | null | undefined): boolean {
+  return !!p && p.kind === "local" && p.localId === COVEY_CHAT_LOCAL_ID;
+}
+
+/**
+ * The commands the covey chat may send through `admin.command`. Each one is
+ * an ordinary command that a client already sends; the tier adds the gate and
+ * the approval, and nothing else.
+ */
+export const ADMIN_COMMANDS = [
+  "project.create", "project.update", "project.archive", "project.delete", "project.setSecrets",
+  "thread.create", "thread.rename", "thread.archive", "thread.delete", "thread.setModel", "thread.setSecrets",
+  "model.apply", "turn.send",
+] as const satisfies readonly Command["type"][];
+
+/**
+ * The admin commands that wait on the reader's approval. A delete takes rows,
+ * transcripts and worktrees away, and nothing gives them back.
+ */
+export const ADMIN_DESTRUCTIVE = ["project.delete", "thread.delete"] as const satisfies readonly Command["type"][];
+
 export type PermissionMode =
   | "default"
   | "acceptEdits"
@@ -3078,7 +3114,14 @@ export interface RpcMethods {
    * child of that thread. Self-declared, like `client`, and a hint for a
    * reader rather than a permission. The daemon ignores an id it does not know.
    */
-  "hello": { params: { protocolVersion: number; client: string; threadId?: ThreadId }; result: MachineInfo };
+  /**
+   * `adminKey` claims the admin tier for this connection (#247). The daemon
+   * gives the key to the session of the covey chat and to no other session,
+   * and it accepts the claim over loopback alone. A connection that makes no
+   * claim, or a wrong one, is an ordinary connection: nothing tells it apart
+   * until it asks for `admin.command`, which it is then refused by name.
+   */
+  "hello": { params: { protocolVersion: number; client: string; threadId?: ThreadId; adminKey?: string }; result: MachineInfo };
   /**
    * Does this socket still carry bytes? (#217)
    *
@@ -3244,6 +3287,25 @@ export interface RpcMethods {
       truncated: boolean;
     };
   };
+  /**
+   * The covey chat of this machine (#247): its project and its one live
+   * thread, made on the first call. Every client calls this when the reader
+   * selects the covey title row, so the daemon decides once what the chat is
+   * and no client makes the project itself. A second call answers the same
+   * thread, until the reader archives it; then the next call makes a new one.
+   */
+  "chat.open": { params: Record<string, never>; result: { projectId: ProjectId; threadId: ThreadId } };
+  /**
+   * One command of the admin tier, from the covey chat (#247). `covey admin`
+   * is the one caller.
+   *
+   * Refused with code `forbidden` on a connection that did not claim the tier
+   * at `hello`, and with code `unsupported` on a command that is not one of
+   * `ADMIN_COMMANDS`. A command in `ADMIN_DESTRUCTIVE` waits on an approval in
+   * the chat's conversation first, and is refused with code `denied` when the
+   * reader says no.
+   */
+  "admin.command": { params: { command: Command }; result: { seq: number } };
   /** Live branch state, asked for when offering where a new thread should run. */
   "project.git": { params: { projectId: ProjectId }; result: ProjectGit };
   /**

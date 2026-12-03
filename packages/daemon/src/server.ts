@@ -18,6 +18,7 @@ import { serveMedia } from "./media.js";
 import { serveThreadFile } from "./threadFiles.js";
 import { serveThreadUpload } from "./threadUpload.js";
 import { webAddresses } from "./addresses.js";
+import { adminRefusal } from "./chat.js";
 
 const STARTED_AT = new Date().toISOString();
 
@@ -257,6 +258,14 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
    * before it is used rather than trusted.
    */
   let callerThread = "";
+  /**
+   * The admin tier (#247): the connection showed the daemon's admin key at
+   * `hello`, from this machine. The daemon gives that key to the covey chat's
+   * session alone, so this — unlike `callerThread` — is not the client's word.
+   */
+  let admin = false;
+  /** Ends the waits this connection started, such as a delete the reader has not answered, when it goes. */
+  const closed = new AbortController();
 
   const rpc = async (req: RpcRequest): Promise<RpcResponse> => {
     try {
@@ -275,6 +284,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         if (p.protocolVersion !== PROTOCOL_VERSION) throw new EngineError("protocol", `daemon speaks v${PROTOCOL_VERSION}, client v${p.protocolVersion}`);
         clientName = typeof p.client === "string" ? p.client : "";
         callerThread = typeof p.threadId === "string" ? p.threadId : "";
+        admin = loopback && engine.isAdminKey(p.adminKey);
         return engine.machine;
       case "ping":
         // Nothing to report: the answer arriving is the whole of it (#217).
@@ -351,6 +361,12 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         // that claim is refused: a client that set it would be dressing what
         // its reader typed up as news from the daemon.
         if (p.type === "turn.send" && p.system) delete (p as { system?: boolean }).system;
+        // A thread's agent deletes through `covey admin`, which asks the reader
+        // first, and from the covey chat alone (#247). No caller of this route
+        // that names a thread had a use for a delete before the chat existed.
+        if (callerThread && (p.type === "project.delete" || p.type === "thread.delete")) {
+          throw new EngineError("forbidden", `${p.type} from a thread goes through \`covey admin\` in the covey chat, which asks the reader first`);
+        }
         const seq = await engine.dispatch(p, clientName, callerThread);
         return { commandId: p.commandId, ok: true, seq };
       }
@@ -374,6 +390,12 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.readThreadFile(p.threadId, String(p.path ?? ""), p.maxBytes === undefined ? undefined : Number(p.maxBytes));
       case "project.git":
         return engine.projectGit(p.projectId);
+      case "chat.open":
+        // Any client may open the chat; what the chat may *do* is the tier below.
+        return engine.openChat();
+      case "admin.command":
+        if (!admin) throw new EngineError("forbidden", adminRefusal(callerThread));
+        return { seq: await engine.adminCommand(p.command, callerThread, closed.signal) };
       case "secrets.list":
         return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
       case "transcribe": {
@@ -533,7 +555,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
     try { req = JSON.parse(data.toString()); } catch { return; }
     send(await rpc(req));
   });
-  ws.on("close", () => { unUpdate(); unBuild(); unClaude(); for (const un of subs.values()) un(); subs.clear(); });
+  ws.on("close", () => { closed.abort(); unUpdate(); unBuild(); unClaude(); for (const un of subs.values()) un(); subs.clear(); });
   ws.on("error", () => {});
   // The ping needs a deadline, or it says nothing (#217). A client whose
   // computer went to sleep leaves the connection half open: no FIN arrives, the
