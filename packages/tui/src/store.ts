@@ -2175,15 +2175,20 @@ export class Store {
     if (!command) { this.notify("write a command after the !", "warning"); return; }
     if (size) { this.runCols = size.cols; this.runRows = size.rows; }
     try {
-      const r = await client.rpc("shell.run", { threadId: v.threadId, command, cols: this.runCols, rows: this.runRows });
-      this.runSizing.started(r.terminalId, { cols: this.runCols, rows: this.runRows });
+      // A copy: a layout while the request is on the wire moves `runCols`,
+      // and the screen must be the size the pty was given.
+      const sent = { cols: this.runCols, rows: this.runRows };
+      const r = await client.rpc("shell.run", { threadId: v.threadId, command, ...sent });
+      this.runSizing.started(r.terminalId, sent);
       this.set({
         run: {
           machine: v.machine, threadId: v.threadId, terminalId: r.terminalId, itemId: r.itemId, command,
-          screen: new TermScreen(this.runCols, this.runRows), gen: 0, shown: null,
+          screen: new TermScreen(sent.cols, sent.rows), gen: 0, shown: null,
         },
         scrollFromBottom: 0, scrollAnchor: null,
       });
+      // The pane may have moved while the request was on the wire.
+      this.sendRunSize(r.terminalId, this.runSizing.layout(r.terminalId, { cols: this.runCols, rows: this.runRows }));
     } catch (e) { this.notify(`!${command}: ${(e as Error).message}`, "error"); }
   }
 
@@ -2234,6 +2239,7 @@ export class Store {
       // gone with its thread, while the answer was on the wire.
       const now = this.state.run;
       if (now && now.terminalId !== r.terminalId) return;
+      this.runSizing.attached(r.terminalId, { cols: a.cols, rows: a.rows });
       const screen = new TermScreen(a.cols, a.rows);
       screen.write(a.scrollback, () => {
         const cur = this.state.run;

@@ -154,6 +154,7 @@ export class RunHolder {
       const a = await client.rpc("shell.attach", { terminalId: live.item.terminalId! });
       if (this.live !== live) return;
       live.gate.attached(a.scrollback);
+      this.sizing.attached(live.item.terminalId!, { cols: a.cols, rows: a.rows });
       // The screen is the pty's size, and the scrollback is drawn for it. Only
       // once it is parsed may a device that holds the size ask for its own.
       const screen = new PhoneScreen(a.cols, a.rows);

@@ -116,3 +116,43 @@ test("a reader who types elsewhere takes the size there, and the first client le
   assert.equal(phone.layout("t", { cols: 40, rows: 16 }), null, "the phone's window no longer moves the pty");
   phone.forget("t");
 });
+
+test("a holder that sends two sizes before the first echo keeps its hold", () => {
+  const tui = new RunSizing();
+  tui.started("t", { cols: 80, rows: 24 });
+  assert.deepEqual(tui.layout("t", { cols: 90, rows: 24 }), { cols: 90, rows: 24 }, "a drag, step one");
+  assert.deepEqual(tui.layout("t", { cols: 100, rows: 24 }), { cols: 100, rows: 24 }, "step two, before any echo");
+  tui.resized("t", { cols: 90, rows: 24 });
+  assert.equal(tui.holds("t"), true, "the first echo is this client's own");
+  tui.resized("t", { cols: 100, rows: 24 });
+  assert.equal(tui.holds("t"), true);
+  assert.deepEqual(tui.layout("t", { cols: 110, rows: 24 }), { cols: 110, rows: 24 }, "it still follows its window");
+});
+
+test("another client's size between two echoes takes the hold", () => {
+  const phone = new RunSizing();
+  phone.started("t", { cols: 40, rows: 20 });
+  phone.layout("t", { cols: 40, rows: 16 });
+  phone.layout("t", { cols: 40, rows: 12 });
+  phone.resized("t", { cols: 40, rows: 16 });
+  phone.resized("t", { cols: 120, rows: 40 });
+  assert.equal(phone.holds("t"), false);
+  phone.resized("t", { cols: 40, rows: 12 });
+  assert.equal(phone.holds("t"), false, "a late echo of its own does not give the hold back");
+  assert.equal(phone.layout("t", { cols: 40, rows: 10 }), null);
+});
+
+test("a size the pty will have is never sent, so nothing waits for an echo that cannot come", () => {
+  const tui = new RunSizing();
+  tui.started("t", { cols: 80, rows: 24 });
+  assert.equal(tui.layout("t", { cols: 80, rows: 24 }), null);
+  tui.layout("t", { cols: 90, rows: 24 });
+  assert.deepEqual(tui.layout("t", { cols: 80, rows: 24 }), { cols: 80, rows: 24 }, "back to the start of a drag is a change from 90");
+  tui.resized("t", { cols: 90, rows: 24 });
+  tui.resized("t", { cols: 80, rows: 24 });
+  assert.equal(tui.holds("t"), true);
+  const page = new RunSizing();
+  page.attached("t", { cols: 80, rows: 24 });
+  assert.equal(page.typed("t", { cols: 80, rows: 24 }), null, "typing at the size the pty has sends nothing");
+  assert.equal(page.holds("t"), true);
+});

@@ -178,6 +178,7 @@ export class RunPanel {
       const a = await client.rpc("shell.attach", { terminalId: live.item.terminalId! });
       if (this.live !== live) return;
       live.gate.attached(a.scrollback);
+      this.sizing.attached(live.item.terminalId!, { cols: a.cols, rows: a.rows });
       // The screen is the pty's size, and the scrollback is drawn for it.
       // Only once xterm has parsed it may the page that holds the size ask
       // for its own: a resize before the parse would parse it at the new size.

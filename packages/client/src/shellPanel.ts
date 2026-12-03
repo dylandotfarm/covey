@@ -205,43 +205,80 @@ const sameSize = (a: RunSize, b: RunSize) => a.cols === b.cols && a.rows === b.r
  * it, and this one lets go.
  */
 export class RunSizing {
-  /** The size this client last sent for each command it holds. */
-  private held = new Map<string, RunSize>();
+  private runs = new Map<string, SizeHold>();
 
-  /** This client started the command, at `size`. */
+  /** This client started the command, at `size`: it holds the size, and the pty has it. */
   started(terminalId: string, size: RunSize) {
-    this.held.set(terminalId, size);
+    this.runs.set(terminalId, { holds: true, pty: size, pending: [] });
+  }
+
+  /** This client attached, and the pty has `size`. Attaching holds nothing. */
+  attached(terminalId: string, size: RunSize) {
+    const run = this.runs.get(terminalId);
+    if (run) run.pty = size;
+    else this.runs.set(terminalId, { holds: false, pty: size, pending: [] });
   }
 
   /** Whether this client sets the size of the command. */
   holds(terminalId: string): boolean {
-    return this.held.has(terminalId);
+    return this.runs.get(terminalId)?.holds ?? false;
   }
 
-  /** The window changed: the size to send, or `null` when another client holds it or nothing changed. */
+  /** The window changed: the size to send, or `null` when another client holds it or nothing changes. */
   layout(terminalId: string, size: RunSize): RunSize | null {
-    const last = this.held.get(terminalId);
-    if (!last || sameSize(last, size)) return null;
-    this.held.set(terminalId, size);
-    return size;
+    const run = this.runs.get(terminalId);
+    return run?.holds ? ask(run, size) : null;
   }
 
-  /** The reader typed here: the size to send when this client takes the screen over, else `null`. */
+  /** The reader typed here: this client takes the size. The size to send, or `null` when the pty has it already. */
   typed(terminalId: string, size: RunSize): RunSize | null {
-    const last = this.held.get(terminalId);
-    if (last && sameSize(last, size)) return null;
-    this.held.set(terminalId, size);
-    return size;
+    let run = this.runs.get(terminalId);
+    if (!run) { run = { holds: true, pty: null, pending: [] }; this.runs.set(terminalId, run); }
+    run.holds = true;
+    return ask(run, size);
   }
 
-  /** The daemon resized the pty. A size this client did not send means another client holds it now. */
+  /**
+   * The daemon resized the pty. A size this client sent and has not heard
+   * back is its own echo, and the sizes sent before it are past. Any other
+   * size means another client holds the size now.
+   */
   resized(terminalId: string, size: RunSize) {
-    const last = this.held.get(terminalId);
-    if (last && !sameSize(last, size)) this.held.delete(terminalId);
+    const run = this.runs.get(terminalId);
+    if (!run) return;
+    run.pty = size;
+    const at = run.pending.findIndex((p) => sameSize(p, size));
+    if (at >= 0) { run.pending.splice(0, at + 1); return; }
+    run.holds = false;
+    run.pending = [];
   }
 
   /** The command ended. */
   forget(terminalId: string) {
-    this.held.delete(terminalId);
+    this.runs.delete(terminalId);
   }
+}
+
+/**
+ * One command's size as one client sees it. `pending` is every size this
+ * client sent that the daemon has not echoed yet, oldest first: a window
+ * dragged by its corner sends several before the first echo comes back.
+ */
+interface SizeHold {
+  holds: boolean;
+  /** The size the pty has, as far as this client has heard; null before it heard any. */
+  pty: RunSize | null;
+  pending: RunSize[];
+}
+
+/**
+ * The size to send for `size`, or `null` when the pty will have it already.
+ * The daemon sends no echo for a size the pty has, so such a size must never
+ * wait in `pending`: nothing would ever take it out.
+ */
+function ask(run: SizeHold, size: RunSize): RunSize | null {
+  const will = run.pending.at(-1) ?? run.pty;
+  if (will && sameSize(will, size)) return null;
+  run.pending.push(size);
+  return size;
 }
