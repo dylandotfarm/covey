@@ -11,8 +11,9 @@ import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem
 import type { ClaudeInstall, ModelChoice } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
-import { ClaudeSession, type SessionSink, type QueryFactory } from "./claude.js";
-import { makeSessionStore } from "./sessionStore.js";
+import type { AgentBackend, AgentModels, AgentSession, SessionSink } from "./agentSession.js";
+// The one Claude import: the backend the engine builds when it is handed none.
+import { claudeBackend, type QueryFactory } from "./claudeBackend.js";
 import { preambleFor } from "./plugin.js";
 import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
@@ -28,7 +29,6 @@ import { ShellRun, shellTurnText } from "./shellRun.js";
 import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
-import type { ClaudeModels } from "./models.js";
 import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { reviewStanding } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
@@ -104,8 +104,12 @@ const EXPIRY_MARGIN_MS = 5 * 60_000;
 const EXPIRED_NOTE = "This thread's session held an access token that is about to expire, and a resumed session cannot refresh one, so covey stopped it before it failed.";
 
 export interface EngineOptions {
-  /** How a session reaches the SDK. A test hands in a stand-in, so nothing
-   *  spawns a Claude subprocess. */
+  /** The agent that does the work (#246). With none, the engine builds the
+   *  Claude Code backend from `spawn`. */
+  backend?: AgentBackend;
+  /** How a Claude session reaches the SDK, for the Claude backend the engine
+   *  builds. A test hands in a stand-in, so nothing spawns a Claude
+   *  subprocess. */
   spawn?: QueryFactory;
   /** How the engine reaches a project's forge and `git`, for a run, a watch
    *  and the item view. A test hands in a fake, so nothing reaches a forge
@@ -145,7 +149,7 @@ export interface EngineOptions {
    * `readModels`; a test hands in a stand-in or nothing, so `pnpm test`
    * starts no Claude Code. A daemon without one keeps the fallback list.
    */
-  readModels?: () => Promise<ClaudeModels | null>;
+  readModels?: () => Promise<AgentModels | null>;
   /**
    * Which `claude` this machine runs, read again after a pick or an update
    * (`claudeInfo.ts`). A test hands in nothing, so `pnpm test` runs no
@@ -160,7 +164,7 @@ export interface EngineOptions {
  * listeners are notified (never before commit).
  */
 export class Engine {
-  private sessions = new Map<string, ClaudeSession>();
+  private sessions = new Map<string, AgentSession>();
   /** When each live session was last of use, in milliseconds. The idle sweep
    *  and the live-session budget both read it. */
   private touchedAt = new Map<string, number>();
@@ -239,7 +243,7 @@ export class Engine {
   /** The refresh in flight, so ten threads that fail at once ask for one. */
   private refreshing: Promise<void> | null = null;
   /** Session starts in flight, one per thread. */
-  private starting = new Map<string, Promise<ClaudeSession>>();
+  private starting = new Map<string, Promise<AgentSession>>();
   private watchTimer: NodeJS.Timeout | null = null;
   /** Threads whose watch is being polled right now, so a slow `gh` is not
    *  asked twice. */
@@ -248,7 +252,8 @@ export class Engine {
    *  end of the turn. Memory only: a daemon that restarts leaves the thread on
    *  the screen, which is the safe way for this to fail. */
   private archivePending = new Set<string>();
-  private sessionStore;
+  /** The agent that does the work, and the flags that say what it can do. */
+  private readonly backend: AgentBackend;
   /**
    * The key of the admin tier (#247). Made at start, held in memory, and given
    * to the covey chat's session alone (`ADMIN_KEY_ENV`). A restart makes a new
@@ -265,7 +270,7 @@ export class Engine {
   private chatOpening: Promise<{ projectId: string; threadId: string }> | null = null;
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
-    this.sessionStore = makeSessionStore(db);
+    this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
       const queued = db.flaggedUserItems(t.id, "queued");
@@ -356,11 +361,11 @@ export class Engine {
    * is a shorter picker rather than no picker.
    */
   async refreshModels(): Promise<void> {
-    if (!this.opts.readModels) return;
+    if (!this.backend.capabilities.models || !this.opts.readModels) return;
     const read = await this.opts.readModels().catch(() => null);
     if (!read) return;
     this.machine.models = read.models;
-    if (read.claudeDefault) this.machine.claudeDefaultModel = read.claudeDefault;
+    if (read.defaultModel) this.machine.claudeDefaultModel = read.defaultModel;
     this.emitShell({ kind: "machine.updated", machine: this.machine });
   }
 
@@ -1433,6 +1438,7 @@ export class Engine {
         return this.mutateThread(cmd.threadId, (x) => { x.queuedTurns = q.length; });
       }
       case "turn.background": {
+        if (!this.backend.capabilities.backgroundTasks) throw new EngineError("unsupported", `${this.backend.name} cannot send a tool call to the background`);
         const s = this.sessions.get(cmd.threadId);
         if (!s?.running) throw new EngineError("no_session", "nothing is running on this thread");
         let moved: boolean;
@@ -1463,11 +1469,10 @@ export class Engine {
         if (!s) throw new EngineError("no_session", "no live session for thread");
         const pending = s.pendingItem(cmd.requestId);
         if (!pending) throw new EngineError("not_found", "request no longer pending");
-        const res = cmd.type === "approval.respond"
-          ? s.buildResponse(cmd.requestId, cmd.behavior, { updatedPermissions: cmd.updatedPermissions, message: cmd.message })
-          : s.buildResponse(cmd.requestId, "allow", { answer: cmd.answer, answers: cmd.answers });
-        if (!res) throw new EngineError("not_found", "request no longer pending");
-        s.respond(cmd.requestId, res);
+        const answered = cmd.type === "approval.respond"
+          ? s.answer(cmd.requestId, { behavior: cmd.behavior, updatedPermissions: cmd.updatedPermissions, message: cmd.message })
+          : s.answer(cmd.requestId, { behavior: "allow", answer: cmd.answer, answers: cmd.answers });
+        if (!answered) throw new EngineError("not_found", "request no longer pending");
         return this.db.shellSeq();
       }
       case "session.stop": {
@@ -3647,7 +3652,7 @@ export class Engine {
 
   // ---- sessions -------------------------------------------------------------
 
-  private ensureSession(t: Thread): Promise<ClaudeSession> {
+  private ensureSession(t: Thread): Promise<AgentSession> {
     const live = this.sessions.get(t.id);
     if (live?.running && !this.tokenSpent(t.id)) { this.touch(t.id); return Promise.resolve(live); }
     // A start waits on the credentials, and a second message in that time
@@ -3660,14 +3665,15 @@ export class Engine {
     return starting;
   }
 
-  private async startSession(t: Thread, live: ClaudeSession | undefined): Promise<ClaudeSession> {
+  private async startSession(t: Thread, live: AgentSession | undefined): Promise<AgentSession> {
     // A session that stopped answering still owns a subprocess until somebody
     // aborts it. Replacing it without that leaves a process no map names.
     if (live?.running) this.release(t.id, "token spent", EXPIRED_NOTE);
     else if (live) this.dropSession(t.id);
     const p = this.db.getProject(t.projectId);
     if (!p) throw new EngineError("not_found", "project not found");
-    const hasTranscript = this.db.loadTranscript(t.id, t.sessionId, "") !== null;
+    const caps = this.backend.capabilities;
+    const hasTranscript = caps.resume && this.db.loadTranscript(t.id, t.sessionId, "") !== null;
     // The token the new process will copy has to be one the API takes. This
     // waits on Claude Code when it is not, and throws when it cannot be.
     const expiry = await this.freshenCredentials(t.id);
@@ -3676,42 +3682,30 @@ export class Engine {
     if (this.released.delete(t.id) && hasTranscript) {
       this.note(t.id, "info", "Resumed this thread's Claude session from its transcript. The session was released while the thread was idle, so this first reply is slower.");
     }
-    // Fixed projectKey (= thread id) so the transcript key is cwd independent.
-    const store = makeSessionStore(this.db);
-    const storeForThread = {
-      // Redacted on the way in, like a timeline item: the SDK's own transcript
-      // is what a resumed session reads back, so a secret left in it would be
-      // fed to the model again on every resume (#126).
-      append: (key: any, entries: any) => store.append({ ...key, projectKey: t.id }, this.redact(t.id, entries)),
-      load: (key: any) => store.load({ ...key, projectKey: t.id }),
-      listSessions: (_: string) => store.listSessions!(t.id),
-    };
     // The project's environment with the thread's own on top. Read here, at
     // the start, so it is the environment of every tool call the session makes.
     const secrets = threadEnv(this.db, p.id, t.id);
-    const session = new ClaudeSession(
+    const session = this.backend.create(
       {
         threadId: t.id, sessionId: t.sessionId, projectId: p.id, cwd: t.worktreePath ?? p.workspaceRoot,
         model: this.modelFor(t), permissionMode: t.permissionMode, permissionModeExplicit: t.permissionModeExplicit ?? false,
         streaming: t.streaming ?? false,
-        resume: hasTranscript, sessionStore: storeForThread,
+        resume: hasTranscript, redact: (value) => this.redact(t.id, value),
         ...(Object.keys(secrets).length ? { secrets } : {}),
         // The skill and the note that points at it, together or not at all: a
         // note that names a skill the session cannot load is worse than none.
-        ...(this.opts.plugins?.length ? { plugins: this.opts.plugins, systemPromptAppend: preambleFor(p) } : {}),
+        ...(caps.plugins && this.opts.plugins?.length ? { plugins: this.opts.plugins, systemPromptAppend: preambleFor(p) } : {}),
         // The admin tier goes to the covey chat and to nothing else (#247).
         ...(isChatProject(p) ? { adminKey: this.adminKey } : {}),
       },
       this.sinkFor(t.id),
-      // `undefined` selects the SDK's own `query`, which is what a daemon uses.
-      this.opts.spawn,
     );
     this.sessions.set(t.id, session);
     this.sessionStartedAt.set(t.id, this.now());
     if (hasTranscript && expiry !== null) this.sessionExpiry.set(t.id, expiry);
     this.touch(t.id);
     session.start();
-    this.opts.log?.(`session started thread=${t.id.slice(0, 8)} resume=${hasTranscript} live=${this.sessions.size}/${this.liveSessionLimit()}`);
+    this.opts.log?.(`session started thread=${t.id.slice(0, 8)} backend=${this.backend.name} resume=${hasTranscript} live=${this.sessions.size}/${this.liveSessionLimit()}`);
     // The new session is the most recent, so the budget never takes the one
     // the user is about to talk to.
     this.enforceBudget();
@@ -3871,7 +3865,7 @@ export class Engine {
     // A refresh of covey's own rotates the token too, and the stamp it leaves
     // is recorded when it lands. To read the store in the middle of one is to
     // read covey's own rotation as somebody else's.
-    if (this.refreshing) return [];
+    if (this.refreshing || !this.backend.capabilities.credentials) return [];
     const stamp = await (this.opts.credentialStamp ?? credentialStamp)().catch(() => null);
     if (!stamp) return [];
     const seen = this.credStamp;
@@ -3931,6 +3925,7 @@ export class Engine {
    * the store may well be fresh, and a token that is not fails on its own.
    */
   private async freshenCredentials(threadId: string): Promise<number | null> {
+    if (!this.backend.capabilities.credentials) return null;
     let expiry = await this.readExpiry();
     const due = this.credStale || (expiry !== null && expiry - this.now() <= EXPIRY_MARGIN_MS);
     if (!due) return expiry;
@@ -3940,7 +3935,7 @@ export class Engine {
     } catch (e: any) {
       const msg = e?.message ?? String(e);
       this.opts.log?.(`credential refresh failed: ${msg.slice(0, 200)}`);
-      if (isAuthFailure(msg)) {
+      if (this.isAuthRefusal(msg)) {
         this.note(threadId, "warning", `Covey could not refresh the credentials: ${msg} Run "claude auth login" in a terminal on this machine, then send a message.`);
         throw new EngineError("auth", "Claude Code could not refresh its credentials on this machine");
       }
@@ -4268,104 +4263,129 @@ export class Engine {
         this.upsertItem(item, opts);
         if (item.kind === "approval" || item.kind === "question") this.recountPending(threadId);
       },
-      getItemByToolUse: (toolUseId) => {
-        for (const [, s] of this.streamTimers) if (s.latest.kind === "tool" && s.latest.toolUseId === toolUseId) return s.latest as ToolCallItem;
-        const r: any = this.db.sql.prepare(
-          "SELECT json FROM items WHERE thread_id = ? AND json_extract(json,'$.toolUseId') = ? AND json_extract(json,'$.kind') = 'tool'",
-        ).get(threadId, toolUseId);
-        return r ? (JSON.parse(r.json) as ToolCallItem) : null;
-      },
-      onStatus: (status, error) => {
-        const t = this.db.getThread(threadId);
-        if (!t) return;
-        t.status = status;
-        t.lastError = error ?? null;
-        const wasRunning = t.latestTurn?.state === "running";
-        if (status === "error" && wasRunning) { t.latestTurn!.state = "error"; t.latestTurn!.completedAt = new Date().toISOString(); }
-        // Before the emit: the record has to ride on the frame that carries
-        // the failed turn, or the clients ring a bell for a thread covey is
-        // already coming back to. `wasRunning`, because what covey holds is
-        // the turn that was refused — a session that died with none would
-        // leave the record naming whatever ran last and send that again.
-        if (status === "error" && wasRunning && isUsageLimit(error)) this.armUsageLimit(t, error!);
-        this.putThreadAndEmit(t);
-        if (status === "error" && wasRunning && t.latestTurn) void this.finishTurn(threadId, t.latestTurn.turnId);
-        if (status === "error" && isAuthFailure(error)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, error!);
-      },
-      onUnpromptedTurn: () => {
-        const t = this.db.getThread(threadId);
-        if (!t || t.movedTo) return null;
-        const turnId = randomUUID();
-        const now = new Date().toISOString();
-        // An ordinary running turn with one mark on it: no message asked for
-        // the work (#156). Everything downstream then treats it as a turn —
-        // `sessionBusy` holds the session, the thread says running, and
-        // `onTurnComplete` records the row and the tokens.
-        //
-        // It takes no checkpoint, so it reports no diff. A `before` tree
-        // captured here would be a snapshot of a working tree the agent has
-        // already changed, which reads as a diff and is not one, and
-        // `turn.revert` refuses a turn with no checkpoint for the same reason.
-        t.latestTurn = { turnId, state: "running", startedAt: now, completedAt: null, unprompted: true };
-        t.status = "running";
-        this.putThreadAndEmit(t);
-        return turnId;
-      },
-      onTurnComplete: (info) => {
-        const t = this.db.getThread(threadId);
-        if (!t) return;
-        if (t.latestTurn && t.latestTurn.state === "running") {
-          t.latestTurn.state = info.isError ? "error" : "completed";
-          t.latestTurn.completedAt = new Date().toISOString();
-        }
-        if (t.latestTurn) {
-          // These are this turn's own figures, not the session's running total.
-          t.latestTurn.usage = info.usage;
-          t.latestTurn.costUsd = info.usage.estimatedCostUsd;
-          t.latestTurn.inputTokens = info.usage.inputTokens;
-          t.latestTurn.outputTokens = info.usage.outputTokens;
-          this.recordTurn(t, info.usage);
-        }
-        t.status = "idle";
-        t.lastMessageAt = new Date().toISOString();
-        // Both of these come before the emit, and for one reason: a client
-        // reads a turn going to `error` as the bell, so the record that says
-        // covey is coming back must be on the same frame as the failure.
-        if (info.isError && isUsageLimit(info.result)) this.armUsageLimit(t, info.result);
-        // A turn that answered is a limit that has passed, whatever covey was
-        // waiting for, so the chain of waits starts again from one.
-        else if (!info.isError) t.usageLimit = null;
-        // A turn that answered has read the list of stopped processes.
-        if (!info.isError) t.stoppedProcesses = null;
-        this.putThreadAndEmit(t);
-        // The one sentence a cover screen shows instead of the reply (#172).
-        // Beside the turn, as a title and a chain's sentence are: until it
-        // lands a small screen paints the reply's own first sentence.
-        if (t.latestTurn) void this.nameReply(threadId, t.latestTurn.turnId);
-        if (t.latestTurn) {
-          if (info.userMessageUuid) { const cp = this.db.getCheckpoint(threadId, t.latestTurn.turnId); if (cp) this.db.putCheckpoint({ ...cp, threadId, userMessageUuid: info.userMessageUuid }); }
-          void this.finishTurn(threadId, t.latestTurn.turnId);
-        }
-        // A turn that answered is a session that authenticated, so the one
-        // restart this thread is allowed comes back for the next rotation.
-        if (info.isError && isAuthFailure(info.result)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, info.result);
-        else if (!info.isError) this.forgetAuthFailure(threadId);
-      },
-      onSessionInit: (info) => {
-        // The user updated Claude Code under a running daemon, so the model
-        // list this machine reported is a version old. A session says which
-        // version it is, which is the one signal that costs nothing — the
-        // alternative is a daemon that offers last week's models until it
-        // restarts.
-        if (info.claudeCodeVersion && info.claudeCodeVersion !== this.machine.claudeCodeVersion) {
-          this.noteClaudeVersion(info.claudeCodeVersion);
-          if (this.opts.readModels) void this.refreshModels();
-          else this.emitShell({ kind: "machine.updated", machine: this.machine });
-        }
-      },
+      getItemByToolUse: (toolUseId) => this.itemByToolUse(threadId, toolUseId),
+      onStatus: (status, error) => this.sessionStatus(threadId, status, error),
+      onUnpromptedTurn: () => this.openUnpromptedTurn(threadId),
+      onTurnComplete: (info) => this.turnCompleted(threadId, info),
+      onSessionInit: (info) => this.sessionInit(info),
       onModelUsed: () => {},
       onCommands: (commands) => this.setThreadCommands(threadId, commands),
     };
+  }
+
+  private itemByToolUse(threadId: string, toolUseId: string): ToolCallItem | null {
+for (const [, s] of this.streamTimers) if (s.latest.kind === "tool" && s.latest.toolUseId === toolUseId) return s.latest as ToolCallItem;
+const r: any = this.db.sql.prepare(
+  "SELECT json FROM items WHERE thread_id = ? AND json_extract(json,'$.toolUseId') = ? AND json_extract(json,'$.kind') = 'tool'",
+).get(threadId, toolUseId);
+return r ? (JSON.parse(r.json) as ToolCallItem) : null;
+  }
+
+  /** A refusal on the plan's usage limit, from an agent covey can read one from. */
+  private isLimitRefusal(text: string | undefined): boolean {
+    return this.backend.capabilities.usageLimit && isUsageLimit(text);
+  }
+
+  /** A failure on the credentials, from an agent whose credentials covey looks after. */
+  private isAuthRefusal(text: string | undefined): boolean {
+    return this.backend.capabilities.credentials && isAuthFailure(text);
+  }
+
+  private sessionStatus(threadId: string, status: Parameters<SessionSink["onStatus"]>[0], error?: string) {
+    const t = this.db.getThread(threadId);
+    if (!t) return;
+    t.status = status;
+    t.lastError = error ?? null;
+    const wasRunning = t.latestTurn?.state === "running";
+    if (status === "error" && wasRunning) { t.latestTurn!.state = "error"; t.latestTurn!.completedAt = new Date().toISOString(); }
+    // Before the emit: the record has to ride on the frame that carries
+    // the failed turn, or the clients ring a bell for a thread covey is
+    // already coming back to. `wasRunning`, because what covey holds is
+    // the turn that was refused — a session that died with none would
+    // leave the record naming whatever ran last and send that again.
+    if (status === "error" && wasRunning && this.isLimitRefusal(error)) this.armUsageLimit(t, error!);
+    this.putThreadAndEmit(t);
+    if (status === "error" && wasRunning && t.latestTurn) void this.finishTurn(threadId, t.latestTurn.turnId);
+    if (status === "error" && this.isAuthRefusal(error)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, error!);
+  }
+
+  private openUnpromptedTurn(threadId: string): string | null {
+    const t = this.db.getThread(threadId);
+    if (!t || t.movedTo) return null;
+    const turnId = randomUUID();
+    const now = new Date().toISOString();
+    // An ordinary running turn with one mark on it: no message asked for
+    // the work (#156). Everything downstream then treats it as a turn —
+    // `sessionBusy` holds the session, the thread says running, and
+    // `onTurnComplete` records the row and the tokens.
+    //
+    // It takes no checkpoint, so it reports no diff. A `before` tree
+    // captured here would be a snapshot of a working tree the agent has
+    // already changed, which reads as a diff and is not one, and
+    // `turn.revert` refuses a turn with no checkpoint for the same reason.
+    t.latestTurn = { turnId, state: "running", startedAt: now, completedAt: null, unprompted: true };
+    t.status = "running";
+    this.putThreadAndEmit(t);
+    return turnId;
+  }
+
+  private turnCompleted(threadId: string, info: Parameters<SessionSink["onTurnComplete"]>[0]) {
+    const t = this.db.getThread(threadId);
+    if (!t) return;
+    if (t.latestTurn && t.latestTurn.state === "running") {
+      t.latestTurn.state = info.isError ? "error" : "completed";
+      t.latestTurn.completedAt = new Date().toISOString();
+    }
+    if (t.latestTurn) {
+      // These are this turn's own figures, not the session's running total.
+      // An agent that reports no usage leaves the turn without figures, so a
+      // client paints no count rather than a count of zero.
+      if (this.backend.capabilities.usage) {
+        t.latestTurn.usage = info.usage;
+        t.latestTurn.costUsd = info.usage.estimatedCostUsd;
+        t.latestTurn.inputTokens = info.usage.inputTokens;
+        t.latestTurn.outputTokens = info.usage.outputTokens;
+      }
+      this.recordTurn(t, info.usage);
+    }
+    t.status = "idle";
+    t.lastMessageAt = new Date().toISOString();
+    // Both of these come before the emit, and for one reason: a client
+    // reads a turn going to `error` as the bell, so the record that says
+    // covey is coming back must be on the same frame as the failure.
+    if (info.isError && this.isLimitRefusal(info.result)) this.armUsageLimit(t, info.result);
+    // A turn that answered is a limit that has passed, whatever covey was
+    // waiting for, so the chain of waits starts again from one.
+    else if (!info.isError) t.usageLimit = null;
+    // A turn that answered has read the list of stopped processes.
+    if (!info.isError) t.stoppedProcesses = null;
+    this.putThreadAndEmit(t);
+    // The one sentence a cover screen shows instead of the reply (#172).
+    // Beside the turn, as a title and a chain's sentence are: until it
+    // lands a small screen paints the reply's own first sentence.
+    if (t.latestTurn) void this.nameReply(threadId, t.latestTurn.turnId);
+    if (t.latestTurn) {
+      if (info.userMessageUuid) { const cp = this.db.getCheckpoint(threadId, t.latestTurn.turnId); if (cp) this.db.putCheckpoint({ ...cp, threadId, userMessageUuid: info.userMessageUuid }); }
+      void this.finishTurn(threadId, t.latestTurn.turnId);
+    }
+    // A turn that answered is a session that authenticated, so the one
+    // restart this thread is allowed comes back for the next rotation.
+    if (info.isError && this.isAuthRefusal(info.result)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, info.result);
+    else if (!info.isError) this.forgetAuthFailure(threadId);
+  }
+
+  private sessionInit(info: Parameters<SessionSink["onSessionInit"]>[0]) {
+    // The user updated Claude Code under a running daemon, so the model
+    // list this machine reported is a version old. A session says which
+    // version it is, which is the one signal that costs nothing — the
+    // alternative is a daemon that offers last week's models until it
+    // restarts.
+    if (!this.backend.capabilities.models) return;
+    if (info.version && info.version !== this.machine.claudeCodeVersion) {
+      this.noteClaudeVersion(info.version);
+      if (this.opts.readModels) void this.refreshModels();
+      else this.emitShell({ kind: "machine.updated", machine: this.machine });
+    }
   }
 
   /**
