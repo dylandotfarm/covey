@@ -17,7 +17,7 @@
  * a run cannot assume.
  */
 import type { BaseHead, CheckState, CheckSummary, CiState } from "@covey/protocol";
-import type { RollupEntry } from "./gh.js";
+import type { RollupEntry } from "./forge.js";
 
 /** Flatten one rollup entry. A `CheckRun` and a `StatusContext` spell state differently. */
 export function summariseCheck(entry: RollupEntry): CheckSummary {

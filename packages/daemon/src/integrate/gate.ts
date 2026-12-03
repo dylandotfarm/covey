@@ -16,7 +16,7 @@
 import type {
   BaseHead, GateRefusal, GateVerdict, RegressionEvidence, RunMemberRef,
 } from "@covey/protocol";
-import type { PullRequestFacts } from "./gh.js";
+import type { PullRequestFacts } from "./forge.js";
 import { summariseChecks } from "./checks.js";
 import { checkEvidence } from "./evidence.js";
 

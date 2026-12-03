@@ -59,7 +59,7 @@ function setup() {
     base: { oid: "deadbeef", committedAt: "2026-10-02T09:00:00Z" },
   });
   const engines: Engine[] = [];
-  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), ghHost: () => host });
+  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), forge: () => host });
   let engine = make(db);
   engines.push(engine);
   const s = {
@@ -483,7 +483,7 @@ test("a review worktree sits on the branch under review and follows it", async (
   const db = new Db(dir);
   const cli = fakeCli();
   const host = fakeHost({ canCreate: true, canComment: true, prs: {} });
-  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, { spawn: autoReply(cli), ghHost: () => host });
+  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, { spawn: autoReply(cli), forge: () => host });
   t.after(() => engine.shutdown());
   const send = (cmd: Record<string, unknown>) => engine.dispatch({ commandId: randomUUID(), ...cmd } as never);
 

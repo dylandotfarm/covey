@@ -18,7 +18,7 @@
 import type {
   AuditFinding, GateVerdict, MergeParty, QueuePosition, RegressionEvidence, RunMemberRef,
 } from "@covey/protocol";
-import type { GhHost } from "./gh.js";
+import type { Forge } from "./forge.js";
 import { gateMember } from "./gate.js";
 import { auditMerged } from "./audit.js";
 import { buildQueue, type QueueEntry } from "./queue.js";
@@ -47,7 +47,7 @@ export type MergeResult =
  * The verdict comes back either way, so a refusal is a message the operator can
  * forward to the member without writing anything.
  */
-export async function mergeMember(host: GhHost, request: MergeRequest): Promise<MergeResult> {
+export async function mergeMember(host: Forge, request: MergeRequest): Promise<MergeResult> {
   const { member, base, evidence, actor } = request;
 
   const pr = await host.pullRequest(member.branch);
@@ -124,7 +124,7 @@ export interface MergePlan {
  * What the operator sees before anything moves: the order, the gate for every
  * member, and the one member that may go now. It reads and merges nothing.
  */
-export async function planMerges(host: GhHost, input: PlanInput): Promise<MergePlan> {
+export async function planMerges(host: Forge, input: PlanInput): Promise<MergePlan> {
   const queue = buildQueue(input.entries);
   const head = await host.baseHead(input.base);
   const verdicts = await Promise.all(

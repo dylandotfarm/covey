@@ -43,7 +43,7 @@ function setup(over: FakeHostOptions = {}) {
     ...over,
   });
   // No turn starts here; a spawn is a mistake.
-  const engine = new Engine(db, { ...MACHINE }, { spawn: () => { throw new Error("no session may start"); }, ghHost: () => host });
+  const engine = new Engine(db, { ...MACHINE }, { spawn: () => { throw new Error("no session may start"); }, forge: () => host });
   const notes = (threadId: string) => engine.threadSnapshot(threadId).items.filter((i) => i.kind === "note").map((i) => (i as { text: string }).text);
   return { db, host, engine, notes, cleanup() { engine.shutdown(); rmSync(dir, { recursive: true, force: true }); } };
 }
