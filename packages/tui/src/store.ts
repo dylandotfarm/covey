@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent } from "@covey/protocol";
+import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow } from "@covey/protocol";
 import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
 import { DEFAULT_FLEET, MachineClient, chatOpenError, cleanFleet, coveyCommand, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
@@ -390,6 +390,12 @@ export interface AppState {
    * process cannot rebuild and re-exec itself from inside its own event loop.
    */
   relaunch: RelaunchRequest | null;
+  /**
+   * A setup checklist to offer (#252): the store reads it, and the app opens
+   * the pick, because a pick belongs to the app's overlay state. The app
+   * clears it as it opens the pick.
+   */
+  setup?: { machine: string; rows: SetupRow[] } | null;
   /** The build this client runs, to compare with each machine's. */
   clientBuild: BuildInfo | null;
   /** A build newer than the one this client loaded now sits on disk. */
@@ -610,7 +616,7 @@ export class Store {
       expanded: this.config.prefs.expanded ?? {}, toggledRows: new Set(),
       lod: startingLod(this.config.prefs), overlay: null, notice: null,
       scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, run: null, attention: new Map(),
-      selection: null, relaunch: null,
+      selection: null, relaunch: null, setup: null,
       clientBuild: opts.build ?? null, clientStale: false,
     };
     this.frames = new Frames(() => { for (const l of this.listeners) l(); }, opts.frames);
@@ -759,6 +765,7 @@ export class Store {
         ms.runs = new Map((snap.runs ?? []).map((r) => [r.id, r]));
         if (saved.machineId !== snap.machine.machineId) { saved.machineId = snap.machine.machineId; this.persist(); }
         this.settleFleet(ms);
+        this.maybeFirstRun(ms.key, snap.projects);
         this.touchFromMachine();
       },
       shellEvent: (ev) => this.applyShell(ms, ev),
@@ -1464,15 +1471,64 @@ export class Store {
    * first call and answers the same thread after, so this is the one route a
    * key and a click take.
    */
-  async openChat(machine: string) {
+  /** Open the covey chat on `machine`. `setup` asks for the first-run chat (#252). Answers false when it did not open. */
+  async openChat(machine: string, o: { setup?: boolean } = {}): Promise<boolean> {
     const client = this.clients.get(machine);
     const name = machineLabel(this.state, machine);
-    if (!client) { this.notify(chatOpenError("not connected", name), "error"); return; }
+    if (!client) { this.notify(chatOpenError("not connected", name), "error"); return false; }
     try {
-      const { threadId } = await client.rpc("chat.open", {});
+      const { threadId } = await client.rpc("chat.open", o.setup ? { setup: true } : {});
       await this.select({ machine, threadId });
       this.setFocus("composer");
-    } catch (e) { this.notify(chatOpenError(e instanceof Error ? e.message : String(e), name), "error"); }
+      return true;
+    } catch (e) { this.notify(chatOpenError(e instanceof Error ? e.message : String(e), name), "error"); return false; }
+  }
+
+  // ---- first run (#252) ------------------------------------------------------
+
+  /**
+   * The first time this client meets its own machine, set the machine up
+   * with the reader: open the covey chat with the checklist in it, and offer
+   * the checklist as a pick.
+   *
+   * "First" is a device preference (`prefs.setupDone`), and it is written the
+   * moment the question is asked, so it is asked once. A reader who already
+   * has a project is not new, whatever the preference says: an update must
+   * not greet a reader of a year with a first run, so the preference is set
+   * with nothing shown.
+   */
+  private maybeFirstRun(machine: string, projects: Project[]) {
+    if (this.config.prefs.setupDone || !isLoopbackUrl(machine)) return;
+    this.config.prefs.setupDone = true;
+    this.persist();
+    if (projects.some((p) => !isChatProject(p))) return;
+    void this.openChat(machine, { setup: true }).then((ok) => { if (ok) void this.openSetup(machine); });
+  }
+
+  /** Read `machine`'s setup checklist, and hand it to the app to offer as a pick. */
+  async openSetup(machine: string) {
+    const client = this.clients.get(machine);
+    const name = machineLabel(this.state, machine);
+    if (!client) { this.notify(`${name} is not connected, so covey cannot read its setup`, "error"); return; }
+    try {
+      const { rows } = await client.rpc("machine.setup", {});
+      this.set({ setup: { machine, rows } });
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      this.notify(/unknown method machine\.setup/.test(m) ? `${name} runs a covey from before the setup checklist: update it first` : `${name}: could not read the setup checklist: ${m}`, "error");
+    }
+  }
+
+  /** The app took the checklist into a pick. */
+  clearSetup() { if (this.state.setup) this.set({ setup: null }); }
+
+  /**
+   * Run one row's `!` command in the covey chat of `machine`, so the login's
+   * output goes to the chat as a turn and the chat carries on from it.
+   */
+  async runSetupCommand(machine: string, command: string, size?: { cols: number; rows: number }) {
+    if (!(await this.openChat(machine))) return;
+    await this.runShell(command, size);
   }
 
   /** Live branch state for the new-thread prompt. Null when it cannot be read. */

@@ -10,6 +10,7 @@ import { type CellSize, ASSUMED_CELL, graphicsEnabled, CELL_SIZE_QUERY, kittyDel
 import * as Ed from "../editor.js";
 import { type HistoryWalk } from "../history.js";
 import { type ClickRun } from "../mouse.js";
+import { openSetupPick } from "./setup.js";
 import { chatRow, sidebarRows, isLoopbackUrl, type MediaRef, type AppState, isMachinesRowKey, type PickOption, type SidebarRow, previewPage, type Pane, paneOf, runPaneSize } from "../store.js";
 import { cursorIndex, sidebarCells, sidebarTop, sidebarWindow } from "../sidebar.js";
 import { SIDEBAR_W } from "./shared.js";
@@ -615,7 +616,18 @@ export function useAppModel(store: Store) {
   const m10: M10 = { ...m9, ...useDraftEffects(m9) };
   const m11: M11 = { ...m10, ...useRowContext(m10) };
   const m12: M12 = { ...m11, ...usePane(m11) };
+  useSetupPick(m12);
   return m12;
+}
+
+/** The store read a setup checklist (#252): offer it as a pick, once. */
+function useSetupPick(app: M12) {
+  const setup = app.state.setup;
+  useEffect(() => {
+    if (!setup) return;
+    app.store.clearSetup();
+    openSetupPick(app, setup.machine, setup.rows);
+  }, [setup]);
 }
 
 /**
