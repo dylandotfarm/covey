@@ -1339,7 +1339,7 @@ export class Engine {
       case "thread.delete": {
         const t = this.db.getThread(cmd.threadId);
         if (!t) return this.db.shellSeq();
-        const procs = findThreadProcesses(t.id);
+        const procs = this.leftRunning(t.id);
         this.dropSession(t.id);
         // Nobody is left to tell, so the processes stop with no note.
         await stopProcesses(procs);
@@ -4612,7 +4612,7 @@ export class Engine {
     // The work moves and its processes do not, so they stop here, as on an
     // archive. The session on the other machine is a new one and needs no
     // preface; the note is for the reader of this machine's copy.
-    const procs = findThreadProcesses(threadId);
+    const procs = this.leftRunning(threadId);
     this.dropSession(threadId);
     void this.stopThreadProcesses(threadId, procs, "Moved");
     // The export carried the watch whole, so the other machine's daemon

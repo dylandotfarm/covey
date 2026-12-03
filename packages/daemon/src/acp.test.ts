@@ -18,6 +18,13 @@ import { acpBackend } from "./acpBackend.js";
 import { Db } from "./db.js";
 import { Engine, EngineError } from "./engine.js";
 
+/**
+ * The thread's id. The fake agent carries it in its environment with covey's
+ * `COVEY_AGENT` mark, so a test in another file that archives a thread named
+ * `t1` would find this agent on the real `/proc` and stop it.
+ */
+const T1 = `acp-${randomUUID()}`;
+
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), "..", "test", "fakeAcpAgent.mjs");
 
 const MACHINE: MachineInfo = {
@@ -64,7 +71,7 @@ function setup(fake: Record<string, unknown> = {}, opts: { model?: string; insta
       defaultModel: "sonnet", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
     } as Project);
     db.putThread({
-      id: "t1", projectId: "p1", title: "t1", provider: "acp", agent: "fake", sessionId: "sess-t1", model: opts.model ?? null,
+      id: T1, projectId: "p1", title: T1, provider: "acp", agent: "fake", sessionId: "sess-t1", model: opts.model ?? null,
       permissionMode: "default", branch: null, worktreePath: null, status: "idle", lastError: null,
       pendingApprovals: 0, queuedTurns: 0, latestTurn: null, lastMessageAt: null, archivedAt: null,
       pinnedAt: null, movedTo: null, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
@@ -82,11 +89,11 @@ function setup(fake: Record<string, unknown> = {}, opts: { model?: string; insta
     requests: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []),
     async send(text) {
       const turnId = randomUUID();
-      await engine.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: "t1", turnId, text });
+      await engine.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: T1, turnId, text });
       return turnId;
     },
-    items: () => db.listItems("t1", 500).items,
-    thread: () => db.getThread("t1")!,
+    items: () => db.listItems(T1, 500).items,
+    thread: () => db.getThread(T1)!,
     cleanup() { engine.shutdown(); if (!opts.dir) rmSync(dir, { recursive: true, force: true }); },
   };
 }
@@ -108,7 +115,7 @@ test("a turn goes to the agent as a prompt, and its reply comes back as items", 
   const methods = s.requests().map((r) => r.method);
   assert.deepEqual(methods.slice(0, 3), ["initialize", "session/new", "session/prompt"]);
   // The agent's `/` commands reach the thread's menu.
-  await until("the commands", () => (s.db.threadCommands("t1") ?? []).some((c) => c.name === "init"));
+  await until("the commands", () => (s.db.threadCommands(T1) ?? []).some((c) => c.name === "init"));
 });
 
 test("the preamble goes in front of the first prompt when the agent has no system prompt to append to", async (t) => {
@@ -151,7 +158,7 @@ test("a permission request is an approval, and the reader's answer picks the age
   assert.equal(s.thread().status, "waiting");
   // "Always" is offered because the agent offers it, and picking it picks the agent's option.
   assert.equal(approval.suggestions.length, 1);
-  await s.engine.dispatch({ commandId: randomUUID(), type: "approval.respond", threadId: "t1", requestId: approval.requestId, behavior: "allow", updatedPermissions: approval.suggestions });
+  await s.engine.dispatch({ commandId: randomUUID(), type: "approval.respond", threadId: T1, requestId: approval.requestId, behavior: "allow", updatedPermissions: approval.suggestions });
   await until("the turn", finished(s));
   const tool = s.items().find((i): i is ToolCallItem => i.kind === "tool" && i.toolUseId === "call-1")!;
   assert.equal(tool.status, "completed");
@@ -163,7 +170,7 @@ test("a permission request is an approval, and the reader's answer picks the age
 test("covey answers for the agent in a mode the agent does not have", async (t) => {
   const s = setup();
   t.after(s.cleanup);
-  await s.engine.dispatch({ commandId: randomUUID(), type: "thread.setPermissionMode", threadId: "t1", mode: "bypassPermissions" });
+  await s.engine.dispatch({ commandId: randomUUID(), type: "thread.setPermissionMode", threadId: T1, mode: "bypassPermissions" });
   await s.send("tool please");
   await until("the turn", finished(s));
   assert.equal(s.items().filter((i) => i.kind === "approval").length, 0);
@@ -174,7 +181,7 @@ test("covey answers for the agent in a mode the agent does not have", async (t) 
 test("a mode the agent has goes to the agent", async (t) => {
   const s = setup();
   t.after(s.cleanup);
-  await s.engine.dispatch({ commandId: randomUUID(), type: "thread.setPermissionMode", threadId: "t1", mode: "plan" });
+  await s.engine.dispatch({ commandId: randomUUID(), type: "thread.setPermissionMode", threadId: T1, mode: "plan" });
   await s.send("hi");
   await until("the turn", finished(s));
   const set = s.requests().find((r) => r.method === "session/set_mode");
@@ -213,7 +220,7 @@ test("an esc cancels the prompt and leaves the session for the next turn", async
   t.after(s.cleanup);
   await s.send("wait for it");
   await until("the prompt", () => s.requests().some((r) => r.method === "session/prompt"));
-  await s.engine.dispatch({ commandId: randomUUID(), type: "turn.interrupt", threadId: "t1" });
+  await s.engine.dispatch({ commandId: randomUUID(), type: "turn.interrupt", threadId: T1 });
   await until("the cancel", () => s.requests().some((r) => r.method === "session/cancel"));
   await s.send("again");
   await until("the second turn", () => s.items().some((i) => i.kind === "assistant" && i.text === "echo: again"));
@@ -228,7 +235,7 @@ test("a released session loads the agent's own session again, and paints none of
   await until("the first turn", finished(first));
   const created = first.requests().find((r) => r.method === "session/new")!;
   first.cleanup();
-  const id = (first.db.loadTranscript("t1", "sess-t1", "") ?? []).at(-1)?.acpSessionId;
+  const id = (first.db.loadTranscript(T1, "sess-t1", "") ?? []).at(-1)?.acpSessionId;
   assert.match(String(id), /^fake-/);
 
   const second = setup({ loadSession: true }, { dir });
@@ -299,7 +306,7 @@ test("an agent that ignores a cancel holds the next message for the grace and no
   t.after(s.cleanup);
   await s.send("wait for it");
   await until("the prompt", () => s.requests().some((r) => r.method === "session/prompt"));
-  await s.engine.dispatch({ commandId: randomUUID(), type: "turn.interrupt", threadId: "t1" });
+  await s.engine.dispatch({ commandId: randomUUID(), type: "turn.interrupt", threadId: T1 });
   await s.send("again");
   await until("the second turn", () => s.items().some((i) => i.kind === "assistant" && i.text === "echo: again"));
   assert.ok(s.items().some((i) => i.kind === "note" && /did not answer the cancel/.test(i.text)));
@@ -310,11 +317,11 @@ test("the agent's own process carries covey's mark, so an archive finds its tool
   t.after(s.cleanup);
   await s.send("hi");
   await until("the turn", finished(s));
-  const pid = (s.engine as unknown as { sessions: Map<string, { pid?: number | null }> }).sessions.get("t1")?.pid;
+  const pid = (s.engine as unknown as { sessions: Map<string, { pid?: number | null }> }).sessions.get(T1)?.pid;
   assert.ok(pid);
   if (process.platform === "linux") {
     const env = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
     assert.ok(env.includes("COVEY_AGENT=fake-acp"));
-    assert.ok(env.includes("COVEY_THREAD_ID=t1"));
+    assert.ok(env.includes(`COVEY_THREAD_ID=${T1}`));
   }
 });
