@@ -256,7 +256,8 @@ function fakeIssueReads(options: FakeHostOptions, failing: () => void, readAt: s
       return options.issues?.[number] ?? null;
     },
     async runIssues(numbers) {
-      failing();
+      // The real read never throws: a failure is said in `error`, per number.
+      if (options.fail) return { issues: [], error: numbers.map((n) => `#${n}: ${options.fail!.message}`).join(" · ") || null };
       const issues = numbers.flatMap((n) => {
         const i = options.issues?.[n];
         return i ? [{ number: i.number, title: i.title, url: i.url, state: i.state, labels: [] }] : [];
