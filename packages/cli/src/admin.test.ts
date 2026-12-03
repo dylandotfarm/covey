@@ -119,7 +119,7 @@ test("the key and the thread go to the daemon at hello, and its refusal comes ba
  * A fleet of fakes: this machine (`here`, the chat's) and the peers it knows of.
  * Each records what it was asked, so a test reads which machine did what.
  */
-function fakeFleet(peers: { name: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean }[], o: { deny?: boolean } = {}) {
+function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean }[], o: { deny?: boolean } = {}) {
   const calls: [string, string, unknown][] = [];
   const rpcFor = (who: string, answer: (m: string, p: unknown) => unknown): Rpc => ({
     call: async (m: string, p: unknown) => { calls.push([who, m, p]); return answer(m, p); },
@@ -127,7 +127,7 @@ function fakeFleet(peers: { name: string; fleet?: string | null; machineId?: str
   }) as unknown as Rpc;
   const here = rpcFor("here", (m) => {
     if (m === "hello") return { name: "desk", machineId: "m-desk", settings: { fleet: null } };
-    if (m === "machine.access") return { peers: peers.map((p) => ({ name: p.name, url: `ws://${p.name}:3790`, token: "tok" })) };
+    if (m === "machine.access") return { peers: peers.map((p) => ({ name: p.name, url: `ws://${p.name}:3790`, token: "tok", ...(p.machineId ? { machineId: p.machineId } : {}) })) };
     if (m === "shell.snapshot") return SNAP;
     if (m === "admin.ask" && o.deny) throw new Error("the reader said no");
     return { ok: true };
@@ -138,7 +138,7 @@ function fakeFleet(peers: { name: string; fleet?: string | null; machineId?: str
     assert.match(url, /token=tok/);
     if (peer.asleep) return new Promise(() => {});
     return rpcFor(peer.name, (m) => {
-      if (m === "hello") return { name: peer.name, machineId: peer.machineId ?? `m-${peer.name}`, settings: { fleet: peer.fleet ?? null } };
+      if (m === "hello") return { name: peer.calls ?? peer.name, machineId: peer.machineId ?? `m-${peer.name}`, settings: { fleet: peer.fleet ?? null } };
       if (m === "shell.snapshot") return peer.snap ?? SNAP;
       return { ok: true };
     });
@@ -215,4 +215,16 @@ test("an ordinary thread is refused before --on dials anything", async () => {
   const out = await runAdmin({ kind: "thread.archive", thread: "4f21", archived: true, on: "box" }, { threadId: "4f21aaaa", port: 3790, adminKey: undefined }, connect);
   assert.equal(out.ok, false);
   assert.ok(!f.calls.some(([who]) => who === "box"));
+});
+
+test("--on finds a machine by its saved name or its own, and never dials this machine", async () => {
+  const f = fakeFleet([{ name: "box", calls: "box-linux" }, { name: "desk-tailnet", machineId: "m-desk", asleep: true }]);
+  const saved = await runAdmin({ kind: "projects", on: "box" }, CHAT_ENV, f.connect, 50);
+  assert.equal(saved.ok, true, saved.lines.join("\n"));
+  const own = await runAdmin({ kind: "projects", on: "box-linux" }, CHAT_ENV, f.connect, 50);
+  assert.equal(own.ok, true, own.lines.join("\n"));
+  const list = await runAdmin({ kind: "machines" }, CHAT_ENV, f.connect, 50);
+  assert.deepEqual(list.lines.slice(0, 2), ["  desk  (this machine, where the chat runs)", "  box-linux"]);
+  assert.ok(!f.calls.some(([who]) => who === "desk-tailnet"));
+  assert.equal(list.lines.length, 3, "this machine is not listed again as one that did not answer");
 });

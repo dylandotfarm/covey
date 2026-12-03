@@ -457,6 +457,8 @@ async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command
 /** A machine of the fleet, dialled and answering. */
 export interface Reached {
   name: string;
+  /** The name the reader's client saved the machine under, when it differs. */
+  saved: string;
   rpc: Rpc;
   info: MachineInfo;
 }
@@ -483,7 +485,10 @@ export async function reachFleet(
   const access = (await here.call("machine.access", {})) as { peers?: PeerMachine[]; fleet?: PeerMachine[] };
   const peers = access.peers ?? access.fleet ?? [];
   const fleet = fleetKey(fleetOf(info.settings?.fleet));
-  const answers = await Promise.all(peers.map((p) => dialPeer(p, connect, budgetMs, opened)));
+  // An entry for this machine is not dialled: its address may not answer from
+  // here, and this machine would then be listed as one that did not answer.
+  const others = peers.filter((p) => p.machineId !== info.machineId);
+  const answers = await Promise.all(others.map((p) => dialPeer(p, connect, budgetMs, opened)));
   const seen = new Set([info.machineId]);
   const reached: Reached[] = [];
   const missed: Unreached[] = [];
@@ -510,7 +515,7 @@ async function dialPeer(peer: PeerMachine, connect: (url: string) => Promise<Rpc
     opened.push(rpc);
     if (late.over) throw new Error("gave up");
     const info = (await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: ADMIN_CLIENT })) as MachineInfo;
-    return { name: info.name || peer.name, rpc, info };
+    return { name: info.name || peer.name, saved: peer.name, rpc, info };
   })();
   exchange.catch(() => {});
   try {
@@ -533,7 +538,7 @@ async function reachMachine(
   const want = name.toLowerCase();
   if (info.name.toLowerCase() === want) return null;
   const { reached, missed } = await reachFleet(here, info, connect, budgetMs, opened);
-  const hit = reached.find((r) => r.name.toLowerCase() === want);
+  const hit = reached.find((r) => r.name.toLowerCase() === want || r.saved.toLowerCase() === want);
   if (hit) return hit;
   const away = missed.find((m) => m.name.toLowerCase() === want);
   if (away) return { error: `${away.name} did not answer: ${away.why}. Nothing was changed there` };

@@ -277,7 +277,10 @@ async function gatherFleet(
     const access = (await here.call("machine.access", {})) as { peers?: PeerMachine[]; fleet?: PeerMachine[] };
     const peers = access.peers ?? access.fleet ?? [];
     const seen = new Set([info.machineId]);
-    const answers = await Promise.all(peers.map((peer) => askPeer(peer, wanted, fleet, connect, budgetMs)));
+    // An entry for this machine is not dialled: its address may not answer
+    // from here, and this machine would then read as one that did not answer.
+    const others = peers.filter((peer) => peer.machineId !== info.machineId);
+    const answers = await Promise.all(others.map((peer) => askPeer(peer, wanted, fleet, connect, budgetMs)));
     for (const a of answers) {
       if ("why" in a) { misses.push(a); continue; }
       if (seen.has(a.machineId)) continue; // the same machine under a second address
