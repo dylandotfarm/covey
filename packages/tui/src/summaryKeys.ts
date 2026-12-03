@@ -6,8 +6,10 @@
  * columns, at 100 it is 62, and the row naming every key in full is over 100.
  * So the row has four forms, longest first — one for each of those two widths
  * between the whole row and the keys alone — and the pane paints the longest
- * that fits whole (`fitHint`, the title bar's rule from #87). Every form names every key,
- * because a reader who has forgotten a key is the reader this row is for.
+ * that fits whole (`fitHint`, the title bar's rule from #87). The forms of
+ * one row name the same keys, so a narrow pane drops words and never a key.
+ * The row does not name every key a project row answers: `r` and `x` on a
+ * live project are left out, as they were before #221.
  */
 
 /** What decides which keys a project row answers. */
