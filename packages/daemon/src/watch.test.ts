@@ -187,6 +187,20 @@ test("a title a person typed is never renamed by an issue, and an old row keeps 
   assert.equal(s.thread("t3").title, "Issue #95");
 });
 
+test("a rename made while gh reads the issue stands", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1", { title: "fix the loop", titleAuto: true, titleSource: "auto" });
+  const read = s.host.issue.bind(s.host);
+  s.host.issue = async (n: number) => {
+    await s.command({ type: "thread.rename", threadId: "t1", title: "websockets" });
+    return read(n);
+  };
+  await s.command({ type: "thread.takeIssue", threadId: "t1", issue: 94 });
+  assert.equal(s.thread("t1").title, "websockets");
+  assert.equal(s.thread("t1").issue?.number, 94);
+});
+
 test("a thread created with a title is the creator's, not the user's: an issue renames it, and the first message does not", async (t) => {
   const s = setup();
   t.after(s.cleanup);

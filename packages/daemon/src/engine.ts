@@ -1703,6 +1703,9 @@ export class Engine {
     if (p.kind === "local") throw new EngineError("unsupported", `${p.title} is a local project: it has no repository, so it has no issues`);
     this.assertIssueFree(t.projectId, issue, t.id);
     const facts = await this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot }).issue(issue);
+    // The row is read again after the `gh` read, never held across it (#237):
+    // a rename the reader made in that second must stand.
+    t = this.db.getThread(t.id) ?? t;
     const newIssue = t.issue?.number !== issue;
     t.issue = { number: issue, title: facts?.title ?? null, url: facts?.url ?? null, takenAt: new Date().toISOString() };
     // An issue taken is the work changing, said by the thread itself, so the
