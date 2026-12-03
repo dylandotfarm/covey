@@ -18,7 +18,7 @@
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Image } from "expo-image";
-import { chainLabel, shellEnd, shellFailed, type TimelineRow } from "@covey/client";
+import { chainLabel, shellFailed, shellStatus, type TimelineRow } from "@covey/client";
 import { attachmentKind, relTime, rowSignature } from "@covey/web";
 import { questionAnswers, questionAsks, type ApprovalItem, type Attachment, type QuestionItem, type ShellRunItem, type TimelineItem } from "@covey/protocol";
 import { MONO, SIZE, T } from "../theme";
@@ -33,6 +33,8 @@ export interface RowContext extends MarkdownContext {
   onQuestion: (item: QuestionItem, answers: string[]) => void;
   /** A file in the thread's own store, as a URL this device can load. */
   fileSrc: (path: string) => string;
+  /** Show the screen of a running `!` command the reader put away (#253). */
+  onShowRun: (terminalId: string) => void;
 }
 
 /** An approval: the act it asks for, and Allow and Deny while nobody has answered. */
@@ -291,22 +293,29 @@ function ItemView({ item, open, ctx, onToggle }: {
           <Text style={{ color: T.danger, fontSize: SIZE.small }} selectable>{item.text}</Text>
         </View>
       );
-    case "shell": return <ShellView item={item} open={open} />;
+    case "shell": return <ShellView item={item} open={open} ctx={ctx} />;
   }
 }
 
 /**
- * A `!` command the reader ran from the terminal client. The phone shows what
- * it printed; a program's own screen needs a terminal.
+ * A `!` command. The phone shows what it printed. A command that draws a
+ * screen shows it in place of the transcript (`RunView`), so its block here is
+ * what a reader who put that screen away taps to bring it back.
  */
-function ShellView({ item, open }: { item: ShellRunItem; open: boolean }) {
+function ShellView({ item, open, ctx }: { item: ShellRunItem; open: boolean; ctx: RowContext }) {
+  const live = item.status === "running" && item.panel && item.terminalId;
   return (
     <View style={st.tool}>
       <Text style={[st.toolName, { color: T.text, fontWeight: "600" }]} selectable>$ {item.command}</Text>
       {item.output ? <Text style={st.output} selectable numberOfLines={open ? undefined : 20}>{item.cutLines ? `… ${item.cutLines} earlier lines\n` : ""}{item.output}</Text> : null}
       <Text style={{ color: shellFailed(item) ? T.warning : T.subtle, fontSize: 10, fontStyle: "italic" }}>
-        {shellEnd(item) ?? (item.panel ? "running · waiting for an answer in the terminal client" : "running…")}
+        {shellStatus(item)}
       </Text>
+      {live ? (
+        <Pressable onPress={() => ctx.onShowRun(item.terminalId!)} style={st.fold} accessibilityRole="button">
+          <Text style={{ color: T.accent, fontSize: SIZE.small }}>Show the screen</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

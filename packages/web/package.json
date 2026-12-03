@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@covey/client": "workspace:*",
-    "@covey/protocol": "workspace:*"
+    "@covey/protocol": "workspace:*",
+    "@xterm/xterm": "6.0.0"
   }
 }

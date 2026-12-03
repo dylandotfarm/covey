@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow } from "@covey/protocol";
 import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
-import { DEFAULT_FLEET, MachineClient, chatOpenError, cleanFleet, coveyCommand, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
+import { DEFAULT_FLEET, MachineClient, chatOpenError, cleanFleet, coveyCommand, liveShellRun, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
@@ -749,6 +749,8 @@ export class Store {
         // have changed while it was away.
         if (s === "connected") void this.syncPeers(ms.key);
         if (s === "connected") this.settleFleet(ms);
+        // A `!` command outlives the socket; its screen comes back with it (#253).
+        if (s === "connected") this.reattachRun(ms.key);
         if (s === "connected" && ms.restarting) {
           ms.restarting = false;
           const at = ms.update?.state === "restarting" ? ms.update.toCommit : null;
@@ -897,7 +899,7 @@ export class Store {
     if (process.env.COVEY_EVLOG) { try { appendFileSync(process.env.COVEY_EVLOG, JSON.stringify({ t: Date.now(), ev: ev.kind, seq: ev.seq, item: (ev as any).item?.kind, viewThread: v?.threadId?.slice(0, 8), evThread: threadId.slice(0, 8), items: v?.items.size, loading: v?.loading }) + "\n"); } catch { /* ignore */ } }
     if (!v || v.machine !== machine || v.threadId !== threadId) return;
     switch (ev.kind) {
-      case "item.upserted": v.items.set(ev.item.id, ev.item); break;
+      case "item.upserted": v.items.set(ev.item.id, ev.item); if (ev.item.kind === "shell") this.adoptRun(); break;
       case "item.removed": v.items.delete(ev.itemId); break;
       case "thread.updated": v.thread = ev.thread; break;
       // `/clear` (#16): the whole transcript at once, and there is no older
@@ -975,6 +977,7 @@ export class Store {
       };
       this.set({ selected: sel, view, scrollFromBottom: 0, scrollAnchor: null, diffView: null, ...dropTerminal });
       client?.resumeThread(sel.threadId, cached.seq);
+      this.adoptRun();
       return;
     }
 
@@ -999,6 +1002,7 @@ export class Store {
       }
       view.loading = false;
       this.set({ view: { ...view } });
+      this.adoptRun();
     } catch (e: any) {
       view.loading = false; view.error = e.message;
       this.set({ view: { ...view } });
@@ -2180,6 +2184,69 @@ export class Store {
         scrollFromBottom: 0, scrollAnchor: null,
       });
     } catch (e) { this.notify(`!${command}: ${(e as Error).message}`, "error"); }
+  }
+
+  /** Terminal ids with a `shell.attach` in flight, so a burst of upserts asks once. */
+  private attachingRuns = new Set<string>();
+
+  /**
+   * Attach to a `!` command this client did not start (#253): one started
+   * from the page or the phone, or one that was running when this client
+   * started. The daemon says it needs the panel, so its screen takes the pane
+   * as the client's own command would.
+   */
+  private adoptRun() {
+    const v = this.state.view;
+    if (!v) return;
+    const item = liveShellRun(v.items.values());
+    if (!item?.terminalId || this.state.run?.terminalId === item.terminalId) return;
+    void this.attachRun({ machine: v.machine, threadId: v.threadId, terminalId: item.terminalId, itemId: item.id, command: item.command, shown: null });
+  }
+
+  /**
+   * The socket to `machine` is back. A `!` command keeps running on the
+   * daemon while the client is away, but the new socket holds no
+   * subscription to its stream, so the screen froze where the old one
+   * stopped. Attach again and paint the screen the command has now (#253).
+   */
+  private reattachRun(machine: string) {
+    const run = this.state.run;
+    if (run?.machine === machine) void this.attachRun(run);
+  }
+
+  /**
+   * Subscribe to a running `!` command and build its screen from the
+   * scrollback. The answer holds every byte up to the subscription, so the
+   * screen is built new rather than written over the one held: that one may
+   * already hold part of the same bytes.
+   */
+  private async attachRun(r: { machine: string; threadId: string; terminalId: string; itemId: string; command: string; shown: boolean | null }) {
+    const client = this.clients.get(r.machine);
+    if (!client || this.attachingRuns.has(r.terminalId)) return;
+    this.attachingRuns.add(r.terminalId);
+    try {
+      const a = await client.rpc("shell.attach", { terminalId: r.terminalId });
+      // The reader may have started another command, or the screen may have
+      // gone with its thread, while the answer was on the wire.
+      const now = this.state.run;
+      if (now && now.terminalId !== r.terminalId) return;
+      const screen = new TermScreen(a.cols, a.rows);
+      screen.write(a.scrollback, () => {
+        const cur = this.state.run;
+        if (cur?.terminalId === r.terminalId) this.setFromMachine({ run: { ...cur, gen: cur.gen + 1 } });
+      });
+      this.setFromMachine({ run: { machine: r.machine, threadId: r.threadId, terminalId: r.terminalId, itemId: r.itemId, command: r.command, screen, gen: 0, shown: r.shown } });
+      // The program draws for the size it was given. Give it this pane's.
+      if (a.cols !== this.runCols || a.rows !== this.runRows) {
+        screen.resize(this.runCols, this.runRows);
+        client.rpc("terminal.resize", { terminalId: r.terminalId, cols: this.runCols, rows: this.runRows }).catch(() => { /* it ended, and says so itself */ });
+      }
+    } catch {
+      // The command ended while the client was away: the item says how.
+      if (this.state.run?.terminalId === r.terminalId) this.setFromMachine({ run: null });
+    } finally {
+      this.attachingRuns.delete(r.terminalId);
+    }
   }
 
   /** One thing the `!` command wrote, or its end. */

@@ -25,13 +25,16 @@ test("the daemon serves the web client beside /health", async () => {
 
   // Every module the page asks for, by the paths the page and the import map name.
   const importMap = JSON.parse(/<script type="importmap">\s*([\s\S]*?)\s*<\/script>/.exec(html)![1]!) as { imports: Record<string, string> };
-  for (const path of ["/app/main.js", "/static/app.css", "/static/manifest.webmanifest", "/static/icon.svg", ...Object.values(importMap.imports)]) {
+  // The terminal's style sheet is asked for by `runPanel.js` when a `!` command takes the panel (#253).
+  for (const path of ["/app/main.js", "/app/runPanel.js", "/static/app.css", "/static/manifest.webmanifest", "/static/icon.svg", "/lib/xterm/css/xterm.css", ...Object.values(importMap.imports)]) {
     const r = await fetch(base + path);
     assert.equal(r.status, 200, path);
-    if (path.endsWith(".js")) {
+    if (/\.m?js$/.test(path)) {
+      assert.match(r.headers.get("content-type") ?? "", /^text\/javascript/, path);
       const body = await r.text();
-      // A bare specifier the import map does not know would fail in the browser.
-      for (const m of body.matchAll(/from\s+"([^"]+)"/g)) {
+      // A bare specifier the import map does not know would fail in the browser,
+      // and so would one loaded later with `import()`.
+      for (const m of body.matchAll(/(?:from\s+|import\()"([^"]+)"/g)) {
         const spec = m[1]!;
         assert.ok(spec.startsWith(".") || spec in importMap.imports, `${path} imports ${spec}`);
       }

@@ -5,12 +5,13 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid } from "@covey/client";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
 import { CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
+import { RunPanel } from "./runPanel.js";
 
 const TOKEN_KEY = "covey.token";
 /** Where this device keeps its level of detail (#149). */
@@ -63,7 +64,7 @@ let enteredFromList = false;
 /** The item was opened from this page, so back is a step back to what it was opened over. */
 let enteredItem = false;
 let frame = 0;
-const paint = () => { frame = 0; renderer.paint(state); };
+const paint = () => { frame = 0; renderer.paint(state); runPanel.sync(state); };
 /** One paint per frame, however many events arrived. */
 const schedule = () => { if (!frame) frame = requestAnimationFrame(paint); };
 
@@ -73,6 +74,7 @@ function dial(slot: MachineSlot, token: string | undefined) {
     state: (s, err) => {
       slot.conn = s; slot.connError = err ?? null; schedule();
       if (s === "connected" && slot.primary) askAccess(client);
+      if (s === "connected") runPanel.reconnected(slot.key);
     },
     shellSnapshot: (snap) => {
       applyShellSnapshot(slot, snap);
@@ -84,6 +86,7 @@ function dial(slot: MachineSlot, token: string | undefined) {
     shellSynchronized: () => schedule(),
     threadEvent: (threadId, ev) => { if (applyThreadEvent(state, slot.key, threadId, ev)) schedule(); },
     threadSynchronized: () => schedule(),
+    terminalEvent: (terminalId, ev) => runPanel.event(terminalId, ev),
     machineUpdate: (update) => {
       slot.update = update;
       // The drop that follows is the update working: give the client the
@@ -203,6 +206,10 @@ const actions: Actions = {
     // No `schedule()`: the browser has already opened or shut the `<details>`,
     // and a paint here would rebuild the row under the finger that did it.
   },
+  showRun(terminalId) {
+    runPanel.show(terminalId);
+    schedule();
+  },
   setShowHidden(on) {
     state.showHidden = on;
     localStorage.setItem(SHOW_HIDDEN_KEY, on ? "1" : "0");
@@ -275,9 +282,15 @@ const actions: Actions = {
       }).catch(fail);
       return;
     }
-    // A `!` command needs a terminal to show the program's screen, and the
-    // page has none yet.
-    if (shellCommand(text) !== null) { fail(new Error(SHELL_REFUSAL)); return; }
+    // A `!` command runs on the daemon's machine, in a pty (#253). What it
+    // prints comes back in its `shell` item; a screen it draws, `RunPanel` shows.
+    const command = shellCommand(text);
+    if (command !== null) {
+      if (!command) { fail(new Error("write a command after the !")); return; }
+      const size = runPanel.sizeFor(renderer.timeline);
+      clients.get(machine)?.rpc("shell.run", { threadId, command, ...size }).catch((e: Error) => fail(new Error(`!${command}: ${e.message}`)));
+      return;
+    }
     // The tag in the text is the file. Whatever lost its tag does not go.
     const attachments = sendableAttachments(syncAttachments(state, machine, threadId, text));
     state.drafts.delete(composerKey(machine, threadId));
@@ -524,6 +537,7 @@ function fail(e: Error) {
 }
 
 const renderer = new Renderer(document.getElementById("app")!, actions, token);
+const runPanel = new RunPanel(renderer.runSlot, renderer.threadScreen, (machine) => clients.get(machine), fail);
 
 // The browser's back control, a swipe from the edge, and the forward control
 // all change the hash; the hash says what is on screen.

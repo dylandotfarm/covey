@@ -47,6 +47,8 @@ import { T } from "../theme";
 import { Empty, Notice, S, Spinner, useContentInsets, useCoverScreen } from "../ui";
 import { TimelineRowView, type RowContext } from "../components/TimelineRowView";
 import { Composer } from "../components/Composer";
+import { ThreadRun } from "../components/RunView";
+import type { LiveRun } from "../run";
 import { UltraView } from "./UltraView";
 import type { Routes } from "../nav";
 
@@ -133,6 +135,7 @@ export function ThreadScreen({ route, navigation }: Props) {
     onToggle: store.toggleRow,
     onApproval: store.respondApproval,
     onQuestion: store.respondQuestion,
+    onShowRun: (terminalId) => store.run.show(terminalId),
   }), [slot, threadId, thread?.projectId, machine, navigation]);
 
   const rows = view ? viewRows(s, view) : [];
@@ -140,29 +143,16 @@ export function ThreadScreen({ route, navigation }: Props) {
   const data = useMemo(() => [...rows].reverse(), [rows]);
 
   const busy = thread ? threadIsBusy(thread) : false;
+  const run = ultra ? null : liveRun(machine, threadId);
 
-  /**
-   * One chip per file waiting to go, deduplicated by tag.
-   *
-   * Deliberately not memoised. `state.attachments` is a `Map` that is mutated in
-   * place, so its identity never changes and a `useMemo` keyed on it would hand
-   * back the first render's chips for ever. The loop is over a handful of files
-   * and the render already happened.
-   */
-  const seen = new Set<string>();
-  const tags: { tag: string; name: string; failed?: boolean }[] = [];
-  for (const a of store.attachments(machine, threadId)) {
-    if (seen.has(a.tag)) continue;
-    seen.add(a.tag);
-    tags.push({ tag: a.tag, name: a.name, ...(a.failed ? { failed: true } : {}) });
-  }
+  const tags = chipTags(machine, threadId);
 
   return (
     <KeyboardAvoidingView style={S.screen} behavior="padding" keyboardVerticalOffset={headerHeight}>
       {store.notice ? <Notice text={store.notice} onDismiss={store.clearNotice} /> : null}
 
 
-      {ultra ? (
+      {run ? <ThreadRun live={run} bottomInset={keyboardUp ? 0 : insets.bottom} /> : ultra ? (
         <View style={S.grow}>
           <UltraView
             thread={thread ?? null}
@@ -195,11 +185,11 @@ export function ThreadScreen({ route, navigation }: Props) {
         />
       )}
 
-      {view?.hasMore ? (
+      {run ? null : view?.hasMore ? (
         <Text style={[S.subtle, { textAlign: "center", paddingBottom: 4 }]}>Older messages are on the machine.</Text>
       ) : null}
 
-      <Composer
+      {run ? null : <Composer
         machine={machine}
         threadId={threadId}
         initial={store.draft(machine, threadId)}
@@ -219,7 +209,36 @@ export function ThreadScreen({ route, navigation }: Props) {
         // about them. On any other screen the send button stays on the right,
         // where a reader's thumb expects it.
         compact={cover}
-      />
+      />}
     </KeyboardAvoidingView>
   );
+}
+
+/**
+ * One chip per file waiting to go, deduplicated by tag.
+ *
+ * Deliberately not memoised. `state.attachments` is a `Map` that is mutated in
+ * place, so its identity never changes and a `useMemo` keyed on it would hand
+ * back the first render's chips for ever. The loop is over a handful of files
+ * and the render already happened.
+ */
+function chipTags(machine: string, threadId: string): { tag: string; name: string; failed?: boolean }[] {
+  const seen = new Set<string>();
+  const tags: { tag: string; name: string; failed?: boolean }[] = [];
+  for (const a of store.attachments(machine, threadId)) {
+    if (seen.has(a.tag)) continue;
+    seen.add(a.tag);
+    tags.push({ tag: a.tag, name: a.name, ...(a.failed ? { failed: true } : {}) });
+  }
+  return tags;
+}
+
+/**
+ * The `!` command that holds this conversation, or null (#253). A command
+ * that draws a screen takes the transcript's place and the composer's while
+ * it runs, and the reader's way back is the button on its head.
+ */
+function liveRun(machine: string, threadId: string): LiveRun | null {
+  const live = store.run.live;
+  return live?.machine === machine && live.threadId === threadId ? live : null;
 }
