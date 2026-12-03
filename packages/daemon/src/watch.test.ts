@@ -56,7 +56,10 @@ function setup() {
     canAttach: true,
     canComment: true,
     prs: {},
-    issues: { 94: { number: 94, title: "Let a thread take an issue", url: "https://github.com/o/r/issues/94", state: "OPEN" } },
+    issues: {
+      94: { number: 94, title: "Let a thread take an issue", url: "https://github.com/o/r/issues/94", state: "OPEN" },
+      38: { number: 38, title: "Release a session after an idle hour", url: "https://github.com/o/r/issues/38", state: "OPEN" },
+    },
   });
   const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), forge: () => host });
   const engines: Engine[] = [];
@@ -70,7 +73,7 @@ function setup() {
     get engine() { return engine; },
     /** Move the clock on, in milliseconds. */
     advance: (ms: number) => { clock += ms; },
-    newThread(id: string) { db.putThread(thread(id)); return id; },
+    newThread(id: string, over: Partial<Thread> = {}) { db.putThread({ ...thread(id), ...over }); return id; },
     async command(cmd: Record<string, unknown>) {
       return engine.dispatch({ commandId: randomUUID(), ...cmd } as never);
     },
@@ -131,6 +134,70 @@ test("a thread takes an issue, keeps it across a restart, and no second thread o
   await s.command({ type: "thread.archive", threadId: "t1", archived: true });
   await s.command({ type: "thread.takeIssue", threadId: "t2", issue: 94 });
   assert.equal(s.thread("t2").issue?.number, 94);
+});
+
+// ---- the title follows the issue (#51) ----------------------------------------
+
+test("a thread that takes another issue is named after it, so a redirected thread stops naming the old work", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1", { title: "fix the reconnect loop", titleAuto: true, titleSource: "auto" });
+  await s.command({ type: "thread.takeIssue", threadId: "t1", issue: 94 });
+  assert.equal(s.thread("t1").title, "#94 Let a thread take an issue");
+  assert.equal(s.thread("t1").titleSource, "creator");
+  // Taking the same issue again is no news, and the title the thread has
+  // stands — a person may have renamed it in between.
+  await s.command({ type: "thread.rename", threadId: "t1", title: "issue loop" });
+  await s.command({ type: "thread.takeIssue", threadId: "t1", issue: 94 });
+  assert.equal(s.thread("t1").title, "issue loop");
+
+  // The incident of #51: redirected to another issue, the row still named
+  // the first one. A creator's title carries no promise, so it moves.
+  s.newThread("t2", { title: "#15 esc moves focus to the sidebar", titleAuto: false, titleSource: "creator" });
+  await s.command({ type: "thread.takeIssue", threadId: "t2", issue: 38 });
+  assert.equal(s.thread("t2").title, "#38 Release a session after an idle hour");
+
+  // An issue gh cannot read still names the work by its number.
+  s.newThread("t3", { title: "New thread", titleAuto: true, titleSource: "auto" });
+  await s.command({ type: "thread.takeIssue", threadId: "t3", issue: 95 });
+  assert.equal(s.thread("t3").title, "Issue #95");
+  // Dropping the issue names nothing.
+  await s.command({ type: "thread.takeIssue", threadId: "t3", issue: null });
+  assert.equal(s.thread("t3").title, "Issue #95");
+});
+
+test("a title a person typed is never renamed by an issue, and an old row keeps the rule it had", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1", { title: "New thread", titleAuto: true, titleSource: "auto" });
+  await s.command({ type: "thread.rename", threadId: "t1", title: "websockets" });
+  assert.equal(s.thread("t1").titleSource, "user");
+  await s.command({ type: "thread.takeIssue", threadId: "t1", issue: 94 });
+  assert.equal(s.thread("t1").title, "websockets");
+  assert.equal(s.thread("t1").issue?.number, 94, "the issue is still taken");
+
+  // A row from before `titleSource`: `titleAuto: false` was the promise a
+  // rename made, so it reads as the user's.
+  s.newThread("t2", { title: "my name", titleAuto: false });
+  await s.command({ type: "thread.takeIssue", threadId: "t2", issue: 38 });
+  assert.equal(s.thread("t2").title, "my name");
+  // And one covey named before it is still covey's to name.
+  s.newThread("t3", { title: "fix the loop", titleAuto: true });
+  await s.command({ type: "thread.takeIssue", threadId: "t3", issue: 95 });
+  assert.equal(s.thread("t3").title, "Issue #95");
+});
+
+test("a thread created with a title is the creator's, not the user's: an issue renames it, and the first message does not", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const id = randomUUID();
+  await s.command({ type: "thread.create", threadId: id, projectId: "p1", sessionId: randomUUID(), title: "run task: reconnect" });
+  assert.equal(s.thread(id).titleSource, "creator");
+  await s.command({ type: "turn.send", threadId: id, turnId: randomUUID(), text: "fix the reconnect loop", attachments: [] });
+  await settle();
+  assert.equal(s.thread(id).title, "run task: reconnect", "the first message names only an automatic title");
+  await s.command({ type: "thread.takeIssue", threadId: id, issue: 94 });
+  assert.equal(s.thread(id).title, "#94 Let a thread take an issue");
 });
 
 // ---- opening a pull request ---------------------------------------------------

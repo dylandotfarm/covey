@@ -7,7 +7,7 @@ import type {
   ThreadOrigin, SecretEntry, SecretWrite, TerminalEvent, TerminalInfo, TerminalSignal, ApprovalItem,
 } from "@covey/protocol";
 import { COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
-import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem } from "@covey/protocol";
+import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
 import type { ClaudeInstall, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
@@ -23,7 +23,7 @@ import { threadFileTarget } from "./threadFiles.js";
 import { normaliseRemote, projectSlug, repositoryNames, publishDirectory, listRemoteBranches, remoteUrl, currentBranch, createWorktree, removeWorktree, restoreWorktree, isGitRepo, gitInfo, defaultBranchRef, baseBranchRef, remoteHasBranch, isBranchName, cleanStartBase, cleanStartNote, cloneBare, fetchBranch, trackBranch, worktreePath, captureCheckpoint, diffCheckpoints, patchBetween, deleteCheckpointRefs, restoreTree, type CleanStart } from "./git.js";
 import { materialiseAttachments, attachmentsDir, keepAttachmentFile, removeThreadFiles, reserveUploadPath, storeShownFiles, threadFilesDir, type ShownFile } from "./attachments.js";
 import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, defaultLiveSessionLimit, DEFAULT_SESSION_IDLE_MINUTES, SESSION_MEMORY_BYTES, fleetSetting, projectsDir, savePeers } from "./config.js";
-import { generateTitle, fallbackTitle } from "./title.js";
+import { generateTitle, fallbackTitle, issueTitle } from "./title.js";
 import { ChainTracker, summariseActivity } from "./activity.js";
 import { ThreadTerminal, TerminalError } from "./terminal.js";
 import { ShellRun, shellTurnText } from "./shellRun.js";
@@ -1125,7 +1125,7 @@ export class Engine {
         // child, and `run.create` has never taken one on trust either.
         const origin = threadOrigin(cmd.origin, client, this.knownThread(cmd.origin?.parentThreadId ?? caller, cmd.threadId));
         const t: Thread = {
-          id: cmd.threadId, projectId: p.id, title: cmd.title ?? "New thread", titleAuto: cmd.title === undefined, provider: "claude",
+          id: cmd.threadId, projectId: p.id, title: cmd.title ?? "New thread", ...createdTitle(cmd.title), provider: "claude",
           ...(origin ? { origin } : {}),
           // The thread's own choice and nothing else: the project's and the
           // machine's are read when the session starts (`modelFor`), so a
@@ -1141,10 +1141,10 @@ export class Engine {
         };
         this.db.putThread(t);
         if (cleanStart) this.note(t.id, ...cleanStartNote(cleanStart));
-        if (cmd.issue !== undefined) await this.takeIssue(t, cmd.issue, p);
+        if (cmd.issue !== undefined) await this.takeIssue(t, cmd.issue, p, cmd.title === undefined);
         return this.emitShell({ kind: "thread.upserted", thread: this.db.getThread(t.id) ?? t });
       }
-      case "thread.rename": return this.mutateThread(cmd.threadId, (t) => { t.title = cmd.title; t.titleAuto = false; });
+      case "thread.rename": return this.mutateThread(cmd.threadId, (t) => { t.title = cmd.title; t.titleAuto = false; t.titleSource = "user"; });
       case "thread.clear": {
         const t = this.db.getThread(cmd.threadId);
         if (!t) throw new EngineError("not_found", "thread not found");
@@ -1698,12 +1698,21 @@ export class Engine {
    * project on this machine that holds the number is a refusal. Two machines
    * cannot see each other, so the claim is per machine; see DESIGN.md.
    */
-  private async takeIssue(t: Thread, issue: number | null, p: Project): Promise<void> {
+  private async takeIssue(t: Thread, issue: number | null, p: Project, retitle = true): Promise<void> {
     if (issue === null) { t.issue = null; this.db.putThread(t); return; }
     if (p.kind === "local") throw new EngineError("unsupported", `${p.title} is a local project: it has no repository, so it has no issues`);
     this.assertIssueFree(t.projectId, issue, t.id);
     const facts = await this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot }).issue(issue);
+    const newIssue = t.issue?.number !== issue;
     t.issue = { number: issue, title: facts?.title ?? null, url: facts?.url ?? null, takenAt: new Date().toISOString() };
+    // An issue taken is the work changing, said by the thread itself, so the
+    // title follows it (#51) — unless a person typed the title.
+    if (retitle && newIssue && titleSourceOf(t) !== "user") {
+      this.titling.get(t.id)?.abort();
+      t.title = issueTitle(issue, facts?.title ?? null);
+      t.titleAuto = false;
+      t.titleSource = "creator";
+    }
     this.db.putThread(t);
     this.note(t.id, "info", `Took issue #${issue}${facts?.title ? ` (${facts.title})` : ""}.`);
   }
@@ -1955,7 +1964,7 @@ export class Engine {
     const tree = await this.newWorktree(p, id.slice(0, 8), null, r.branch);
     const now = new Date(this.now()).toISOString();
     const t: Thread = {
-      id, projectId: p.id, title: `review #${r.number}${r.of > 1 ? ` (${r.index} of ${r.of})` : ""}`, titleAuto: false, provider: "claude",
+      id, projectId: p.id, title: `review #${r.number}${r.of > 1 ? ` (${r.index} of ${r.of})` : ""}`, titleAuto: false, titleSource: "creator", provider: "claude",
       // `agent`, and a child of the thread that asked: the sidebar paints a
       // reviewer under the author, which is where a reader looks for it.
       origin: { by: "agent", client: "covey-review", parentThreadId: author.id },
@@ -2796,10 +2805,12 @@ export class Engine {
     fresh.lastMessageAt = now;
     fresh.status = "running";
     // A thread is named by its first message only — later turns must not
-    // rename it. The first line stands in at once; a weak model improves on it
-    // a few seconds later.
+    // rename it, because a title that changes with every turn is a row the
+    // reader can no longer find. Taking an issue is the one later rename
+    // (`takeIssue`). The first line stands in at once; a weak model improves
+    // on it a few seconds later.
     const nameIt = titleIsAuto(fresh) && (firstMessage || fresh.title === "New thread");
-    if (nameIt) { fresh.title = fallbackTitle(titleText); fresh.titleAuto = true; }
+    if (nameIt) { fresh.title = fallbackTitle(titleText); fresh.titleAuto = true; fresh.titleSource = "auto"; }
     const seq = this.putThreadAndEmit(fresh);
     if (nameIt) void this.autoTitle(threadId, titleText, cwd);
     return seq;
@@ -4678,7 +4689,26 @@ export function threadOrigin(explicit: ThreadOrigin | undefined, client: string,
 /** Whether covey still owns this thread's title. Threads from before
  *  `titleAuto` existed are read through the sentinel it replaced. */
 function titleIsAuto(t: Thread): boolean {
-  return t.titleAuto ?? t.title === "New thread";
+  return titleSourceOf(t) === "auto";
+}
+
+/**
+ * Who owns a new thread's title. A title the command named is the creator's:
+ * nobody typed it, so it carries none of a rename's promise, and an issue the
+ * thread takes later may replace it — but not an issue named in the same
+ * `thread.create`, because the creator chose the title beside it.
+ */
+function createdTitle(title: string | undefined): Pick<Thread, "titleAuto" | "titleSource"> {
+  return title === undefined ? { titleAuto: true, titleSource: "auto" } : { titleAuto: false, titleSource: "creator" };
+}
+
+/** Who named the thread (#51). A thread from before `titleSource` is read
+ *  through `titleAuto`, and one from before that through the sentinel
+ *  `titleAuto` replaced. A title that is not covey's own reads as the
+ *  user's, because that was the promise `titleAuto: false` made. */
+function titleSourceOf(t: Thread): TitleSource {
+  if (t.titleSource) return t.titleSource;
+  return (t.titleAuto ?? t.title === "New thread") ? "auto" : "user";
 }
 
 /** Rewrite the session's recorded cwd so the SDK resumes against the new path. */
