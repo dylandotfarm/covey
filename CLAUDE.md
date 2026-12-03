@@ -944,7 +944,11 @@
   the models query, the credential watch and refresh — stays on the Claude backend, and a
   rotation cycles only sessions whose backend has `credentials`. And the preamble names the
   skill's *file* (`preambleWithoutPlugin`), because an agent with no plugin cannot load a
-  skill by name. `docs/DESIGN.md` → *Driving another agent over ACP* holds the rest.
+  skill by name. Two more follow from the first: `model.apply` leaves an ACP thread's own
+  model in place, because nothing would replace it; and an archive finds an ACP agent's tool
+  calls by covey's own `COVEY_AGENT` mark, because the agent sets no `CLAUDECODE`, and leaves
+  the agent's own pid (`AgentSession.pid`) to the session's stop.
+  `docs/DESIGN.md` → *Driving another agent over ACP* holds the rest.
 - The model picker is read from the Claude Code covey runs, not from a list covey ships:
   the daemon asks it (`packages/daemon/src/models.ts`, a query whose prompt never yields —
   no turn, no tokens, about 300 ms) and the answer rides on `MachineInfo.models`. The

@@ -16,6 +16,13 @@
  * engine stops that one with the session. The reader's own shell (`terminal.ts`)
  * deletes the thread id, so nothing a person started is on the list either.
  *
+ * An ACP agent (#250) sets no `CLAUDECODE`, so covey puts its own mark,
+ * `AGENT_MARK`, in that agent's environment, and every tool call inherits it.
+ * The agent process carries the mark as well, so the engine names its pid in
+ * `exclude`; the session's stop ends that one. A helper the agent started
+ * for itself, such as a language server, carries the mark too and is on the
+ * list. That is the safe way round: it would outlive the agent otherwise.
+ *
  * Linux only: the list is read from `/proc`. On another platform the list is
  * empty and the archive stops nothing more than it did before.
  */
@@ -28,6 +35,10 @@ export interface ThreadProcess {
   /** The command line, with the arguments joined by spaces. */
   command: string;
 }
+
+/** The name covey sets in an ACP agent's environment, in the place of
+ *  Claude Code's `CLAUDECODE=1`. */
+export const AGENT_MARK = "COVEY_AGENT";
 
 /** How long a process has to end after `SIGTERM` before it gets `SIGKILL`. */
 export const STOP_GRACE_MS = 3000;
@@ -67,22 +78,28 @@ function ancestors(root: string, self: number): Set<number> {
 }
 
 /** Every process that a tool call of this thread started and that still runs. */
-export function findThreadProcesses(threadId: string, opts: { procRoot?: string; self?: number } = {}): ThreadProcess[] {
+export function findThreadProcesses(threadId: string, opts: { procRoot?: string; self?: number; exclude?: number[] } = {}): ThreadProcess[] {
   const root = opts.procRoot ?? "/proc";
   if (!opts.procRoot && process.platform !== "linux") return [];
   if (!existsSync(root)) return [];
   const mark = `COVEY_THREAD_ID=${threadId}`;
   const keep = ancestors(root, opts.self ?? process.pid);
+  for (const pid of opts.exclude ?? []) keep.add(pid);
   const out: ThreadProcess[] = [];
   for (const name of readdirSync(root)) {
     if (!/^\d+$/.test(name)) continue;
     const pid = Number(name);
     if (keep.has(pid)) continue;
     const p = readProcess(root, pid);
-    if (!p || !p.env.includes(mark) || !p.env.includes("CLAUDECODE=1")) continue;
+    if (!p || !p.env.includes(mark) || !p.env.some(isToolMark)) continue;
     out.push({ pid, ppid: p.ppid, command: p.command });
   }
   return out.sort((a, b) => a.pid - b.pid);
+}
+
+/** Claude Code's mark on a tool call, or covey's own on an ACP agent's. */
+function isToolMark(entry: string): boolean {
+  return entry === "CLAUDECODE=1" || entry.startsWith(`${AGENT_MARK}=`);
 }
 
 /**

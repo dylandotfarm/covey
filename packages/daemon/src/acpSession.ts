@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { ApprovalItem, Attachment, PermissionMode, QuestionItem, TimelineItem, TurnUsage } from "@covey/protocol";
 import type { AgentSession, AgentSessionParams, ApprovalAnswer, SessionSink } from "./agentSession.js";
 import { ADMIN_KEY_ENV, withoutAdminKey } from "./chat.js";
+import { AGENT_MARK } from "./threadProcesses.js";
 import { RpcError, RpcPeer, METHOD_NOT_FOUND } from "./acpRpc.js";
 import {
   ACP_PROTOCOL_VERSION, AUTH_REQUIRED, agentModeFor, approvalItem, autoAnswer, blockText, commandInfos, currentModel, modelChoice,
@@ -28,7 +29,16 @@ export interface AcpSessionOptions {
   saveSessionId(id: string): void;
   /** How the process starts. A test hands in a stand-in. */
   spawn?: typeof spawnProcess;
+  /** `CANCEL_GRACE_MS`, shorter in a test. */
+  cancelGraceMs?: number;
 }
+
+/**
+ * How long the next message waits for the agent to answer a cancel. An agent
+ * that ignores `session/cancel` would otherwise hold every later turn, and
+ * the session, for good.
+ */
+export const CANCEL_GRACE_MS = 10_000;
 
 const NO_USAGE: TurnUsage = {
   inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedCostUsd: 0, byModel: [],
@@ -72,8 +82,9 @@ export class AcpSession implements AgentSession {
   private preambleDue = false;
   /** The agent is replaying a loaded session; its updates are history. */
   private replaying = false;
-  /** A prompt is in flight, whoever's turn it is. */
-  private prompting = false;
+  /** The prompts in flight, whoever's turn each is. A cancelled prompt the
+   *  agent never answered leaves this set after `CANCEL_GRACE_MS`. */
+  private inFlight = new Set<symbol>();
   private stderrTail = "";
   /** The turns in order. A prompt waits for the one before it, because a
    *  cancelled prompt can still be answering when the next message comes. */
@@ -81,8 +92,9 @@ export class AcpSession implements AgentSession {
 
   constructor(private params: AgentSessionParams, private sink: SessionSink, private opts: AcpSessionOptions) {}
 
-  get busy(): boolean { return this.activeTurnId !== null || this.prompting || this.pending.size > 0; }
+  get busy(): boolean { return this.activeTurnId !== null || this.inFlight.size > 0 || this.pending.size > 0; }
   get owes(): boolean { return this.pending.size > 0; }
+  get pid(): number | null { return this.child?.pid ?? null; }
 
   start(): void {
     this.running = true;
@@ -114,6 +126,21 @@ export class AcpSession implements AgentSession {
     this.closeOpen();
     this.activeTurnId = null;
     this.sink.onStatus("interrupted");
+    if (this.inFlight.size) this.chain = Promise.race([this.chain, this.cancelGrace([...this.inFlight])]);
+  }
+
+  private graceMs(): number { return this.opts.cancelGraceMs ?? CANCEL_GRACE_MS; }
+
+  /** Resolve after the grace, and stop counting a prompt the agent never closed. */
+  private cancelGrace(cancelled: symbol[]): Promise<void> {
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        if (cancelled.some((p) => this.inFlight.delete(p))) {
+          this.note("warning", `${this.opts.name} did not answer the cancel within ${this.graceMs() / 1000} seconds, so covey goes on without that answer.`);
+        }
+        resolve();
+      }, this.graceMs()).unref();
+    });
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -176,6 +203,9 @@ export class AcpSession implements AgentSession {
         ...this.params.secrets,
         COVEY_THREAD_ID: this.params.threadId,
         COVEY_PROJECT_ID: this.params.projectId,
+        // Every tool call inherits this, so an archive can find what the
+        // agent left running (`threadProcesses.ts`).
+        [AGENT_MARK]: this.opts.command,
         ...(this.params.adminKey ? { [ADMIN_KEY_ENV]: this.params.adminKey } : {}),
       },
     });
@@ -324,12 +354,13 @@ export class AcpSession implements AgentSession {
   }
 
   private async prompt(blocks: AcpContentBlock[]): Promise<AcpStopReason> {
-    this.prompting = true;
+    const token = Symbol("prompt");
+    this.inFlight.add(token);
     try {
       const res = await this.rpc!.request<{ stopReason: AcpStopReason }>("session/prompt", { sessionId: this.acpId, prompt: blocks });
       return res?.stopReason ?? "end_turn";
     } finally {
-      this.prompting = false;
+      this.inFlight.delete(token);
     }
   }
 
@@ -344,7 +375,7 @@ export class AcpSession implements AgentSession {
     // Covey's own permission mode, for an agent with no mode that means it.
     const auto = agentModeFor(this.params.permissionMode, this.modes) ? null : autoAnswer(this.params.permissionMode, req.toolCall.kind);
     if (auto) return Promise.resolve(permissionOutcome(req.options, { behavior: auto }));
-    if (!this.activeTurnId && !this.prompting) return Promise.resolve({ outcome: "cancelled" });
+    if (!this.activeTurnId && !this.inFlight.size) return Promise.resolve({ outcome: "cancelled" });
     const requestId = randomUUID();
     const now = this.sink.now();
     this.closeOpen();

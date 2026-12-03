@@ -5,6 +5,7 @@
 //   systemPrompt  advertise `sessionCapabilities.systemPrompt`
 //   loadSession   advertise `loadSession`
 //   authRequired  answer session/new with the auth-required error
+//   deaf          ignore session/cancel, so a "wait" prompt never ends
 // Every request it receives is appended, as one JSON line, to FAKE_ACP_LOG.
 //
 // A prompt whose text contains:
@@ -85,7 +86,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method && log) appendFileSync(log, JSON.stringify({ method: msg.method, params: msg.params }) + "\n");
-  if (msg.method === "session/cancel") { cancel?.(); return; }
+  if (msg.method === "session/cancel") { if (!cfg.deaf) cancel?.(); return; }
   if (msg.method && msg.id !== undefined) {
     const h = handlers[msg.method];
     if (!h) return send({ id: msg.id, error: { code: -32601, message: `no ${msg.method}` } });

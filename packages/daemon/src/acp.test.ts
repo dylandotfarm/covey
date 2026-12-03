@@ -73,6 +73,7 @@ function setup(fake: Record<string, unknown> = {}, opts: { model?: string; insta
   const backend = acpBackend(db, "fake", {
     spec: { id: "fake", name: "Fake", command: "fake-acp", args: [FAKE] },
     find: () => (opts.installed === false ? null : process.execPath),
+    cancelGraceMs: 200,
     spawn: ((cmd: string, args: string[], o: SpawnOptions) => spawn(cmd, args, { ...o, env: { ...o.env, FAKE_ACP: JSON.stringify(fake), FAKE_ACP_LOG: log } })) as typeof spawn,
   });
   const engine = new Engine(db, { ...MACHINE }, { agentBackend: () => backend, plugins: ["/srv/covey/plugin"] });
@@ -279,4 +280,41 @@ test("a thread can be made on an agent this machine knows, and on no other", asy
     (e: unknown) => e instanceof EngineError && e.code === "unsupported" && /nobody/.test(e.message),
   );
   assert.equal(db.getThread("t8"), null);
+});
+
+test("a model put on the project leaves an ACP thread's own model in place", async (t) => {
+  const s = setup({}, { model: "openrouter/qwen/qwen3-coder" });
+  t.after(s.cleanup);
+  await s.send("hi");
+  await until("the turn", finished(s));
+  await s.engine.dispatch({ commandId: randomUUID(), type: "model.apply", scope: "project", projectId: "p1", model: "opus" });
+  await s.engine.dispatch({ commandId: randomUUID(), type: "model.apply", scope: "machine", model: "sonnet" });
+  // The project's and the machine's models are Claude's, and an ACP thread
+  // never follows them, so taking its own away would leave it on nothing.
+  assert.equal(s.thread().model, "openrouter/qwen/qwen3-coder");
+});
+
+test("an agent that ignores a cancel holds the next message for the grace and no longer", async (t) => {
+  const s = setup({ deaf: true });
+  t.after(s.cleanup);
+  await s.send("wait for it");
+  await until("the prompt", () => s.requests().some((r) => r.method === "session/prompt"));
+  await s.engine.dispatch({ commandId: randomUUID(), type: "turn.interrupt", threadId: "t1" });
+  await s.send("again");
+  await until("the second turn", () => s.items().some((i) => i.kind === "assistant" && i.text === "echo: again"));
+  assert.ok(s.items().some((i) => i.kind === "note" && /did not answer the cancel/.test(i.text)));
+});
+
+test("the agent's own process carries covey's mark, so an archive finds its tool calls", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.send("hi");
+  await until("the turn", finished(s));
+  const pid = (s.engine as unknown as { sessions: Map<string, { pid?: number | null }> }).sessions.get("t1")?.pid;
+  assert.ok(pid);
+  if (process.platform === "linux") {
+    const env = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+    assert.ok(env.includes("COVEY_AGENT=fake-acp"));
+    assert.ok(env.includes("COVEY_THREAD_ID=t1"));
+  }
 });

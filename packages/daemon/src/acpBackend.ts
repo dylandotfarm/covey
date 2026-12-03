@@ -33,6 +33,8 @@ export interface AcpBackendOptions {
   spawn?: typeof spawn;
   /** Use this spec in place of the one `acpAgents.ts` knows, for a test. */
   spec?: AcpAgentSpec;
+  /** A shorter wait for an unanswered cancel, for a test. */
+  cancelGraceMs?: number;
 }
 
 /**
@@ -62,6 +64,7 @@ export function acpBackend(db: Db, agentId: string, opts: AcpBackendOptions = {}
           db.appendTranscript(params.threadId, params.sessionId, "", [{ ...record }]);
         },
         ...(opts.spawn ? { spawn: opts.spawn } : {}),
+        ...(opts.cancelGraceMs !== undefined ? { cancelGraceMs: opts.cancelGraceMs } : {}),
       });
     },
   };

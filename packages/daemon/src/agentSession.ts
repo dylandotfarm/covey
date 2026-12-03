@@ -30,6 +30,13 @@ export interface AgentSession {
    * that has just ended.
    */
   readonly owes: boolean;
+  /**
+   * The pid of the agent's own process, when the backend starts one itself.
+   * An archive stops what the thread left running, and leaves this one to
+   * `stop`. The Claude backend leaves it out: its process carries no mark of
+   * a tool call, so the list never holds it.
+   */
+  readonly pid?: number | null;
 
   /** Start the process. The sink hears `starting` at once. */
   start(): void;

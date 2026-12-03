@@ -198,7 +198,18 @@ The rules:
 - **What ACP does not give.** ACP v1 reports no token counts, so a turn has no figures. There
   are no background tasks, so `turn.background` is refused with the agent's name. ACP takes
   no message into a prompt that runs, so a folded message goes as the next prompt of the
-  same covey turn.
+  same covey turn. After esc, the next message waits for the agent to answer the cancel,
+  for `CANCEL_GRACE_MS` at most. An agent that ignores `session/cancel` would otherwise hold
+  the thread busy until the session is released.
+- **An archive stops what an ACP agent left running.** The archive rule finds a tool call by
+  `CLAUDECODE=1`, which only Claude Code sets. So the ACP session puts `COVEY_AGENT` in the
+  agent's environment, and every tool call inherits it. The agent itself carries the mark
+  too, so the engine leaves its pid off the list (`AgentSession.pid`); the session's stop
+  ends it. A helper that the agent starts for itself, such as a language server, is on the
+  list and is stopped. It would outlive the agent otherwise.
+- **The model defaults do not take an ACP thread's own model.** A project or machine model
+  clears the model of each Claude thread inside it, so that thread follows the new default.
+  An ACP thread does not follow those defaults, so `model.apply` leaves its model in place.
 - **The plan** (`plan` updates) is one tool row for each plan, rewritten as the agent ticks it
   off. The agent's `/` commands go into the thread's menu.
 

@@ -499,6 +499,12 @@ export class Engine {
     if (cmd.agent !== undefined && !this.opts.agentBackend && !acpAgent(cmd.agent)) throw new EngineError("unsupported", `this machine knows no agent named ${cmd.agent}`);
   }
 
+  /** What the thread left running, without the agent's own process. */
+  private leftRunning(threadId: string): ThreadProcess[] {
+    const pid = this.sessions.get(threadId)?.pid;
+    return findThreadProcesses(threadId, pid ? { exclude: [pid] } : {});
+  }
+
   private assertBackgroundTasks(threadId: string): void {
     const backend = this.backendFor(this.db.getThread(threadId));
     if (!backend.capabilities.backgroundTasks) throw new EngineError("unsupported", `${backend.name} cannot send a tool call to the background`);
@@ -1298,7 +1304,7 @@ export class Engine {
           // The list is read before the session stops, because Claude Code
           // ends its own background tasks as it exits, and a server that went
           // that way must still be named to the agent that started it.
-          const procs = findThreadProcesses(t.id);
+          const procs = this.leftRunning(t.id);
           this.dropSession(t.id);
           await this.stopThreadProcesses(t.id, procs);
           await this.releaseWorktree(t);
@@ -1397,7 +1403,7 @@ export class Engine {
           this.emitShell({ kind: "machine.updated", machine: this.machine });
         } else throw new EngineError("bad_scope", "a model applies to a project or to a machine");
         const inside = threads.filter((t) => cmd.scope === "machine" || t.projectId === cmd.projectId);
-        for (const t of inside) if (t.model) { t.model = null; this.putThreadAndEmit(t); }
+        for (const t of inside) if (t.model && this.backendFor(t).capabilities.models) { t.model = null; this.putThreadAndEmit(t); }
         await this.followModels(inside.map((t) => t.id));
         return this.db.shellSeq();
       }
