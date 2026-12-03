@@ -7,8 +7,9 @@ import {
   baseHash, isGitHubAttachment, itemActions, itemHash, itemStateLabel, mediaHash, mediaKind, mediaSrc, openHomes, openView, orderedItems, projectRows, relTime, routeOf, rowSignature, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, viewRows, viewRowNumber,
   threadHash, threadRefs, threadStatusLabel, threadTone,
   attachmentRows, composerKey, httpBase, pendingAttachments, pendingBytes, sendableAttachments, setPendingAttachments, syncAttachments, threadFileSrc,
-  threadMedia,
+  threadMedia, chatFleet, chatMachines, chatThread,
 } from "./state.js";
+import { chatTarget } from "@covey/client";
 
 // The model rows as a daemon sends them: its own Claude Code's list, aliases
 // and all, with `resolved` naming the wire id each alias stands for.
@@ -1020,4 +1021,23 @@ test("an app build says which step it is on, and what came out", () => {
   // A failure the daemon could not name still reads as a failure rather than
   // as an empty line, which is what a reader would take for "nothing happened".
   assert.match(appBuildLabel(run({ state: "failed", error: null })), /^the build failed: /);
+});
+
+test("the covey chat is no project row, and the title finds it in the page's own fleet (#247)", () => {
+  const s = emptyState();
+  const box = addMachine(s, "ws://box:3790", "box", true);
+  const work = addMachine(s, "ws://work:3790", "work");
+  const chat = (id: string): Project => ({ ...project(id, "covey"), kind: "local", localId: ".covey" });
+  applyShellSnapshot(box, snap("box", [project("a", "alpha")], [thread("t", "a")]));
+  applyShellSnapshot(work, snap("work", [chat("wc")], [thread("w-chat", "wc")], "work"));
+  box.conn = "connected"; work.conn = "connected";
+  assert.deepEqual(projectRows(s).map((r) => r.title), ["alpha"], "the chat's project is not a row, and its thread goes with it");
+  // The chat across the fleet line is not this page's chat.
+  assert.equal(chatFleet(s), "covey");
+  assert.equal(chatThread(s), null);
+  assert.deepEqual(chatTarget(chatMachines(s), chatFleet(s)), { kind: "open", key: "ws://box:3790" });
+
+  applyShellSnapshot(box, snap("box", [project("a", "alpha"), chat("bc")], [thread("t", "a"), thread("b-chat", "bc", { lastMessageAt: "2026-09-22T00:00:00Z" })]));
+  assert.deepEqual(chatThread(s)?.thread.id, "b-chat");
+  assert.deepEqual(projectRows(s).flatMap((r) => r.threads.map((t) => t.thread.id)), ["t"]);
 });

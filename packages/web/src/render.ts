@@ -8,16 +8,21 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellEnd, shellFailed, spliceTags, tagSpanAt } from "@covey/client";
+import { chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellEnd, shellFailed, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
-import { addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import { CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
 import type { ChainRow, TimelineRow } from "@covey/client";
 
 export interface Actions {
   openThread(machine: string, threadId: string): void;
+  /**
+   * Open the fleet's covey chat (#247), from the covey title. `machine` is the
+   * reader's pick when there was a choice to make.
+   */
+  openChat(machine?: string): void;
   back(): void;
   send(text: string): void;
   interrupt(): void;
@@ -489,10 +494,11 @@ export class Renderer {
     const name = primary?.info?.name ?? location.hostname;
     const others = s.machines.size - 1;
     this.list.append(h("header", { class: "list-header" },
-      h("span", { class: "brand" }, "covey"),
+      this.chatTitle(s),
       h("span", { class: "machine" }, name, others > 0 ? ` +${others}` : ""),
       h("button", { class: "settings-btn", type: "button", "aria-label": "Settings", onclick: () => this.a.toggleAddresses() }, "⚙"),
     ));
+    if (s.choosing === CHAT_CHOOSING) this.list.append(this.chatChooser(s));
     if (s.showAddresses) { this.list.append(this.settingsPanel(s)); return; }
     const rows = projectRows(s);
     if (rows.length === 0) {
@@ -535,6 +541,30 @@ export class Renderer {
         ),
       ));
     }
+  }
+
+  /**
+   * The covey title (#247): a tap opens the covey chat. The chat's dot is
+   * painted only while it has something to say, so the title reads as it
+   * always did until the chat needs the reader.
+   */
+  private chatTitle(s: State): HTMLElement {
+    const held = chatThread(s);
+    const tone = held ? threadTone(held.thread) : "idle";
+    const quiet = tone === "idle" || tone === "done";
+    return h("button", { class: `brand${quiet ? "" : ` tone-${tone}`}`, type: "button", "aria-label": "Open the covey chat", onclick: () => this.a.openChat() },
+      quiet ? null : h("span", { class: "dot" }),
+      "covey");
+  }
+
+  /** Which machine the covey chat starts on, when there is more than one. */
+  private chatChooser(s: State): HTMLElement {
+    const target = chatTarget(chatMachines(s), chatFleet(s));
+    const keys = target.kind === "choose" ? target.keys : [];
+    return h("div", { class: "chooser" },
+      h("span", { class: "label" }, "Start the covey chat on"),
+      ...keys.map((key) => h("button", { type: "button", onclick: () => this.a.openChat(key) }, s.machines.get(key)?.name ?? key)),
+    );
   }
 
   /** Which machine a new thread on a shared project goes to. */
