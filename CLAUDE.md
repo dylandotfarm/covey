@@ -518,7 +518,12 @@
   draw the keys, whose output is not kept at all (`drew`). Read the alternate screen at
   the escape sequence, never after the chunk. The TUI paints a program that takes the
   panel with the same emulator (`termScreen.ts`), every key goes to it, and ctrl+` is the
-  one key covey keeps — never esc, which is vim's. Eleven App tests fake the store with
+  one key covey keeps — never esc, which is vim's. The page (xterm.js through the import
+  map, `web/src/runPanel.ts`) and the phone (`@xterm/headless` as rows of `<Text>`,
+  `mobile/src/run.ts`) run one too (#253), with a key bar, a line to paste into, and the
+  addresses on the screen as buttons, because a login on a phone is exactly those three.
+  Every client attaches with `shell.attach` whoever started the command, and again on
+  reconnect; the shared rules are `client/src/shellPanel.ts`. Eleven App tests fake the store with
   the methods a mount calls, so a new method called on every mount breaks all of them:
   call it only while a command runs. A daemon that stops under a command writes its item
   as closed (`shutdown`), and one that starts finds any still `running` and does the same,

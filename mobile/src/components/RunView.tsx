@@ -55,7 +55,7 @@ export function RunView({ live, onHide, onKey, onLine, onSize, bottomInset }: Pr
       <View style={st.screen} onLayout={layout}>
         {live.screen ? rows.map((row, y) => (
           <Text key={y} style={st.row} numberOfLines={1} allowFontScaling={false}>
-            {row.map((run, x) => <Text key={x} style={runStyle(run)} allowFontScaling={false}>{run.text}</Text>)}
+            {row.length ? row.map((run, x) => <Text key={x} style={runStyle(run)} allowFontScaling={false}>{cells(run.text)}</Text>) : NBSP}
           </Text>
         )) : <Text style={[st.row, { color: T.subtle }]}>attaching…</Text>}
       </View>
@@ -64,7 +64,7 @@ export function RunView({ live, onHide, onKey, onLine, onSize, bottomInset }: Pr
           <Text style={{ color: T.accent, fontSize: 12 }} numberOfLines={3}>{url}</Text>
         </Pressable>
       ))}
-      <ScrollView horizontal keyboardShouldPersistTaps="always" contentContainerStyle={{ gap: 6 }}>
+      <ScrollView horizontal keyboardShouldPersistTaps="always" style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6 }}>
         {RUN_KEYS.map((k) => (
           <Pressable key={k.name} onPress={() => onKey(k.data)} style={st.key} accessibilityLabel={k.name}>
             <Text style={st.keyText}>{k.label}</Text>
@@ -88,6 +88,18 @@ export function RunView({ live, onHide, onKey, onLine, onSize, bottomInset }: Pr
       </View>
     </View>
   );
+}
+
+const NBSP = "\u00a0";
+
+/**
+ * A run's text with every space made a non-breaking one. A row is one line
+ * that must not wrap, and a renderer may collapse ordinary spaces on such a
+ * line (react-native-web does): the indent a program drew goes, and a blank
+ * row takes no height, so every row under it moves up.
+ */
+function cells(text: string): string {
+  return text.replace(/ /g, NBSP);
 }
 
 /** One run's style. Inverse swaps the two colours, and the defaults stand in for a colour the program left alone. */
