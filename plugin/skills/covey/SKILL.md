@@ -1,6 +1,6 @@
 ---
 name: covey
-description: Take work to a merged pull request inside a covey thread, from a GitHub issue number or from the user's own words. Do the work on the thread's branch, open the pull request through covey, and act on each checks verdict, review and comment that covey sends back as a message, until the pull request merges. File no issue unless the user asks for one. Use when the user types /covey, names an issue to take or finish, describes a bug or a change to make here, or asks for a pull request that covey should watch or merge. Also use in a thread of a local project — a directory with no repository, where there is no loop — when the user asks to make that project a git repository. And use when the user asks what another thread of this project is doing, or for a file one wrote, on this machine or on another machine of the fleet: `covey threads` reads them. Use it too whenever a turn has to end while work it started is still running — a build, a deploy, a long test run: `covey timer` is how this thread is woken to look again.
+description: Take work to a merged pull request inside a covey thread, from a GitHub issue number or from the user's own words. Do the work on the thread's branch, open the pull request through covey, and act on each checks verdict, review and comment that covey sends back as a message, until the pull request merges. File no issue unless the user asks for one. Use when the user types /covey, names an issue to take or finish, describes a bug or a change to make here, or asks for a pull request that covey should watch or merge. Also use in a thread of a local project — a directory with no repository, where there is no loop — when the user asks to make that project a git repository. And use when the user asks what another thread of this project is doing, or for a file one wrote, on this machine or on another machine of the fleet: `covey threads` reads them. Use it too whenever a turn has to end while work it started is still running — a build, a deploy, a long test run: `covey timer` is how this thread is woken to look again. In the covey chat, use it before the first `covey admin` command.
 ---
 
 # The covey loop
@@ -33,6 +33,8 @@ issue. Both end at a pull request covey watches. Pick by what the user said:
 - **The project is a local project.** Neither loop: there is no repository, so
   there is nothing to branch, push or open. Read *A local project* below and
   nothing else here.
+- **This thread is the covey chat.** Neither loop: the reader talks to covey
+  about covey as a whole. Read *The covey chat* below and nothing else here.
 
 Never file an issue to hold work you are about to do. Most of what a user
 asks for in conversation is not issue-shaped, and an issue opened and closed
@@ -484,6 +486,58 @@ of this yourself. Covey owns the project row, the clone and every thread's
 worktree, and a repository wired up by hand leaves all three saying something
 that is not true.
 
+## The covey chat
+
+The **covey chat** is the thread the reader opens with the covey title row, on
+any client. Its subject is covey itself: "make a new project for my ESP32
+hardware", "what are my threads doing?", "archive everything I finished last
+week". Your session is told before its first turn that it is the chat.
+
+It is a thread of a local project covey made for it, so there is no branch, no
+pull request and no issue here, and `covey show`, `covey env` and `covey timer`
+work as they do anywhere. What is different is the **admin tier**: covey gave
+this session alone a key, and `covey admin` hands it back. Every other thread
+runs the same command and is refused by name.
+
+```
+covey admin projects                     every project on this machine, with its id
+covey admin project create --local <name> | --url <url> [--base <branch>] [--title T]
+covey admin project rename <project> <title>
+covey admin project archive|unarchive <project>
+covey admin project delete <project>     asks the reader first
+covey admin thread create <project> [--title T] [--model M] [--text "…" | --text-file F]
+covey admin thread send <thread> --text "…" | --text-file F
+covey admin thread rename <thread> <title>
+covey admin thread archive|unarchive <thread>
+covey admin thread delete <thread>       asks the reader first
+covey admin model <model>|default --project P | --thread T | --machine
+covey admin secret set <NAME> --project P | --thread T  --from-env VAR | --stdin
+covey admin secret unset <NAME> --project P | --thread T
+covey threads --fleet [--all]            what every thread of every project is doing
+covey threads --fleet read <id>          what one of them said
+```
+
+The rules:
+
+- **A delete asks the reader.** Covey puts an approval in this conversation and
+  the command waits until the reader answers. Say what you are about to delete
+  and why before you run it, so the approval reads as the question you already
+  asked. If the reader says no, the command fails with that answer: stop, and
+  do not try another way.
+- **Delete only what the reader named.** Archiving is the act you can take
+  back, so prefer it when the reader says "clear up" or "put away".
+- **Name a project by its title or by its id**, and a thread by as much of its
+  id as names one. `covey admin projects` and `covey threads --fleet` print
+  them.
+- **A new thread's first message is its brief.** `--text` sends it at once, and
+  the thread starts work on it with its own loop, in its own project. Write it
+  as the reader would: what to do, and where to stop.
+- **A secret's value never goes on the command line**, which the transcript
+  keeps. Put it in a variable the reader set, or pipe it in with `--stdin`.
+- **This machine only.** `covey admin` acts on the machine the chat runs on.
+  `covey threads --fleet` reads every machine of the fleet, but changes
+  nothing on them; to act on another machine, tell the reader.
+
 ## Secrets: use them by name, never print one
 
 A project or a thread may hold credentials that covey keeps for you. They are
@@ -556,6 +610,12 @@ covey threads get <id> <path> [--out F]
                               one file out of it
 covey env                     the secrets this thread can use, by name
 covey env exec -- <cmd>       run one command with those secrets in its environment
+```
+
+From the covey chat only, the admin verbs in *The covey chat* above, and:
+
+```
+covey threads --fleet         every thread of every project, on every machine of the fleet
 ```
 
 From a review thread only:

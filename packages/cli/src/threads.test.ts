@@ -311,3 +311,33 @@ test("a machine running an older covey is named as that, not as an unknown metho
   assert.equal(out.ok, false);
   assert.match(out.lines[0]!, /pi runs an older covey and does not know this yet/, out.lines.join("\n"));
 });
+
+test("--fleet lists every project of every machine, and leaves the covey chat's own out", async () => {
+  assert.deepEqual(request("threads --fleet"), { kind: "list", all: false, fleet: true });
+  assert.deepEqual(request("threads --fleet read 4f21"), { kind: "read", id: "4f21", limit: DEFAULT_READ_ITEMS, fleet: true });
+  const box: FakeMachine = {
+    name: "box", machineId: "box-id",
+    projects: [
+      { id: "p-chat", title: "covey", kind: "local", localId: ".covey", repositoryIdentity: null } as unknown as Project,
+      { id: "p-api", title: "api", kind: "clone", repositoryIdentity: "github.com/me/api" } as unknown as Project,
+    ],
+    threads: [
+      thread("c0ffee00-chat", "p-chat", "covey chat", "2026-11-02T00:20:00.000Z"),
+      thread("a1a1a1a1-api", "p-api", "fix the login", "2026-11-02T00:21:00.000Z"),
+    ],
+    peers: [{ name: "pi", url: PI }],
+  };
+  const pi: FakeMachine = {
+    name: "pi", machineId: "pi-id",
+    projects: [{ id: "p-notes", title: "notes", kind: "local", localId: "notes", repositoryIdentity: null } as unknown as Project],
+    threads: [thread("b2b2b2b2-notes", "p-notes", "the shopping list", "2026-11-02T00:22:00.000Z")],
+  };
+  const { connect } = fleet({ [BOX]: box, [PI]: pi });
+  const out = await runThreads({ kind: "list", all: false, fleet: true }, { threadId: "c0ffee00-chat", port: 3790 }, { connect });
+  assert.equal(out.ok, true, out.lines.join("\n"));
+  const text = out.lines.join("\n");
+  assert.match(text, /every project in fleet covey/);
+  assert.match(text, /a1a1a1a1  api {4}box  .*fix the login/);
+  assert.match(text, /b2b2b2b2  notes  pi {3}.*the shopping list/);
+  assert.doesNotMatch(text, /c0ffee00/, "the chat is where the question is asked, not an answer to it");
+});
