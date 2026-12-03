@@ -348,7 +348,8 @@ details.tool.live .glyph { color: var(--working); }
 .run-head { display: flex; align-items: center; gap: 8px; }
 .run-title { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-head button { min-height: 32px; padding: 4px 10px; font-size: 14px; }
-.run-screen { flex: 1; min-height: 0; overflow: hidden; background: #1b1b1b; border-radius: 8px; padding: 4px; }
+/* `auto`: a pty another client sized larger than this panel scrolls rather than clips. */
+.run-screen { flex: 1; min-height: 0; overflow: auto; background: #1b1b1b; border-radius: 8px; padding: 4px; }
 .run-links { display: flex; flex-direction: column; gap: 4px; }
 .run-links:empty { display: none; }
 .run-link { display: block; padding: 8px 10px; background: var(--surface); border: 1px solid var(--accent-dim); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; text-decoration: none; }

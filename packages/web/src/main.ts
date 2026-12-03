@@ -288,7 +288,7 @@ const actions: Actions = {
     if (command !== null) {
       if (!command) { fail(new Error("write a command after the !")); return; }
       const size = runPanel.sizeFor(renderer.timeline);
-      clients.get(machine)?.rpc("shell.run", { threadId, command, ...size }).catch((e: Error) => fail(new Error(`!${command}: ${e.message}`)));
+      clients.get(machine)?.rpc("shell.run", { threadId, command, ...size }).then((r) => runPanel.started(r.terminalId, size)).catch((e: Error) => fail(new Error(`!${command}: ${e.message}`)));
       return;
     }
     // The tag in the text is the file. Whatever lost its tag does not go.

@@ -15,7 +15,7 @@
  * a page that reconnects attaches again.
  */
 import type { Terminal } from "@xterm/xterm";
-import { RUN_KEYS, RunAttach, liveShellRun, pasteData, terminalLinks, type MachineClient } from "@covey/client";
+import { RUN_KEYS, RunAttach, RunSizing, liveShellRun, pasteData, terminalLinks, type MachineClient } from "@covey/client";
 import type { ShellRunItem, TerminalEvent } from "@covey/protocol";
 import { clear, h } from "./dom.js";
 import type { State } from "./state.js";
@@ -46,6 +46,8 @@ export class RunPanel {
   private linkBar: HTMLElement;
   private line: HTMLInputElement;
   private resizeTimer = 0;
+  /** Which commands this page sets the size of: the ones it started, or typed into last. */
+  private sizing = new RunSizing();
   private linkTimer = 0;
 
   constructor(
@@ -83,12 +85,19 @@ export class RunPanel {
   sync(s: State) {
     const v = s.view;
     const item = v ? liveShellRun(v.items.values()) : null;
+    // A command put away matters only while it runs, so the set never outlives it.
+    if (!item) this.away.clear();
     const want = item && v && !this.away.has(item.terminalId!) ? { machine: v.machine, threadId: v.threadId, item } : null;
     if (this.live && (!want || want.item.terminalId !== this.live.item.terminalId || want.machine !== this.live.machine)) this.close();
     if (want && !this.live) this.open(want.machine, want.threadId, want.item);
     if (this.live && want) this.live.item = want.item;
     this.screen.classList.toggle("running", !!this.live);
     this.slot.classList.toggle("hidden", !this.live);
+  }
+
+  /** This page started a command, at `size`, so it sets that command's size. */
+  started(terminalId: string, size: { cols: number; rows: number }) {
+    this.sizing.started(terminalId, size);
   }
 
   /** Bring a command back that the reader put away. */
@@ -102,6 +111,13 @@ export class RunPanel {
     if (!live) return;
     const data = live.gate.output(terminalId, ev);
     if (data !== null) live.term?.write(data, () => this.scheduleLinks());
+    // The pty changed size, from this page or another client: paint at its size.
+    const size = live.gate.size(terminalId, ev);
+    if (size) {
+      this.sizing.resized(terminalId, size);
+      live.term?.resize(size.cols, size.rows);
+      this.scheduleLinks();
+    }
   }
 
   /**
@@ -141,8 +157,18 @@ export class RunPanel {
   private async attach(live: Live) {
     const client = this.clientFor(live.machine);
     if (!client) return;
+    let Terminal: typeof import("@xterm/xterm").Terminal;
     try {
-      const { Terminal } = await loadXterm();
+      ({ Terminal } = await loadXterm());
+    } catch (e) {
+      // No terminal to show the screen in: give the reader the transcript back
+      // rather than a blank panel, and say why. The block brings it back.
+      if (this.live !== live) return;
+      this.hide();
+      this.fail(new Error(`the terminal did not load: ${(e as Error).message}`));
+      return;
+    }
+    try {
       if (this.live !== live) return;
       const size = this.sizeFor(this.host, 0);
       const term = new Terminal({ cols: size.cols, rows: size.rows, fontSize: FONT_SIZE, fontFamily: FONT_FAMILY, scrollback: 1000, theme: { background: "#1b1b1b" } });
@@ -152,11 +178,11 @@ export class RunPanel {
       const a = await client.rpc("shell.attach", { terminalId: live.item.terminalId! });
       if (this.live !== live) return;
       live.gate.attached(a.scrollback);
-      // The scrollback was drawn for the size it ran at; draw it there, then
-      // give the program this screen's size, which it reads as a resize.
+      // The screen is the pty's size, and the scrollback is drawn for it.
+      // Only once xterm has parsed it may the page that holds the size ask
+      // for its own: a resize before the parse would parse it at the new size.
       term.resize(a.cols, a.rows);
-      term.write(a.scrollback, () => this.scheduleLinks());
-      this.resizeNow();
+      term.write(a.scrollback, () => { this.scheduleLinks(); this.resizeNow(); });
     } catch (e) {
       // The command ended in between: its item says how, and the next paint closes this.
       if (this.live === live && !/ended/.test((e as Error).message)) this.fail(e as Error);
@@ -167,7 +193,22 @@ export class RunPanel {
     const live = this.live;
     const client = live && this.clientFor(live.machine);
     if (!live || !client || !data) return;
+    this.claimSize();
     client.rpc("terminal.input", { terminalId: live.item.terminalId!, data }).catch((e: Error) => this.fail(e));
+  }
+
+  /** The reader typed here, so this page is the screen they use: it takes the size. */
+  private claimSize() {
+    const live = this.live;
+    if (live?.term && this.host.clientWidth > 0) this.sendSize(this.sizing.typed(live.item.terminalId!, this.sizeFor(this.host, 0)));
+  }
+
+  /** Ask the daemon for a size. The screen follows when its `resize` comes back. */
+  private sendSize(size: { cols: number; rows: number } | null) {
+    const live = this.live;
+    const client = live && this.clientFor(live.machine);
+    if (!size || !live || !client) return;
+    client.rpc("terminal.resize", { terminalId: live.item.terminalId!, ...size }).catch(() => { /* it ended, and says so itself */ });
   }
 
   /** The line under the screen: its text as a paste, then enter as a key of its own. */
@@ -177,6 +218,7 @@ export class RunPanel {
     if (!live || !client) return;
     const text = this.line.value;
     this.line.value = "";
+    this.claimSize();
     try {
       const data = pasteData(text, live.term?.modes.bracketedPasteMode ?? false);
       if (data) await client.rpc("terminal.input", { terminalId: live.item.terminalId!, data });
@@ -189,14 +231,11 @@ export class RunPanel {
     this.resizeTimer = window.setTimeout(() => this.resizeNow(), RESIZE_DELAY_MS);
   }
 
+  /** The panel changed size. Only a page that holds the command's size passes it on. */
   private resizeNow() {
     const live = this.live;
-    const client = live && this.clientFor(live.machine);
-    if (!live?.term || !client || this.host.clientWidth === 0) return;
-    const fit = this.sizeFor(this.host, 0);
-    if (fit.cols === live.term.cols && fit.rows === live.term.rows) return;
-    live.term.resize(fit.cols, fit.rows);
-    client.rpc("terminal.resize", { terminalId: live.item.terminalId!, cols: fit.cols, rows: fit.rows }).catch(() => { /* it ended, and says so itself */ });
+    if (!live?.term || this.host.clientWidth === 0) return;
+    this.sendSize(this.sizing.layout(live.item.terminalId!, this.sizeFor(this.host, 0)));
   }
 
   /** Read the links again, at most a few times a second: a program redraws often. */

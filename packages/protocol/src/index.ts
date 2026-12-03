@@ -3023,7 +3023,14 @@ export type TerminalEvent =
   /** A command ended. `cwd` is where the shell stands after it, so a `cd` shows. */
   | { kind: "ran"; exitCode: number; cwd: string }
   /** The shell itself ended, by `terminal.close`, by `exit`, or by dying. */
-  | { kind: "exit"; code: number | null; signal: string | null };
+  | { kind: "exit"; code: number | null; signal: string | null }
+  /**
+   * The pty of a `!` command changed size (#253). A command has one pty and
+   * any number of clients, so a client paints at the size the pty has, which
+   * this event says, and not at a size of its own. Only a `!` command sends
+   * it; the thread's shell has no pty.
+   */
+  | { kind: "resize"; cols: number; rows: number };
 
 /**
  * How much of a shell's output the daemon keeps for a reader who comes back.

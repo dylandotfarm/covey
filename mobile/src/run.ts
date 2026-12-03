@@ -13,7 +13,7 @@
  * whichever client started the command, so a command started from the
  * terminal shows here too, and a socket that comes back attaches again.
  */
-import { RunAttach, liveShellRun, pasteData, terminalLinks, type MachineClient } from "@covey/client";
+import { RunAttach, RunSizing, liveShellRun, pasteData, terminalLinks, type MachineClient } from "@covey/client";
 import type { ShellRunItem, TerminalEvent, TimelineItem } from "@covey/protocol";
 import { PhoneScreen } from "./termScreen";
 
@@ -39,6 +39,8 @@ export class RunHolder {
   private away = new Set<string>();
   /** The size the screen has on this device, from the last layout. */
   size = { cols: 40, rows: 20 };
+  /** Which commands this device sets the size of: the ones it started, or typed into last. */
+  private sizing = new RunSizing();
 
   constructor(
     private clientFor: (machine: string) => MachineClient | undefined,
@@ -49,6 +51,8 @@ export class RunHolder {
   /** Called before every frame: hold the command the open conversation runs, or nothing. */
   sync(view: { machine: string; threadId: string; items: Map<string, TimelineItem> } | null) {
     const item = view ? liveShellRun(view.items.values()) : null;
+    // A command put away matters only while it runs, so the set never outlives it.
+    if (!item) this.away.clear();
     const want = item && view && !this.away.has(item.terminalId!) ? item : null;
     const live = this.live;
     if (live && (!want || want.terminalId !== live.item.terminalId || view!.machine !== live.machine)) this.live = null;
@@ -63,11 +67,24 @@ export class RunHolder {
     this.open(machine, live.threadId, live.item);
   }
 
+  /** This device started a command, at the size it sent. */
+  started(terminalId: string, size: { cols: number; rows: number }) {
+    this.sizing.started(terminalId, size);
+  }
+
   /** A `terminal` push from any machine. */
   event(terminalId: string, ev: TerminalEvent) {
     const live = this.live;
-    const data = live?.gate.output(terminalId, ev) ?? null;
-    if (live && data !== null) live.screen?.write(data, () => this.moved(live));
+    if (!live) return;
+    const data = live.gate.output(terminalId, ev);
+    if (data !== null) live.screen?.write(data, () => this.moved(live));
+    // The pty changed size, from this device or another client: paint at its size.
+    const size = live.gate.size(terminalId, ev);
+    if (size && live.screen) {
+      this.sizing.resized(terminalId, size);
+      live.screen.resize(size.cols, size.rows);
+      this.moved(live);
+    }
   }
 
   hide() {
@@ -87,6 +104,7 @@ export class RunHolder {
     const live = this.live;
     const client = live && this.clientFor(live.machine);
     if (!live || !client || !data) return;
+    this.claimSize(live);
     client.rpc("terminal.input", { terminalId: live.item.terminalId!, data }).catch(this.fail);
   }
 
@@ -96,6 +114,7 @@ export class RunHolder {
     const client = live && this.clientFor(live.machine);
     if (!live || !client) return;
     const terminalId = live.item.terminalId!;
+    this.claimSize(live);
     try {
       const data = pasteData(text, live.screen?.bracketed ?? false);
       if (data) await client.rpc("terminal.input", { terminalId, data });
@@ -103,12 +122,23 @@ export class RunHolder {
     } catch (e) { this.fail(e); }
   }
 
-  /** The screen's layout, in cells. A running program reads a change as a resize. */
+  /** The screen's layout, in cells. Only a device that holds the command's size passes it on. */
   setSize(cols: number, rows: number) {
     if (cols === this.size.cols && rows === this.size.rows) return;
     this.size = { cols, rows };
     const live = this.live;
-    if (live?.screen) this.resizeTo(live, live.screen);
+    if (live?.screen) this.sendSize(live, this.sizing.layout(live.item.terminalId!, this.size));
+  }
+
+  /** The reader typed here, so this device is the screen they use: it takes the size. */
+  private claimSize(live: LiveRun) {
+    this.sendSize(live, this.sizing.typed(live.item.terminalId!, this.size));
+  }
+
+  /** Ask the daemon for a size. The screen follows when its `resize` comes back. */
+  private sendSize(live: LiveRun, size: { cols: number; rows: number } | null) {
+    if (!size) return;
+    this.clientFor(live.machine)?.rpc("terminal.resize", { terminalId: live.item.terminalId!, ...size }).catch(() => { /* it ended, and says so itself */ });
   }
 
   private open(machine: string, threadId: string, item: ShellRunItem) {
@@ -124,24 +154,19 @@ export class RunHolder {
       const a = await client.rpc("shell.attach", { terminalId: live.item.terminalId! });
       if (this.live !== live) return;
       live.gate.attached(a.scrollback);
-      // The scrollback was drawn at the size it ran at, so it is read there.
+      // The screen is the pty's size, and the scrollback is drawn for it. Only
+      // once it is parsed may a device that holds the size ask for its own.
       const screen = new PhoneScreen(a.cols, a.rows);
-      screen.write(a.scrollback, () => this.moved(live));
+      screen.write(a.scrollback, () => {
+        this.moved(live);
+        if (this.live === live) this.sendSize(live, this.sizing.layout(live.item.terminalId!, this.size));
+      });
       live.screen = screen;
-      this.resizeTo(live, screen);
       this.schedule();
     } catch (e) {
       // The command ended in between: its item says how, and the next frame lets go.
       if (this.live === live && !/ended/.test((e as Error).message)) this.fail(e);
     }
-  }
-
-  private resizeTo(live: LiveRun, screen: PhoneScreen) {
-    const { cols, rows } = this.size;
-    if (screen.cols === cols && screen.rows === rows) return;
-    screen.resize(cols, rows);
-    this.moved(live);
-    this.clientFor(live.machine)?.rpc("terminal.resize", { terminalId: live.item.terminalId!, cols, rows }).catch(() => { /* it ended, and says so itself */ });
   }
 
   private moved(live: LiveRun) {

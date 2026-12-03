@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow } from "@covey/protocol";
 import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
-import { DEFAULT_FLEET, MachineClient, chatOpenError, cleanFleet, coveyCommand, liveShellRun, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
+import { DEFAULT_FLEET, MachineClient, chatOpenError, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
@@ -2176,6 +2176,7 @@ export class Store {
     if (size) { this.runCols = size.cols; this.runRows = size.rows; }
     try {
       const r = await client.rpc("shell.run", { threadId: v.threadId, command, cols: this.runCols, rows: this.runRows });
+      this.runSizing.started(r.terminalId, { cols: this.runCols, rows: this.runRows });
       this.set({
         run: {
           machine: v.machine, threadId: v.threadId, terminalId: r.terminalId, itemId: r.itemId, command,
@@ -2185,6 +2186,9 @@ export class Store {
       });
     } catch (e) { this.notify(`!${command}: ${(e as Error).message}`, "error"); }
   }
+
+  /** Which `!` commands this client sets the size of (`RunSizing`): the ones it started, or typed into last. */
+  private runSizing = new RunSizing();
 
   /** Terminal ids with a `shell.attach` in flight, so a burst of upserts asks once. */
   private attachingRuns = new Set<string>();
@@ -2236,11 +2240,9 @@ export class Store {
         if (cur?.terminalId === r.terminalId) this.setFromMachine({ run: { ...cur, gen: cur.gen + 1 } });
       });
       this.setFromMachine({ run: { machine: r.machine, threadId: r.threadId, terminalId: r.terminalId, itemId: r.itemId, command: r.command, screen, gen: 0, shown: r.shown } });
-      // The program draws for the size it was given. Give it this pane's.
-      if (a.cols !== this.runCols || a.rows !== this.runRows) {
-        screen.resize(this.runCols, this.runRows);
-        client.rpc("terminal.resize", { terminalId: r.terminalId, cols: this.runCols, rows: this.runRows }).catch(() => { /* it ended, and says so itself */ });
-      }
+      // The screen is the pty's size. Only the client that holds the size
+      // gives it this pane's, so an attach never redraws another client's screen.
+      this.sendRunSize(r.terminalId, this.runSizing.layout(r.terminalId, { cols: this.runCols, rows: this.runRows }));
     } catch {
       // The command ended while the client was away: the item says how.
       if (this.state.run?.terminalId === r.terminalId) this.setFromMachine({ run: null });
@@ -2259,8 +2261,15 @@ export class Store {
       });
       return;
     }
+    // Another client, or this one, resized the pty: paint at the size it has.
+    if (ev.kind === "resize") {
+      this.runSizing.resized(run.terminalId, ev);
+      run.screen.resize(ev.cols, ev.rows);
+      this.setFromMachine({ run: { ...run, gen: run.gen + 1 } });
+      return;
+    }
     // The item says how it ended; the transcript is back the moment it does.
-    if (ev.kind === "exit") this.setFromMachine({ run: null });
+    if (ev.kind === "exit") { this.runSizing.forget(run.terminalId); this.setFromMachine({ run: null }); }
   }
 
   /**
@@ -2284,7 +2293,17 @@ export class Store {
     const run = this.state.run;
     const client = run && this.clients.get(run.machine);
     if (!run || !client || !data) return;
+    // The reader is typing here, so this pane is the screen they use: it takes the size.
+    this.sendRunSize(run.terminalId, this.runSizing.typed(run.terminalId, { cols: this.runCols, rows: this.runRows }));
     client.rpc("terminal.input", { terminalId: run.terminalId, data }).catch((e: Error) => this.notify(`!${run.command}: ${e.message}`, "error"));
+  }
+
+  /** Ask the daemon for a size. The screen follows when the daemon's `resize` comes back. */
+  private sendRunSize(terminalId: string, size: { cols: number; rows: number } | null) {
+    const run = this.state.run;
+    const client = run && this.clients.get(run.machine);
+    if (!size || !client || run.terminalId !== terminalId) return;
+    client.rpc("terminal.resize", { terminalId, ...size }).catch(() => { /* it ended, and says so itself */ });
   }
 
   /**
@@ -2297,11 +2316,7 @@ export class Store {
     this.runCols = cols;
     this.runRows = rows;
     const run = this.state.run;
-    const client = run && this.clients.get(run.machine);
-    if (!run || !client) return;
-    run.screen.resize(cols, rows);
-    this.set({ run: { ...run, gen: run.gen + 1 } });
-    client.rpc("terminal.resize", { terminalId: run.terminalId, cols, rows }).catch(() => { /* it ended, and says so itself */ });
+    if (run) this.sendRunSize(run.terminalId, this.runSizing.layout(run.terminalId, { cols, rows }));
   }
 
   async cancelQueued(turnId: string) {

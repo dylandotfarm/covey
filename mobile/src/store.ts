@@ -627,7 +627,9 @@ class Store {
     if (!command) { this.fail(new Error("write a command after the !")); return; }
     this.state.drafts.delete(composerKey(machine, threadId));
     this.schedule();
-    this.whenMade(machine, threadId, () => client.rpc("shell.run", { threadId, command, ...this.run.size }))
+    const size = { ...this.run.size };
+    this.whenMade(machine, threadId, () => client.rpc("shell.run", { threadId, command, ...size }))
+      .then((r) => this.run.started(r.terminalId, size))
       .catch((e: Error) => this.fail(new Error(`!${command}: ${e.message}`)));
   }
 

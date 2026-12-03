@@ -92,8 +92,10 @@ const OSC8 = /\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
  * whole of the flow. A program built on Ink breaks a long address into rows
  * itself, with a cursor move and not with the terminal's own wrap, so no
  * emulator can join the rows. Thus a row that an address fills to the right
- * edge continues on the next row, as long as the next row starts with
- * characters an address can hold.
+ * edge continues on the next row, when the next row holds nothing but the
+ * rest of the address or is itself full to the edge. A next row such as
+ * `Paste code here` is a sentence after an address that happened to end at
+ * the edge, and it joins nothing.
  *
  * `rows` is the screen as text, one string per row. `stream` is what the
  * command wrote, for the hyperlinks (OSC 8) a program names that way; only the
@@ -110,10 +112,11 @@ export function terminalLinks(rows: readonly string[], cols: number, stream = ""
       let next = y + 1;
       // The address runs to the edge, so the next row may hold the rest.
       while (end === line.length && line.length >= cols - 1 && next < rows.length) {
-        const more = URL_CONTINUES.exec(rows[next]!);
-        if (!more) break;
+        const after = rows[next]!.replace(/\s+$/, "");
+        const more = URL_CONTINUES.exec(after);
+        if (!more || (more[0].length < after.length && after.length < cols - 1)) break;
         url += more[0];
-        line = rows[next]!.replace(/\s+$/, "");
+        line = after;
         end = more[0].length;
         next++;
       }
@@ -159,6 +162,12 @@ export class RunAttach {
     this.keep(scrollback);
   }
 
+  /** The size an event gives the pty, or `null` for any other event and before the attach answered. */
+  size(terminalId: string, ev: TerminalEvent): RunSize | null {
+    if (terminalId !== this.terminalId || !this.open || ev.kind !== "resize") return null;
+    return { cols: ev.cols, rows: ev.rows };
+  }
+
   /**
    * The output an event carries, or `null` when there is nothing to paint:
    * another stream, an event before the attach answered, or no output.
@@ -171,5 +180,68 @@ export class RunAttach {
 
   private keep(data: string) {
     this.stream = (this.stream + data).slice(-LINK_STREAM_CHARS);
+  }
+}
+
+export interface RunSize { cols: number; rows: number }
+
+const sameSize = (a: RunSize, b: RunSize) => a.cols === b.cols && a.rows === b.rows;
+
+/**
+ * Which client sets the size of a `!` command's pty.
+ *
+ * A command has one pty and any number of clients: the TUI picks up a command
+ * the phone started, and a page that reconnects attaches again. When every
+ * client sent its own size, the last one won and every other client painted
+ * output drawn for a different width — a menu wrapped into garbage, and an
+ * address no longer joined. So one client holds the size, and every client
+ * paints at the size the pty has, which the daemon says in a `resize` event.
+ *
+ * The client that started the command holds the size. A client that only
+ * attached never sends one, so attaching, a reconnect and a resize of the
+ * window are all silent. A reader who types into the command from another
+ * client takes the size there, because that client is the screen they are
+ * using now. A `resize` this client did not ask for means another client took
+ * it, and this one lets go.
+ */
+export class RunSizing {
+  /** The size this client last sent for each command it holds. */
+  private held = new Map<string, RunSize>();
+
+  /** This client started the command, at `size`. */
+  started(terminalId: string, size: RunSize) {
+    this.held.set(terminalId, size);
+  }
+
+  /** Whether this client sets the size of the command. */
+  holds(terminalId: string): boolean {
+    return this.held.has(terminalId);
+  }
+
+  /** The window changed: the size to send, or `null` when another client holds it or nothing changed. */
+  layout(terminalId: string, size: RunSize): RunSize | null {
+    const last = this.held.get(terminalId);
+    if (!last || sameSize(last, size)) return null;
+    this.held.set(terminalId, size);
+    return size;
+  }
+
+  /** The reader typed here: the size to send when this client takes the screen over, else `null`. */
+  typed(terminalId: string, size: RunSize): RunSize | null {
+    const last = this.held.get(terminalId);
+    if (last && sameSize(last, size)) return null;
+    this.held.set(terminalId, size);
+    return size;
+  }
+
+  /** The daemon resized the pty. A size this client did not send means another client holds it now. */
+  resized(terminalId: string, size: RunSize) {
+    const last = this.held.get(terminalId);
+    if (last && !sameSize(last, size)) this.held.delete(terminalId);
+  }
+
+  /** The command ended. */
+  forget(terminalId: string) {
+    this.held.delete(terminalId);
   }
 }

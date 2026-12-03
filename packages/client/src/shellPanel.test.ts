@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ShellRunItem, TimelineItem } from "@covey/protocol";
-import { MAX_RUN_LINKS, RunAttach, liveShellRun, pasteData, shellStatus, terminalLinks } from "./shellPanel.js";
+import { MAX_RUN_LINKS, RunAttach, RunSizing, liveShellRun, pasteData, shellStatus, terminalLinks } from "./shellPanel.js";
 
 const shell = (o: Partial<ShellRunItem> = {}): ShellRunItem => ({
   id: "sh:1", threadId: "t", turnId: null, seq: 1, createdAt: "", updatedAt: "",
@@ -74,4 +74,45 @@ test("the attach gate drops what the scrollback already holds", () => {
   assert.equal(run.output("term-1", { kind: "ran", exitCode: 0, cwd: "/" }), null);
   assert.equal(run.output("term-1", { kind: "output", data: "late" }), "late");
   assert.equal(run.stream, "earlylate");
+});
+
+test("a sentence after an address that ends at the edge joins nothing", () => {
+  const cols = 20;
+  const rows = ["https://claude.ai/ab", "Paste code here", ""];
+  assert.deepEqual(terminalLinks(rows, cols), ["https://claude.ai/ab"]);
+  // Ink's own break: the rest of the address alone on the next row.
+  assert.deepEqual(terminalLinks(["https://claude.ai/ab", "cdef", ""], cols), ["https://claude.ai/abcdef"]);
+});
+
+test("the attach gate passes a resize only once attached", () => {
+  const run = new RunAttach("t");
+  assert.equal(run.size("t", { kind: "resize", cols: 40, rows: 20 }), null);
+  run.attached("");
+  assert.equal(run.size("u", { kind: "resize", cols: 40, rows: 20 }), null);
+  assert.deepEqual(run.size("t", { kind: "resize", cols: 40, rows: 20 }), { cols: 40, rows: 20 });
+  assert.equal(run.size("t", { kind: "output", data: "x" }), null);
+});
+
+test("the client that started a command holds its size, and an attach never sends one", () => {
+  const phone = new RunSizing();
+  const tui = new RunSizing();
+  phone.started("t", { cols: 40, rows: 20 });
+  assert.equal(tui.holds("t"), false);
+  assert.equal(tui.layout("t", { cols: 120, rows: 40 }), null, "the TUI adopted the command, so its window decides nothing");
+  assert.deepEqual(phone.layout("t", { cols: 40, rows: 16 }), { cols: 40, rows: 16 }, "the keyboard opened on the phone");
+  assert.equal(phone.layout("t", { cols: 40, rows: 16 }), null, "the same size twice is sent once");
+  phone.resized("t", { cols: 40, rows: 16 });
+  assert.equal(phone.holds("t"), true, "the echo of its own resize keeps the hold");
+});
+
+test("a reader who types elsewhere takes the size there, and the first client lets go", () => {
+  const phone = new RunSizing();
+  const tui = new RunSizing();
+  phone.started("t", { cols: 40, rows: 20 });
+  assert.deepEqual(tui.typed("t", { cols: 120, rows: 40 }), { cols: 120, rows: 40 });
+  assert.equal(tui.typed("t", { cols: 120, rows: 40 }), null, "the next key sends no size");
+  phone.resized("t", { cols: 120, rows: 40 });
+  assert.equal(phone.holds("t"), false);
+  assert.equal(phone.layout("t", { cols: 40, rows: 16 }), null, "the phone's window no longer moves the pty");
+  phone.forget("t");
 });

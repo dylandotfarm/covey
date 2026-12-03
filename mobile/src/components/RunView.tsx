@@ -53,11 +53,14 @@ export function RunView({ live, onHide, onKey, onLine, onSize, bottomInset }: Pr
         <Pressable onPress={onHide} style={st.btn} accessibilityLabel="Show the transcript"><Text style={st.btnText}>Transcript</Text></Pressable>
       </View>
       <View style={st.screen} onLayout={layout}>
+        {/* Sideways, for a pty another client sized wider than this screen. */}
+        <ScrollView horizontal keyboardShouldPersistTaps="always"><View>
         {live.screen ? rows.map((row, y) => (
           <Text key={y} style={st.row} numberOfLines={1} allowFontScaling={false}>
             {row.length ? row.map((run, x) => <Text key={x} style={runStyle(run)} allowFontScaling={false}>{cells(run.text)}</Text>) : NBSP}
           </Text>
         )) : <Text style={[st.row, { color: T.subtle }]}>attaching…</Text>}
+        </View></ScrollView>
       </View>
       {live.links.map((url) => (
         <Pressable key={url} onPress={() => void Linking.openURL(url).catch(() => {})} style={st.link} accessibilityRole="link">
