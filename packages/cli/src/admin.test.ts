@@ -90,9 +90,9 @@ test("the project list leaves the chat out and says what each one is", () => {
 });
 
 test("the key and the thread go to the daemon at hello, and its refusal comes back whole", async () => {
-  const calls: [string, any][] = [];
+  const calls: [string, Record<string, unknown>][] = [];
   const connect = async (): Promise<Rpc> => ({
-    call: async (method: string, params: any) => {
+    call: async (method: string, params: Record<string, unknown>) => {
       calls.push([method, params]);
       if (method === "shell.snapshot") return SNAP;
       if (method === "admin.command") throw new Error("covey admin answers the covey chat only, and this thread (4f21aaaa) is an ordinary thread");
@@ -107,10 +107,10 @@ test("the key and the thread go to the daemon at hello, and its refusal comes ba
 
   calls.length = 0;
   const ok = await runAdmin({ kind: "project.archive", project: "notes", archived: true }, { threadId: "c", port: 3790, adminKey: "k" }, async () => ({
-    call: async (method: string, params: any) => { calls.push([method, params]); return method === "shell.snapshot" ? SNAP : {}; },
+    call: async (method: string, params: Record<string, unknown>) => { calls.push([method, params]); return method === "shell.snapshot" ? SNAP : {}; },
     close: () => {},
   }) as unknown as Rpc);
   assert.equal(ok.ok, true);
-  assert.equal(calls[0]![1].adminKey, "k");
+  assert.equal(calls[0]![1]!.adminKey, "k");
   assert.deepEqual(ok.lines, ["archived the project Notes"]);
 });

@@ -660,8 +660,8 @@ export class Engine {
       const root = join(this.projectsDir, "local", COVEY_CHAT_LOCAL_ID);
       try {
         mkdirSync(root, { recursive: true });
-      } catch (e: any) {
-        throw new EngineError("io", `could not make ${root}: ${e?.message ?? e}`);
+      } catch (e) {
+        throw new EngineError("io", `could not make ${root}: ${e instanceof Error ? e.message : String(e)}`);
       }
       const now = new Date().toISOString();
       p = { id: randomUUID(), title: "covey", workspaceRoot: root, repositoryIdentity: null, kind: "local", localId: COVEY_CHAT_LOCAL_ID, defaultModel: null, createdAt: now, updatedAt: now };
@@ -705,6 +705,18 @@ export class Engine {
     // parent the sidebar cannot find would only be noise.
     const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT } } : cmd;
     return this.dispatch({ ...sent, commandId: randomUUID() }, CHAT_CLIENT, "");
+  }
+
+  /**
+   * An answer to an approval the daemon asked itself, or `null` when the
+   * command is anything else. A session's own approvals go on to `apply`.
+   */
+  private answerAsk(cmd: Command): number | null {
+    if (cmd.type !== "approval.respond") return null;
+    const asked = this.daemonAsks.get(cmd.requestId);
+    if (!asked) return null;
+    asked.settle(cmd.behavior === "allow" ? "allowed" : "denied");
+    return this.db.shellSeq();
   }
 
   /**
@@ -758,7 +770,7 @@ export class Engine {
   async dispatch(cmd: CommandEnvelope, client = "", caller = ""): Promise<number> {
     const prior = this.db.receipt(cmd.commandId);
     if (prior !== null) return prior;
-    const seq = await this.apply(cmd, client, caller);
+    const seq = this.answerAsk(cmd) ?? await this.apply(cmd, client, caller);
     this.db.putReceipt(cmd.commandId, seq);
     return seq;
   }
@@ -1391,8 +1403,6 @@ export class Engine {
       }
       case "approval.respond":
       case "question.respond": {
-        const asked = this.daemonAsks.get(cmd.requestId);
-        if (asked && cmd.type === "approval.respond") { asked.settle(cmd.behavior === "allow" ? "allowed" : "denied"); return this.db.shellSeq(); }
         const s = this.sessions.get(cmd.threadId);
         if (!s) throw new EngineError("no_session", "no live session for thread");
         const pending = s.pendingItem(cmd.requestId);

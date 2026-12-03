@@ -101,10 +101,15 @@ function readWords(argv: string[]): { words: string[]; flags: Map<string, string
 function textOf(flags: Map<string, string | true>, read: (f: string) => string): string | undefined | { error: string } {
   const file = flags.get("--text-file");
   if (typeof file === "string") {
-    try { return read(file); } catch (e: any) { return { error: `could not read --text-file ${file}: ${e?.message ?? e}` }; }
+    try { return read(file); } catch (e) { return { error: `could not read --text-file ${file}: ${said(e)}` }; }
   }
   const text = flags.get("--text");
   return typeof text === "string" ? text : undefined;
+}
+
+/** What a thrown thing says. */
+function said(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 /** A string flag, or undefined. */
@@ -331,8 +336,8 @@ export async function runAdmin(
   let rpc: Rpc;
   try {
     rpc = await connect(`ws://127.0.0.1:${env.port}`);
-  } catch (e: any) {
-    return { ok: false, lines: [`no covey daemon answers on port ${env.port}: ${e?.message ?? e}`] };
+  } catch (e) {
+    return { ok: false, lines: [`no covey daemon answers on port ${env.port}: ${said(e)}`] };
   }
   try {
     await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: ADMIN_CLIENT, ...(env.threadId ? { threadId: env.threadId } : {}), ...(env.adminKey ? { adminKey: env.adminKey } : {}) });
@@ -346,8 +351,8 @@ export async function runAdmin(
       said.push(step.done);
     }
     return { ok: true, lines: [said.join(", ")] };
-  } catch (e: any) {
-    return { ok: false, lines: [String(e?.message ?? e)] };
+  } catch (e) {
+    return { ok: false, lines: [said(e)] };
   } finally {
     rpc.close();
   }

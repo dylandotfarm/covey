@@ -19,8 +19,11 @@ export function Sidebar({ state, rows, cells, cursor, width, focused }: { state:
        whenever their natural widths overrun the terminal — which the pane's now
        always does, its width being the width of its content. */
     <Box flexDirection="column" width={width} flexShrink={0} borderStyle="single" borderRight borderTop={false} borderBottom={false} borderLeft={false} borderColor={T.border}>
-      <Box paddingX={1} height={1}>
-        <Text color={T.text} bold>covey</Text>
+      {/* The covey title row (#247): rows[0], painted here so it never
+          scrolls away. Selecting it opens the covey chat. */}
+      <Box paddingX={1} height={1} backgroundColor={rows[0]?.kind === "chat" && cursor === 0 && focused ? T.selection : undefined}>
+        <ChatMark row={rows[0]} state={state} />
+        <Text color={rows[0] && isActive(state, rows[0]) ? T.accent : T.text} bold>covey</Text>
         {/* A client goes stale while it runs and cannot feel it, so the one
             place the reader always looks says so. */}
         {state.clientStale
@@ -208,7 +211,21 @@ export function runIndent(depth: number): number { return depth <= 0 ? 1 : threa
 export function memberIndent(depth: number): number { return runIndent(depth - 1) + 2; }
 
 function isActive(s: AppState, r: SidebarRow) {
-  return r.kind === "thread" && s.selected?.machine === r.machine && s.selected.threadId === r.thread!.id;
+  return (r.kind === "thread" || r.kind === "chat") && !!r.thread && s.selected?.machine === r.machine && s.selected.threadId === r.thread.id;
+}
+
+/**
+ * The covey chat's status, in front of the word: the thread row's own mark,
+ * but only while there is something to say. An idle chat paints nothing, so
+ * the header reads as it always did until the chat needs the reader.
+ */
+function ChatMark({ row, state }: { row: SidebarRow | undefined; state: AppState }) {
+  const t = row?.kind === "chat" ? row.thread : undefined;
+  if (!t) return null;
+  const attention = state.attention.get(`${row!.machine}:${t.id}`);
+  if (t.status === "idle" && t.pendingApprovals === 0 && !attention) return null;
+  const mark = threadMark(t, attention, state.tick % 2 === 0);
+  return <Text color={mark.color}>{mark.glyph} </Text>;
 }
 
 function Row({ row, state, selected, active, width }: { row: SidebarRow; state: AppState; selected: boolean; active: boolean; width: number }) {

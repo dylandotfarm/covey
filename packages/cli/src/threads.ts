@@ -204,36 +204,8 @@ export async function runThreads(
     const project = snap.projects.find((p) => p.id === mine.projectId);
     if (!project) return { ok: false, lines: ["this thread's project is not on this machine"] };
 
-    const pool = projectPool(project);
     const fleet = fleetOf(info.settings?.fleet);
-    // Which projects count: the pool of this thread's project, or with
-    // `--fleet` every project but the covey chat's own, which is where the
-    // question is being asked from.
-    const wanted = (p: Project) => request.fleet ? !isChatProject(p) : pool !== null && projectPool(p) === pool;
-    const found: FleetThread[] = request.fleet
-      ? snap.projects.filter(wanted).flatMap((p) => threadsOf(snap, p, info.name, "", threadId, undefined))
-      : threadsOf(snap, project, info.name, "", threadId, undefined);
-    const misses: FleetMiss[] = [];
-    // True when this machine knows of no other. Not a failure — a machine may
-    // be alone on purpose, and a reader with one machine must not be told one
-    // on every run — so it is a closing line of the list rather than a miss.
-    let alone = false;
-
-    // A project with no pool key is on this machine and nowhere else: nothing
-    // says it is the same as any other, so there is no fleet to ask.
-    if (pool || request.fleet) {
-      const access = (await here.call("machine.access", {})) as { peers?: PeerMachine[]; fleet?: PeerMachine[] };
-      const peers = access.peers ?? access.fleet ?? [];
-      const seen = new Set([info.machineId]);
-      const answers = await Promise.all(peers.map((peer) => askPeer(peer, wanted, fleet, connect, budgetMs)));
-      for (const a of answers) {
-        if ("why" in a) { misses.push(a); continue; }
-        if (seen.has(a.machineId)) continue; // the same machine under a second address
-        seen.add(a.machineId);
-        found.push(...a.threads);
-      }
-      alone = peers.length === 0;
-    }
+    const { found, misses, alone } = await gatherFleet(here, info, snap, project, { fleet, threadId, everyProject: !!request.fleet }, connect, budgetMs);
 
     if (request.kind === "list") {
       return { ok: true, lines: request.fleet ? renderFleetList(fleet, found, misses, request.all, alone) : renderList(project, fleet, found, misses, request.all, alone) };
@@ -268,6 +240,53 @@ export async function runThreads(
   } finally {
     here.close();
   }
+}
+
+/**
+ * The threads this command reads: those of this machine, then those of every
+ * machine of the fleet it knows of. A machine that did not answer is a miss,
+ * never an empty project.
+ */
+async function gatherFleet(
+  here: Rpc,
+  info: MachineInfo,
+  snap: { projects: Project[]; threads: Thread[] },
+  project: Project,
+  o: { fleet: string; threadId: string; everyProject: boolean },
+  connect: (url: string) => Promise<Rpc>,
+  budgetMs: number,
+): Promise<{ found: FleetThread[]; misses: FleetMiss[]; alone: boolean }> {
+  const { fleet, threadId, everyProject } = o;
+  const pool = projectPool(project);
+  // Which projects count: the pool of this thread's project, or with
+  // `--fleet` every project but the covey chat's own, which is where the
+  // question is being asked from.
+  const wanted = (p: Project) => everyProject ? !isChatProject(p) : pool !== null && projectPool(p) === pool;
+  const found: FleetThread[] = everyProject
+    ? snap.projects.filter(wanted).flatMap((p) => threadsOf(snap, p, info.name, "", threadId, undefined))
+    : threadsOf(snap, project, info.name, "", threadId, undefined);
+  const misses: FleetMiss[] = [];
+  // True when this machine knows of no other. Not a failure — a machine may
+  // be alone on purpose, and a reader with one machine must not be told one
+  // on every run — so it is a closing line of the list rather than a miss.
+  let alone = false;
+
+  // A project with no pool key is on this machine and nowhere else: nothing
+  // says it is the same as any other, so there is no fleet to ask.
+  if (pool || everyProject) {
+    const access = (await here.call("machine.access", {})) as { peers?: PeerMachine[]; fleet?: PeerMachine[] };
+    const peers = access.peers ?? access.fleet ?? [];
+    const seen = new Set([info.machineId]);
+    const answers = await Promise.all(peers.map((peer) => askPeer(peer, wanted, fleet, connect, budgetMs)));
+    for (const a of answers) {
+      if ("why" in a) { misses.push(a); continue; }
+      if (seen.has(a.machineId)) continue; // the same machine under a second address
+      seen.add(a.machineId);
+      found.push(...a.threads);
+    }
+    alone = peers.length === 0;
+  }
+  return { found, misses, alone };
 }
 
 /**

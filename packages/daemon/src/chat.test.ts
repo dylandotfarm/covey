@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { COVEY_CHAT_LOCAL_ID, isChatProject, type ApprovalItem, type MachineInfo, type Project, type Thread } from "@covey/protocol";
+import { COVEY_CHAT_LOCAL_ID, isChatProject, type ApprovalItem, type Command, type MachineInfo, type Project, type Thread } from "@covey/protocol";
 import { Db } from "./db.js";
 import { Engine, EngineError } from "./engine.js";
 import { startServer } from "./server.js";
@@ -25,6 +25,10 @@ import { ClaudeSwitcher } from "./claudeSwitch.js";
 import { AppBuilder } from "./appBuild.js";
 import { COVEY_CHAT_PREAMBLE, COVEY_LOCAL_PREAMBLE, preambleFor } from "./plugin.js";
 import { describeDestructive } from "./chat.js";
+import type { DaemonConfig } from "./config.js";
+
+/** What an rpc that failed rejects with: the daemon's code and its sentence. */
+type RpcError = Error & { code?: string };
 
 const MACHINE: MachineInfo = {
   machineId: "m1", name: "test", os: "linux", arch: "arm64", homeDir: "/tmp", daemonVersion: "0",
@@ -71,7 +75,7 @@ function setup() {
     spawn: ({ prompt, options }) => fakeQuery(prompt, options, seen),
     plugins: ["/nowhere/plugin"],
   });
-  const send = (cmd: any) => engine.dispatch({ ...cmd, commandId: randomUUID() });
+  const send = (cmd: Command) => engine.dispatch({ ...cmd, commandId: randomUUID() });
   const newThread = async (id: string) => { await send({ type: "thread.create", projectId: "p1", threadId: id, sessionId: `s-${id}` }); return id; };
   return {
     db, engine, dir, seen, send, newThread,
@@ -84,7 +88,7 @@ function setup() {
 async function socket(engine: Engine, t: { after(fn: () => void): void }) {
   const port = await freePort();
   const server = await startServer({
-    config: { machineId: "m1", name: "test", token: "t", port, bind: "loopback", createdAt: "2026-01-01T00:00:00Z" } as any,
+    config: { machineId: "m1", name: "test", token: "t", port, bind: "loopback", createdAt: "2026-01-01T00:00:00Z" } as DaemonConfig,
     engine, updater: new Updater("m1", () => {}), builder: new AppBuilder("m1", () => {}), claude: new ClaudeSwitcher("m1", () => {}), host: "127.0.0.1", log: () => {},
   });
   t.after(() => server.close());
@@ -93,7 +97,7 @@ async function socket(engine: Engine, t: { after(fn: () => void): void }) {
     await new Promise<void>((res, rej) => { ws.once("open", () => res()); ws.once("error", rej); });
     t.after(() => ws.close());
     let id = 0;
-    const rpc = (method: string, params: unknown) => new Promise<any>((res, rej) => {
+    const rpc = (method: string, params: unknown) => new Promise<{ threadId?: string } | null>((res, rej) => {
       const reqId = ++id;
       const onMessage = (d: Buffer) => {
         const m = JSON.parse(d.toString());
@@ -182,10 +186,10 @@ test("an ordinary thread that runs an admin command is refused by name", async (
   await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: "t1", adminKey: "0".repeat(64) });
   await assert.rejects(
     rpc("admin.command", { command: { type: "project.create", local: "sneaky" } }),
-    (e: any) => e.code === "forbidden" && /covey admin answers the covey chat only, and this thread \(t1\) is an ordinary thread/.test(e.message),
+    (e: RpcError) => e.code === "forbidden" && /covey admin answers the covey chat only, and this thread \(t1\) is an ordinary thread/.test(e.message),
   );
   // And the raw route to a delete is closed to a thread as well.
-  await assert.rejects(rpc("command", { commandId: randomUUID(), type: "thread.delete", threadId: "t1" }), (e: any) => e.code === "forbidden" && /covey admin/.test(e.message));
+  await assert.rejects(rpc("command", { commandId: randomUUID(), type: "thread.delete", threadId: "t1" }), (e: RpcError) => e.code === "forbidden" && /covey admin/.test(e.message));
   assert.equal(s.db.listProjects().some((p) => p.title === "sneaky"), false);
   assert.ok(s.db.getThread("t1"));
 });
@@ -207,7 +211,7 @@ test("the chat makes a project and a thread, and a delete waits on the reader", 
   const t2 = s.db.getThread("t2")!;
   assert.deepEqual(t2.origin, { by: "user", client: "covey chat" }, "what the chat makes is the reader's, and not the chat's child");
 
-  await assert.rejects(rpc("admin.command", { command: { type: "machine.settings", webEnabled: true } }), (e: any) => e.code === "unsupported");
+  await assert.rejects(rpc("admin.command", { command: { type: "machine.settings", webEnabled: true } }), (e: RpcError) => e.code === "unsupported");
 
   // No: the thread stays, and the agent reads why.
   const refused = rpc("admin.command", { command: { type: "thread.delete", threadId: "t2" } });
@@ -216,7 +220,7 @@ test("the chat makes a project and a thread, and a delete waits on the reader", 
   assert.equal(s.db.getThread(chat.threadId)!.pendingApprovals, 1);
   assert.equal(s.db.getThread(chat.threadId)!.status, "waiting", "the chat reads as waiting on a person");
   await s.send({ type: "approval.respond", threadId: chat.threadId, requestId: ask.requestId, behavior: "deny" });
-  await assert.rejects(refused, (e: any) => e.code === "denied" && /the reader said no/.test(e.message));
+  await assert.rejects(refused, (e: RpcError) => e.code === "denied" && /the reader said no/.test(e.message));
   assert.ok(s.db.getThread("t2"));
   assert.equal(s.db.getThread(chat.threadId)!.pendingApprovals, 0);
 

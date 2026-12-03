@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent } from "@covey/protocol";
-import { asLod, DEFAULT_LOD, DEFAULT_PORT, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
+import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
-import { DEFAULT_FLEET, MachineClient, cleanFleet, coveyCommand, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
+import { DEFAULT_FLEET, MachineClient, chatOpenError, cleanFleet, coveyCommand, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
@@ -1461,6 +1461,22 @@ export class Store {
       const branch = this.state.view?.thread?.worktreePath ? this.state.view.thread.branch : null;
       if (branch) this.notify(`worktree on ${branch}`, "success");
     } catch (e: any) { this.notify(e.message, "error"); }
+  }
+
+  /**
+   * Open the covey chat on one machine (#247): the daemon makes it on the
+   * first call and answers the same thread after, so this is the one route a
+   * key and a click take.
+   */
+  async openChat(machine: string) {
+    const client = this.clients.get(machine);
+    const name = machineLabel(this.state, machine);
+    if (!client) { this.notify(chatOpenError("not connected", name), "error"); return; }
+    try {
+      const { threadId } = await client.rpc("chat.open", {});
+      await this.select({ machine, threadId });
+      this.setFocus("composer");
+    } catch (e) { this.notify(chatOpenError(e instanceof Error ? e.message : String(e), name), "error"); }
   }
 
   /** Live branch state for the new-thread prompt. Null when it cannot be read. */
@@ -2976,6 +2992,9 @@ export function projectGroups(s: AppState, fleet?: string): ProjectGroup[] {
     const f = machineFleet(s, key);
     if (fleet !== undefined && fleetKey(f) !== fleetKey(fleet)) continue;
     for (const p of m.projects.values()) {
+      // The covey chat's project is no project of the reader's: the title row
+      // is its way in, and a row for it here would be the chat twice (#247).
+      if (isChatProject(p)) continue;
       const gk = fleetScope(f) + (projectPool(p) ?? `${key}:${p.id}`);
       const g = groups.get(gk) ?? { key: gk, title: p.title, base: p.baseBranch ?? null, fleet: f, members: [], archived: true };
       g.members.push({ machine: key, projectId: p.id, project: p });
@@ -3072,7 +3091,7 @@ export interface SidebarRow {
    * its work; `machines` heads the machines of a fleet, at the foot of it;
    * `machine` is one row of that section. The rest sit under a project.
    */
-  kind: "fleet" | "project" | "thread" | "empty" | "archived" | "archivedProjects" | "run" | "member" | "machines" | "machine";
+  kind: "chat" | "fleet" | "project" | "thread" | "empty" | "archived" | "archivedProjects" | "run" | "member" | "machines" | "machine";
   /**
    * The machine a row acts on. For a project row, the first machine of its
    * pool; a thread, run or member names the machine it lives on. Empty on the
@@ -3118,6 +3137,42 @@ export interface SidebarRow {
   /** How many of a furled group's children are not painted. */
   hidden?: number;
   depth: number;
+}
+
+/** The key of the covey chat's row. One row, whatever the fleet. */
+export const CHAT_ROW_KEY = "chat";
+
+/**
+ * The covey title row (#247): the sidebar's header, and the way into the
+ * covey chat. It is a row so the cursor and a click can land on it like any
+ * other; it is painted in the header and not in the list, so it never scrolls
+ * away.
+ *
+ * The chat is the fleet's, and the fleet is the one this client's own machine
+ * is in. `machine` and `thread` are set once a machine of that fleet holds the
+ * chat, so the row can preview it and paint its status as a thread row does;
+ * before that, enter asks a machine to make it.
+ */
+export function chatRow(s: AppState): SidebarRow {
+  const fleet = s.order[0] ? machineFleet(s, s.order[0]) : DEFAULT_FLEET;
+  for (const key of s.order) {
+    const m = s.machines.get(key);
+    if (!m || m.conn !== "connected" || fleetKey(machineFleet(s, key)) !== fleetKey(fleet)) continue;
+    const p = [...m.projects.values()].find(isChatProject);
+    if (!p) continue;
+    const live = [...m.threads.values()].filter((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo);
+    const thread = live.sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
+    if (thread) return { key: CHAT_ROW_KEY, kind: "chat", machine: key, thread, fleet, depth: 0 };
+  }
+  return { key: CHAT_ROW_KEY, kind: "chat", machine: "", fleet, depth: 0 };
+}
+
+/** The machines of a fleet, as `chatTarget` in `@covey/client` reads them. */
+export function chatMachines(s: AppState, fleet: string) {
+  return fleetMachines(s, fleet).map((key) => {
+    const m = s.machines.get(key)!;
+    return { key, connected: m.conn === "connected", fleet: machineFleet(s, key), projects: m.projects.values() };
+  });
 }
 
 /** `expanded` key for a project's archived folder. Furled unless toggled. */

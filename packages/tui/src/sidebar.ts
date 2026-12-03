@@ -47,7 +47,9 @@ export function sidebarCells(rows: SidebarRow[]): SidebarCell[] {
     const k = r.kind;
     const heading = (k === "project" && !r.archived) || k === "machines" || k === "fleet" || k === "archivedProjects";
     const after = rows[i - 1]?.kind;
-    if (i > 0 && heading && after !== "fleet") all.push({ kind: "blank" });
+    // The covey title row is painted in the header, not in the list (#247).
+    if (k === "chat") continue;
+    if (all.length > 0 && heading && after !== "fleet") all.push({ kind: "blank" });
     all.push({ kind: "row", index: i });
   }
   return all;
