@@ -124,8 +124,18 @@ export function layoutTitleBar(parts: BarPart[], right: BarRight, room: number):
   // fits by construction.
   const fitted = fitParts(parts, room);
   const took = paintedWidth(fitted);
-  for (const form of right.forms) {
-    if (took + RIGHT_GAP + width(form) <= room) return { parts: fitted, right: form };
-  }
-  return { parts: fitted, right: "" };
+  return { parts: fitted, right: fitHint(right.forms, room - took - RIGHT_GAP) };
+}
+
+/**
+ * The longest of `forms` that fits whole in `room` columns, or `""`.
+ *
+ * This is the rule for every keybinding hint, not only the title bar's: a
+ * hint cut from either end names a key with no word, or a word with no key,
+ * and a reader cannot tell what the cut took. The summary pane's key row
+ * (#221) uses it too. List the forms longest first.
+ */
+export function fitHint(forms: readonly string[], room: number): string {
+  for (const form of forms) if (width(form) <= room) return form;
+  return "";
 }

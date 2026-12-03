@@ -7,6 +7,8 @@ import { threadIsHidden } from "@covey/protocol";
 import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
 import { buildLine, buildSkew } from "../build.js";
+import { fitHint } from "../titleBar.js";
+import { projectKeyForms } from "../summaryKeys.js";
 
 /**
  * What the main pane shows while the sidebar cursor sits on something that is
@@ -87,18 +89,12 @@ function ProjectSummary({ state, pool, archived, width, height, tick }: { state:
       {threads.length === 0 && <Text color={T.subtle} italic>no threads yet — press n to start one</Text>}
       {threads.length > shown.length && <Text color={T.faint}>  … {threads.length - shown.length} more</Text>}
       <Box flexGrow={1} />
-      {/* `b` is not offered on a local project and `g` is offered on nothing
-          else: a local project has no remote to take a base from, and a
-          repository project is already a repository. The row is the one place
-          the reader looks for the keys, so a key that only ever answers with
-          a refusal is worse than a row without it. */}
-      {/* A project the reader put away has no fold to open — its row inside
-          ARCHIVED is a leaf — so the row names the two keys that are the way
-          back in, and says what `n` does before it starts a thread. This pane
-          is where a reader reads an archived project, because the sidebar no
-          longer lists its threads.
+      {/* The row has three forms and the pane paints the longest that fits
+          whole (#221): a key row cut at the edge hides the keys at its end
+          and tells nobody that it did. `projectKeyForms` says which keys a
+          row answers.
 
-          The answer comes from the row and never from `p.archivedAt`. A pool
+          `archived` comes from the row and never from `p.archivedAt`. A pool
           is archived only when *every* machine of it says so, which is the
           direction `archiveProject` fails in on purpose: one machine that did
           not answer keeps the project in the live list. `pool[0]` is then a
@@ -108,9 +104,7 @@ function ProjectSummary({ state, pool, archived, width, height, tick }: { state:
           no unarchive, because both of them read `SidebarRow.archived`. One
           flag for the row, the keys and this sentence, so the three cannot
           drift. */}
-      {archived
-        ? <Text color={T.faint} wrap="truncate">archived · x brings it back · n brings it back and starts a thread · D remove project</Text>
-        : <Text color={T.faint} wrap="truncate">enter fold · n new thread{p.kind === "local" ? " · g make it a git repository" : " · b base branch"} · ctrl+k add a machine to this project · D remove project</Text>}
+      <Text color={T.faint} wrap="truncate">{fitHint(projectKeyForms({ local: p.kind === "local", archived }), width)}</Text>
     </>
   );
 }

@@ -89,8 +89,8 @@ test("a pool archived on one machine only keeps the live keys, whichever machine
     await until(() => stdout.lastFrame.includes("covey"));
     await settle(80);
     const frame = stdout.lastFrame;
-    assert.match(frame, /enter fold/, frame);
-    assert.ok(!frame.includes("brings it back"), frame);
+    assert.match(frame, /enter fold · n new · b base · e env/, frame);
+    assert.ok(!frame.includes("archived ·"), frame);
   } finally { ink.unmount(); }
 });
 
@@ -104,9 +104,9 @@ test("a pool every machine archived says which two keys bring it back", async ()
     stdin.type("j");
     await settle(60);
     stdin.type("j");
-    await until(() => stdout.lastFrame.includes("brings it back"), 4000);
+    await until(() => stdout.lastFrame.includes("x restore"), 4000);
     const frame = stdout.lastFrame;
-    assert.match(frame, /x brings it back/, frame);
+    assert.match(frame, /archived · x restore · n restore \+ new · e env/, frame);
     assert.ok(!frame.includes("enter fold"), frame);
   } finally { ink.unmount(); }
 });
