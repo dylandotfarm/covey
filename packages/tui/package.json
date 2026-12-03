@@ -21,6 +21,7 @@
   "dependencies": {
     "@covey/client": "workspace:*",
     "@covey/protocol": "workspace:*",
+    "@xterm/headless": "6.0.0",
     "ink": "^7.1.1",
     "react": "^19.2.0",
     "ws": "^8.18.0"

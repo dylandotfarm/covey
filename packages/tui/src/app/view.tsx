@@ -10,6 +10,7 @@ import { SIDEBAR_W, HYPERLINKS } from "./shared.js";
 import { osc8 } from "../links.js";
 import { OverlayView } from "../components/Overlay.js";
 import { TerminalPanel } from "../components/TerminalPanel.js";
+import { RunPanel } from "../components/RunPanel.js";
 import { DiffPanel } from "../components/DiffPanel.js";
 import { Summary } from "../components/Summary.js";
 import { Transcript } from "../components/Transcript.js";
@@ -36,7 +37,9 @@ function titleBarHints(app: AppCtx): string[] {
   // The shell's two ladders end on a key and not on a word, because the panel
   // already says it is a shell and already says `running`: what the screen
   // does not say is how to get out of it, and how to stop the thing it runs.
-  return pane === "terminal"
+  return pane === "run"
+    ? ["every key goes to the program · ctrl+` hides", "ctrl+` hides"]
+    : pane === "terminal"
     ? (state.terminal!.busy
       ? ["running · ctrl+c interrupt · ctrl+` hides", "ctrl+c interrupt · ctrl+` hides", "ctrl+c interrupt"]
       : ["shell · ↑ recall · ctrl+l clear · ctrl+d end · ctrl+` hides", "↑ recall · ctrl+d end · ctrl+` hides", "ctrl+d end · ctrl+` hides", "ctrl+` hides"])
@@ -150,7 +153,7 @@ function renderTitleBar(app: AppCtx, { bar, barTones }: TitleBar) {
 
 /** Renders the main pane: the overlay, the shell, the diff, a summary or the transcript. */
 function renderMainPane(app: AppCtx) {
-  const { diffLines, layout, mainW, ovCursor, ovFilter, ovToggle, overlayRun, pane, scrollFromBottom, state, store, summaryRow, terminalLines, transcriptH } = app;
+  const { diffLines, layout, mainW, ovCursor, ovFilter, ovToggle, overlayRun, pane, runLines, scrollFromBottom, state, store, summaryRow, terminalLines, transcriptH } = app;
   // Overlays that belong to a machine (update progress, directory browsing)
   // read their live data from that machine's state, not from the overlay.
   const overlayMachine = state.overlay && state.overlay.kind === "update" ? state.machines.get(state.overlay.machine) : undefined;
@@ -162,6 +165,8 @@ function renderMainPane(app: AppCtx) {
        first draft got wrong. */
     pane === "overlay"
       ? <OverlayView overlay={state.overlay!} cursor={ovCursor} filter={ovFilter} checked={ovToggle} width={mainW} height={transcriptH} update={overlayUpdate} machineName={overlayMachineName} tick={state.tick} run={overlayRun} machineNameOf={(id) => store.machineNameOf(id)} secretKeys={state.overlay!.kind === "secrets" ? secretPanelKeys(state, state.overlay!) : undefined} />
+      : pane === "run"
+        ? <RunPanel run={state.run!} height={transcriptH} lines={runLines} />
       : pane === "terminal"
         ? <TerminalPanel view={state.terminal!} width={mainW} height={transcriptH} lines={terminalLines} selection={state.selection} />
         : pane === "diff"

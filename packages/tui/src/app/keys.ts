@@ -14,6 +14,7 @@ import { palette } from "./palette.js";
 import { newThread } from "./projects.js";
 import { acceptMenu, handleComposerKey } from "./composer.js";
 import { handleSidebarKey } from "./sidebarKeys.js";
+import { keyBytes } from "../termScreen.js";
 
 export function onInput(app: AppCtx, rawInput: string, rawKey: Key) {
   const { cellSize, pending, state, store, termOpen } = app;
@@ -39,9 +40,12 @@ export function onInput(app: AppCtx, rawInput: string, rawKey: Key) {
   // them as typed text.
   const mouseEvents = parseMouse(input);
   if (mouseEvents.length > 0) {
-    for (const m of mouseEvents) handleMouse(app, m);
+    // A program on the `!` screen gets no mouse: covey asked the terminal for
+    // the reports, not the program, and a click would arrive as typing.
+    if (app.pane !== "run") for (const m of mouseEvents) handleMouse(app, m);
     return;
   }
+  if (app.pane === "run") { handleRunKey(app, input, rawKey); return; }
   // Any real keystroke dismisses a selection, and with it any drag still
   // scrolling past an edge.
   if (state.selection) { stopDragScroll(app); store.clearSelection(); }
@@ -142,7 +146,9 @@ export function handleKey(app: AppCtx, input: string, key: AppKey) {
      fallback of its own, unlike the cmd bindings below. The one cost is
      that a terminal with no kitty protocol sends the same NUL for
      ctrl+space, so there it opens the shell too. */
-  if (key.ctrl && input === "`") { void store.toggleTerminal(); return; }
+  // A `!` command still running here takes the key first: ctrl+` brings its
+  // screen back, which is where the reader left it.
+  if (key.ctrl && input === "`") { if (!store.toggleRun()) void store.toggleTerminal(); return; }
   // The shell is a place to type, so it takes the keys before anything that
   // reads a bare letter as a command.
   if (termOpen) { handleTerminalKey(app, input, key); return; }
@@ -198,6 +204,19 @@ export function handleKey(app: AppCtx, input: string, key: AppKey) {
   // The store's focus and not this render's, for the reason `useInput` gives.
   if (store.getState().focus === "sidebar") return handleSidebarKey(app, input, key);
   return handleComposerKey(app, input, key);
+}
+
+/**
+ * The `!` command's screen takes every key, as a terminal does: esc is vim's,
+ * ctrl+c is the program's interrupt, and an arrow is the program's to read.
+ * One key is covey's, ctrl+`, and it puts the screen away without ending the
+ * command. A chunk of plain text is a paste and goes in whole.
+ */
+function handleRunKey(app: AppCtx, input: string, key: Key) {
+  const { store } = app;
+  if (key.ctrl && input === "`") { store.toggleRun(); return; }
+  const special = key.upArrow || key.downArrow || key.leftArrow || key.rightArrow || key.return || key.escape || key.tab || key.backspace || key.delete || key.pageUp || key.pageDown || key.ctrl || key.meta;
+  store.runInput(input.length > 1 && !special ? input : keyBytes(input, key));
 }
 
 /**

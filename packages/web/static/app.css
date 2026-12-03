@@ -334,3 +334,9 @@ details.tool.live .glyph { color: var(--working); }
 .settings .lod button { text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; }
 .settings .lod button small { color: var(--subtle); font-size: 12px; font-weight: normal; }
 .settings .lod button.chosen { border-color: var(--accent); color: var(--accent); }
+/* A `!` command the reader ran: a terminal's darker ground, the command in bold. */
+.shell-run { margin: 6px 0; }
+.shell-run pre { margin: 0; color: var(--code); }
+.shell-run .cmd { color: var(--text); font-weight: 600; }
+.shell-end { font-size: 12px; color: var(--subtle); font-style: italic; padding: 2px 10px; }
+.shell-end.bad { color: var(--warning); }

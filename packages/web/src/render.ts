@@ -8,8 +8,8 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, spliceTags, tagSpanAt } from "@covey/client";
-import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
+import { acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellEnd, shellFailed, spliceTags, tagSpanAt } from "@covey/client";
+import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
@@ -1139,7 +1139,22 @@ function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: str
     }
     case "error":
       return h("div", { class: "note error" }, item.text);
+    case "shell":
+      return shellBlock(item);
   }
+}
+
+/**
+ * A `!` command the reader ran from the terminal client, as a block on the
+ * darker ground a terminal has. The page shows what it printed; the program's
+ * own screen is for a terminal, so a command waiting at one says where to go.
+ */
+function shellBlock(item: ShellRunItem): HTMLElement {
+  const end = shellEnd(item) ?? (item.panel ? "running · waiting for an answer in the terminal client" : "running…");
+  const lead = item.cutLines ? `… ${item.cutLines} earlier lines\n` : "";
+  return h("div", { class: "shell-run" },
+    h("pre", {}, h("span", { class: "cmd" }, `$ ${item.command}`), item.output ? `\n${lead}${item.output}` : ""),
+    h("div", { class: `shell-end${shellFailed(item) ? " bad" : ""}` }, end));
 }
 
 /**

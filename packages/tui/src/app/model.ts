@@ -10,7 +10,7 @@ import { type CellSize, ASSUMED_CELL, graphicsEnabled, CELL_SIZE_QUERY, kittyDel
 import * as Ed from "../editor.js";
 import { type HistoryWalk } from "../history.js";
 import { type ClickRun } from "../mouse.js";
-import { sidebarRows, isLoopbackUrl, type MediaRef, type AppState, isMachinesRowKey, type PickOption, type SidebarRow, previewPage, type Pane, paneOf } from "../store.js";
+import { sidebarRows, isLoopbackUrl, type MediaRef, type AppState, isMachinesRowKey, type PickOption, type SidebarRow, previewPage, type Pane, paneOf, runPaneSize } from "../store.js";
 import { cursorIndex, sidebarCells, sidebarTop, sidebarWindow } from "../sidebar.js";
 import { SIDEBAR_W } from "./shared.js";
 import { commandToken, commandMenu, LOCAL_COMMANDS, commandRows } from "../commands.js";
@@ -342,6 +342,8 @@ function useScroll(m: M7) {
    * memoised row painted in the colours the process started in.
    */
   const terminalLines = useMemo(() => state.terminal?.log.rows() ?? [], [state.terminal?.log, state.terminal?.logGen, themeGen]);
+  /** The `!` command's screen, read once per change of it rather than once per paint. */
+  const runLines = useMemo(() => state.run?.screen.lines() ?? [], [state.run?.screen, state.run?.gen, themeGen]);
   // The scroll the screen shows. The store's count is measured from the bottom
   // and the transcript grows there while a reply streams, so a paint resolves
   // the reader's anchor against the layout it draws (`scroll.ts`). The
@@ -352,7 +354,7 @@ function useScroll(m: M7) {
   /** Scroll to `n` lines from the bottom, and anchor on the line that lands under the top row. */
   const scrollTo = (n: number) => store.setScroll(n, anchorAt(layout, n, transcriptH));
   const machineName = state.view ? (state.machines.get(state.view.machine)?.info?.name ?? "") : "";
-  return { diffLines, terminalLines, scrollFromBottom, liveScroll, scrollTo, machineName };
+  return { diffLines, terminalLines, runLines, scrollFromBottom, liveScroll, scrollTo, machineName };
 }
 
 type M8 = M7 & ReturnType<typeof useScroll>;
@@ -549,6 +551,16 @@ function usePane(m: M11) {
     if (!termOpen) return;
     void store.resizeTerminal(Math.max(20, mainW - 2), Math.max(1, transcriptH - 2));
   }, [termOpen, mainW, transcriptH, store]);
+  /**
+   * A `!` command's screen follows the pane it would take. The size it
+   * starts at goes with the command (`sendTurn`); this follows a resize
+   * while it runs, which the program reads as its window resized.
+   */
+  useEffect(() => {
+    if (!state.run) return;
+    const size = runPaneSize(mainW, transcriptH);
+    store.setRunSize(size.cols, size.rows);
+  }, [state.run?.terminalId, mainW, transcriptH, store]);
 
   // ---- runs -----------------------------------------------------------------
 

@@ -186,6 +186,46 @@ export async function startServer(o: ServerOptions): Promise<{ close(): void; po
  * and `callerThread` below are self-declared — so it is the only one a
  * permission may rest on. `secrets.env` does (#126).
  */
+/** What a connection needs to hand a client the bytes of a shell or of a `!` command. */
+interface TerminalSubs {
+  engine: Engine;
+  send: (m: WireFromDaemon) => void;
+  subs: Map<string, () => void>;
+  termSubs: Map<string, string>;
+  nextId: () => string;
+}
+
+/**
+ * Subscribe the connection to one stream of terminal bytes, and answer the
+ * subscription's id. One subscription per stream per connection: opening
+ * again replaces it, or every byte would arrive twice.
+ */
+function listenTerminal(c: TerminalSubs, terminalId: string): string {
+  const held = c.termSubs.get(terminalId);
+  if (held) { c.subs.get(held)?.(); c.subs.delete(held); }
+  const id = c.nextId();
+  c.subs.set(id, c.engine.onTerminal((tid, ev) => {
+    if (tid === terminalId) c.send({ push: "terminal", subscriptionId: id, terminalId, event: ev });
+  }));
+  c.termSubs.set(terminalId, id);
+  return id;
+}
+
+/**
+ * A `!` command from the composer: start one, or attach to one that runs.
+ * The same gate as `terminal.open`, and the same stream: its bytes go out as
+ * `terminal` pushes.
+ */
+function shellRpc(c: TerminalSubs, method: "shell.run" | "shell.attach", p: { threadId?: unknown; command?: unknown; cols?: number; rows?: number; terminalId?: unknown }) {
+  if (method === "shell.run") {
+    const started = c.engine.shellRun({ threadId: String(p.threadId), command: String(p.command ?? ""), cols: p.cols, rows: p.rows });
+    return { ...started, subscriptionId: listenTerminal(c, started.terminalId) };
+  }
+  const terminalId = String(p.terminalId);
+  const attached = c.engine.shellAttach(terminalId);
+  return { subscriptionId: listenTerminal(c, terminalId), scrollback: attached.scrollback, cols: attached.cols, rows: attached.rows };
+}
+
 function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSelf | null, loopback: boolean) {
   const { engine } = o;
   const send = (m: WireFromDaemon) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
@@ -199,6 +239,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
    */
   const termSubs = new Map<string, string>();
   let subCounter = 0;
+  const terms: TerminalSubs = { engine, send, subs, termSubs, nextId: () => `x${++subCounter}` };
   /**
    * The name this connection gave at `hello`. It says whether a person or a
    * program creates the threads that follow, so it is kept for the life of the
@@ -280,20 +321,15 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         // only, unlike `secrets.env` — the point of this is that the client is
         // usually on another machine from the directory it opens.
         const info = engine.terminalOpen({ threadId: String(p.threadId), cols: p.cols, rows: p.rows });
-        // One subscription per shell per connection. Opening again replaces it.
-        const held = termSubs.get(info.terminalId);
-        if (held) { subs.get(held)?.(); subs.delete(held); }
-        const id = `x${++subCounter}`;
-        const un = engine.onTerminal((terminalId, ev) => {
-          if (terminalId === info.terminalId) send({ push: "terminal", subscriptionId: id, terminalId, event: ev });
-        });
-        subs.set(id, un);
-        termSubs.set(info.terminalId, id);
+        const id = listenTerminal(terms, info.terminalId);
         // No replay and no seq: a stream is not a timeline. What a reader who
         // reconnects needs is the screen, and `scrollback` is already in this
         // answer — so there is nothing to synchronize after it.
         return { ...info, subscriptionId: id };
       }
+      case "shell.run":
+      case "shell.attach":
+        return shellRpc(terms, req.method, p);
       case "terminal.input":
         engine.terminalInput(String(p.terminalId), String(p.data ?? ""));
         return null;

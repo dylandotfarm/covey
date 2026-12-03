@@ -2,7 +2,8 @@ import { currentAsk, takeAnswer } from "../question.js";
 import * as Ed from "../editor.js";
 import { tagSpanAt, cutTag } from "../attachments.js";
 import { stepHistory, sentMessages } from "../history.js";
-import { acceptCommand } from "../commands.js";
+import { acceptCommand, shellCommand } from "../commands.js";
+import { runPaneSize } from "../store.js";
 import { acceptMention } from "../mentions.js";
 import type { AppCtx, AppKey } from "./model.js";
 import { handleEscape } from "./keys.js";
@@ -137,8 +138,8 @@ function handleSendKey(app: AppCtx, key: AppKey): boolean {
   const text = draft.trim();
   // An image on its own is a legitimate turn: its tag is the whole text.
   if (!text) return true;
-  void store.sendTurn(text);
-  if (running) store.notify("sent — the agent picks it up at its next tool call");
+  void store.sendTurn(text, runPaneSize(app.mainW, app.transcriptH));
+  if (running && shellCommand(text) === null) store.notify("sent — the agent picks it up at its next tool call");
   setDraft(""); setCaret(0);
   return true;
 }

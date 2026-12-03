@@ -18,9 +18,9 @@
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Image } from "expo-image";
-import { chainLabel, type TimelineRow } from "@covey/client";
+import { chainLabel, shellEnd, shellFailed, type TimelineRow } from "@covey/client";
 import { attachmentKind, relTime, rowSignature } from "@covey/web";
-import { questionAnswers, questionAsks, type ApprovalItem, type Attachment, type QuestionItem, type TimelineItem } from "@covey/protocol";
+import { questionAnswers, questionAsks, type ApprovalItem, type Attachment, type QuestionItem, type ShellRunItem, type TimelineItem } from "@covey/protocol";
 import { MONO, SIZE, T } from "../theme";
 import { Markdown, type MarkdownContext } from "./Markdown";
 import { Icon } from "../Icon";
@@ -208,8 +208,7 @@ function ItemView({ item, open, ctx, onToggle }: {
         </View>
       );
 
-    case "assistant":
-      return <Markdown text={item.text} ctx={ctx} />;
+    case "assistant": return <Markdown text={item.text} ctx={ctx} />;
 
     case "thinking":
       // A thought folds away and its text is never sent to the summariser, but
@@ -271,7 +270,24 @@ function ItemView({ item, open, ctx, onToggle }: {
           <Text style={{ color: T.danger, fontSize: SIZE.small }} selectable>{item.text}</Text>
         </View>
       );
+    case "shell": return <ShellView item={item} open={open} />;
   }
+}
+
+/**
+ * A `!` command the reader ran from the terminal client. The phone shows what
+ * it printed; a program's own screen needs a terminal.
+ */
+function ShellView({ item, open }: { item: ShellRunItem; open: boolean }) {
+  return (
+    <View style={st.tool}>
+      <Text style={[st.toolName, { color: T.text, fontWeight: "600" }]} selectable>$ {item.command}</Text>
+      {item.output ? <Text style={st.output} selectable numberOfLines={open ? undefined : 20}>{item.cutLines ? `… ${item.cutLines} earlier lines\n` : ""}{item.output}</Text> : null}
+      <Text style={{ color: shellFailed(item) ? T.warning : T.subtle, fontSize: 10, fontStyle: "italic" }}>
+        {shellEnd(item) ?? (item.panel ? "running · waiting for an answer in the terminal client" : "running…")}
+      </Text>
+    </View>
+  );
 }
 
 function RowBody({ row, ctx }: { row: TimelineRow; ctx: RowContext }) {

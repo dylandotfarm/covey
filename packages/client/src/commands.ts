@@ -1,4 +1,4 @@
-import type { SlashCommandInfo, ThreadCommands } from "@covey/protocol";
+import type { ShellRunItem, SlashCommandInfo, ThreadCommands } from "@covey/protocol";
 
 /**
  * The `/` prefix in a composer.
@@ -114,4 +114,36 @@ export function coveyCommand(text: string): SlashCommandInfo | null {
   const name = text.trim().toLowerCase();
   if (!name.startsWith("/")) return null;
   return COVEY_COMMANDS.find((c) => c.name === name.slice(1)) ?? null;
+}
+
+/**
+ * The command a draft runs when it starts with `!`, or `null` when the draft
+ * goes to the agent.
+ *
+ * `!ls` runs `ls` in the thread's directory, in a terminal of its own, and
+ * the agent is told what it printed. A `!` alone, or one followed by nothing
+ * but spaces, is not a command: it is a reader who has not typed it yet, and
+ * the line goes nowhere. Only the very start counts, so a sentence that ends
+ * in `!` is prose.
+ */
+export function shellCommand(text: string): string | null {
+  if (!text.startsWith("!")) return null;
+  return text.slice(1).trim();
+}
+
+/**
+ * How a `!` command ended, in the words every client paints under it, or
+ * `null` while it runs. What a running command says is each client's own,
+ * because only the terminal client can show the program's screen.
+ */
+export function shellEnd(item: ShellRunItem): string | null {
+  if (item.status === "running") return null;
+  if (item.status === "error") return item.text ?? "could not start";
+  const end = item.signal === "SIGHUP" ? "closed" : item.signal ? `ended by ${item.signal}` : item.exitCode === null ? "ended" : `exit ${item.exitCode}`;
+  return item.drew ? `${end} · a full-screen program, so covey kept none of its screen` : end;
+}
+
+/** The command failed or was stopped, so its last row is painted as a warning. */
+export function shellFailed(item: ShellRunItem): boolean {
+  return item.status === "error" || (item.exitCode ?? 0) !== 0 || (!!item.signal && item.signal !== "SIGHUP");
 }

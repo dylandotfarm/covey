@@ -505,6 +505,22 @@
   needs no ctrl fallback, unlike covey's cmd bindings: under the kitty protocol it is
   codepoint 96 with ctrl, and without it the terminal sends a bare NUL that Ink's legacy
   parser turns into `String.fromCharCode(0 + 96)` — the backtick either way.
+- A draft that starts with `!` runs a command (`shellCommand` in `@covey/client`): in the
+  thread's directory, on the daemon's machine, **in a pty**, and its output goes to the
+  agent as a turn of its own, with the `shell` item standing where a message would.
+  `!claude /login` is the reason it exists. The pty is `packages/daemon/pty/covey-pty.py`,
+  standard library only, and not a native module: the rule is nothing compiled at install
+  and nothing native loaded into the node process, and a separate Python process is
+  neither. No `python3` falls back to pipes. The daemon keeps the screen with
+  `@xterm/headless` (`shellRun.ts`) so the text kept is the text shown, and **never keeps
+  what the reader typed**: `noecho` is a password prompt, whose output is kept because the
+  screen shows none of the answer, and `raw` or the alternate screen is a program that can
+  draw the keys, whose output is not kept at all (`drew`). Read the alternate screen at
+  the escape sequence, never after the chunk. The TUI paints a program that takes the
+  panel with the same emulator (`termScreen.ts`), every key goes to it, and ctrl+` is the
+  one key covey keeps — never esc, which is vim's. Eleven App tests fake the store with
+  the methods a mount calls, so a new method called on every mount breaks all of them:
+  call it only while a command runs. `docs/DESIGN.md` holds the rest.
 - `components/App.tsx` is a shell of a few lines. `app/model.ts` builds the model of one
   render (`useAppModel`, a chain of hooks called in a fixed order, so every effect runs
   where it ran when they were one function), and every handler in `src/app` is a plain

@@ -7,7 +7,7 @@ import type {
   ThreadOrigin, SecretEntry, SecretWrite, TerminalEvent, TerminalInfo, TerminalSignal,
 } from "@covey/protocol";
 import { isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
-import { MAX_TERMINAL_INPUT, MAX_TERMINALS } from "@covey/protocol";
+import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem } from "@covey/protocol";
 import type { ModelChoice } from "@covey/protocol";
 import { Db } from "./db.js";
 import { ClaudeSession, type SessionSink, type QueryFactory } from "./claude.js";
@@ -22,6 +22,7 @@ import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, defaultLive
 import { generateTitle, fallbackTitle } from "./title.js";
 import { ChainTracker, summariseActivity } from "./activity.js";
 import { ThreadTerminal, TerminalError } from "./terminal.js";
+import { ShellRun, shellTurnText } from "./shellRun.js";
 import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
@@ -176,6 +177,8 @@ export class Engine {
    * opened it and dies with the thread.
    */
   private terminals = new Map<string, ThreadTerminal>();
+  /** The `!` commands running now, by the id of their stream. */
+  private shellRuns = new Map<string, ShellRun>();
   private threadListeners = new Set<ThreadListener>();
   /** Per-item throttle for streaming upserts. */
   private streamTimers = new Map<string, { latest: TimelineItem; timer: NodeJS.Timeout }>();
@@ -2547,7 +2550,7 @@ export class Engine {
     return findingFor(ref, base, await host.revList(base, ref.branch));
   }
 
-  private async startTurn(threadId: string, turnId: string, text: string, attachments: Attachment[]): Promise<number> {
+  private async startTurn(threadId: string, turnId: string, text: string, attachments: Attachment[], titleText = text): Promise<number> {
     const t = this.db.getThread(threadId)!;
     const p = this.db.getProject(t.projectId);
     if (!p) throw new EngineError("not_found", "project not found");
@@ -2573,9 +2576,9 @@ export class Engine {
     // rename it. The first line stands in at once; a weak model improves on it
     // a few seconds later.
     const nameIt = titleIsAuto(fresh) && (firstMessage || fresh.title === "New thread");
-    if (nameIt) { fresh.title = fallbackTitle(text); fresh.titleAuto = true; }
+    if (nameIt) { fresh.title = fallbackTitle(titleText); fresh.titleAuto = true; }
     const seq = this.putThreadAndEmit(fresh);
-    if (nameIt) void this.autoTitle(threadId, text, cwd);
+    if (nameIt) void this.autoTitle(threadId, titleText, cwd);
     return seq;
   }
 
@@ -2930,25 +2933,123 @@ export class Engine {
 
   terminalInput(terminalId: string, data: string) {
     if (data.length > MAX_TERMINAL_INPUT) throw new EngineError("too_large", `a shell takes ${MAX_TERMINAL_INPUT} characters at a time`);
+    const run = this.shellRuns.get(terminalId);
+    if (run) { run.proc.write(data); return; }
     const term = this.terminalById(terminalId);
     shellCall(() => term.write(data));
   }
 
   terminalSignal(terminalId: string, signal: TerminalSignal) {
+    const run = this.shellRuns.get(terminalId);
+    if (run) { run.proc.signal(signal); return; }
     this.terminalById(terminalId).signal(signal);
   }
 
   terminalResize(terminalId: string, cols: number, rows: number) {
+    const run = this.shellRuns.get(terminalId);
+    if (run) { run.resize(clampSize(cols, 80), clampSize(rows, 24)); return; }
     this.terminalById(terminalId).resize(clampSize(cols, 80), clampSize(rows, 24));
   }
 
   terminalClose(terminalId: string) {
     // A shell already gone is a close that has nothing to do, not an error: a
     // reader who presses ctrl+d twice means it once.
+    const run = this.shellRuns.get(terminalId);
+    if (run) { run.proc.close(); return; }
     const term = this.findTerminal(terminalId);
     if (!term) return;
     term.close();
     this.terminals.delete(term.threadId);
+  }
+
+  // ---- commands from the composer: `!ls` -----------------------------------
+
+  /**
+   * Run one command the reader typed after a `!`, in a pty, in the thread's
+   * directory.
+   *
+   * One at a time per thread. A second would share the reader's keyboard with
+   * the first, and the panel can show one screen.
+   */
+  shellRun(p: { threadId: string; command: string; cols?: number; rows?: number }): { itemId: string; terminalId: string } {
+    const t = this.db.getThread(p.threadId);
+    if (!t) throw new EngineError("not_found", "thread not found");
+    const command = p.command.trim();
+    if (!command) throw new EngineError("bad_body", "write a command after the !");
+    if (command.length > MAX_SHELL_COMMAND) throw new EngineError("too_large", `a command takes ${MAX_SHELL_COMMAND} characters at most`);
+    for (const run of this.shellRuns.values()) {
+      if (run.item.threadId === t.id) throw new EngineError("busy", `\`${run.item.command}\` is still running here; end it first`);
+    }
+    const cwd = this.threadCwd(t);
+    if (!existsSync(cwd)) throw new EngineError("not_found", `${cwd} is gone, so there is nowhere to run the command`);
+    const now = new Date().toISOString();
+    const terminalId = randomUUID();
+    const item: ShellRunItem = {
+      id: `sh:${terminalId}`, threadId: t.id, turnId: null, seq: 0, createdAt: now, updatedAt: now,
+      kind: "shell", command, cwd, status: "running", exitCode: null, signal: null, terminalId,
+      panel: false, drew: false, output: null,
+    };
+    this.persistItem(item);
+    const run = new ShellRun(item, { cols: clampSize(p.cols, 80), rows: clampSize(p.rows, 24) }, {
+      persist: (i) => { this.persistItem(i); },
+      emit: (id, threadId, ev) => this.emitTerminal(id, threadId, ev),
+      ended: (i, quiet) => {
+        this.shellRuns.delete(terminalId);
+        if (quiet) return;
+        void this.shellTurn(i).catch((e) => this.opts.log?.(`shell turn failed thread=${i.threadId.slice(0, 8)}: ${e?.message ?? e}`));
+      },
+    });
+    this.shellRuns.set(terminalId, run);
+    this.opts.log?.(`shell run thread=${t.id.slice(0, 8)} pty=${run.proc.pty} cwd=${cwd}`);
+    return { itemId: item.id, terminalId };
+  }
+
+  /** End the `!` commands of threads that are going. Nobody is left to read them, so the agent hears nothing. */
+  private endShellRuns(threadIds: string[]) {
+    const going = new Set(threadIds);
+    for (const run of this.shellRuns.values()) {
+      if (!going.has(run.item.threadId)) continue;
+      run.quiet = true;
+      run.proc.close();
+    }
+  }
+
+  /** What a `!` command has written so far, for a client that attaches late. */
+  shellAttach(terminalId: string): { threadId: string; scrollback: string; cols: number; rows: number } {
+    const run = this.shellRuns.get(terminalId);
+    if (!run) throw new EngineError("not_found", "that command has ended");
+    return { threadId: run.item.threadId, scrollback: this.redact(run.item.threadId, run.proc.scrollback), cols: run.proc.cols, rows: run.proc.rows };
+  }
+
+  /**
+   * Tell the agent what a `!` command showed, as a turn.
+   *
+   * The item stands in the transcript where the reader's message would, so
+   * no user message is written. The text comes from the stored item, which
+   * `persistItem` has already redacted. A turn that is running reads it at
+   * its next tool boundary, as a message typed mid-turn does.
+   */
+  private async shellTurn(ended: ShellRunItem) {
+    const t = this.db.getThread(ended.threadId);
+    const stored = this.db.getItem(ended.id);
+    if (!t || !stored || stored.kind !== "shell") return;
+    const text = shellTurnText(stored);
+    const running = t.latestTurn?.state === "running";
+    const live = this.sessions.get(t.id);
+    if (running && live?.running && live.activeTurnId === t.latestTurn!.turnId) {
+      live.foldIntoTurn(text);
+      return;
+    }
+    const turnId = randomUUID();
+    this.persistItem({ ...stored, turnId });
+    if (running) {
+      const q = this.queues.get(t.id) ?? [];
+      q.push({ turnId, text, attachments: [] });
+      this.queues.set(t.id, q);
+      this.mutateThread(t.id, (x) => { x.queuedTurns = q.length; });
+      return;
+    }
+    await this.startTurn(t.id, turnId, text, [], `$ ${stored.command}`);
   }
 
   onTerminal(l: TerminalListener) { this.terminalListeners.add(l); return () => this.terminalListeners.delete(l); }
@@ -3006,6 +3107,7 @@ export class Engine {
 
   /** Close the shell of these threads, because the threads themselves are going. */
   private closeTerminalsOf(threadIds: string[]) {
+    this.endShellRuns(threadIds);
     for (const id of threadIds) {
       const term = this.terminals.get(id);
       if (!term) continue;
@@ -3285,6 +3387,9 @@ export class Engine {
    * order the archive did the two things.
    */
   private async stopThreadProcesses(threadId: string, procs: ThreadProcess[], did: "Archived" | "Moved" = "Archived"): Promise<void> {
+    // A `!` command is the reader's, so `findThreadProcesses` misses it: its
+    // environment carries no thread id. It goes for the same reason the rest do.
+    this.endShellRuns([threadId]);
     if (!procs.length) return;
     await stopProcesses(procs);
     // A command line holds what the shell expanded, so a secret's value can
