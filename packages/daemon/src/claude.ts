@@ -3,38 +3,18 @@ import type { Options, Query, SDKMessage, SDKUserMessage, PermissionResult, Perm
 // machine runs, and it binds the executable onto every query (`sdk.ts`).
 import { query } from "./sdk.js";
 import { randomUUID } from "node:crypto";
-import type { PermissionMode, TimelineItem, ToolCallItem, ToolBackground, ApprovalItem, QuestionItem, QuestionAsk, Attachment, SlashCommandInfo, ModelCounts, TurnUsage } from "@covey/protocol";
+import type { PermissionMode, TimelineItem, ToolBackground, ApprovalItem, QuestionItem, QuestionAsk, Attachment, ModelCounts, TurnUsage } from "@covey/protocol";
 import { summariseTool } from "./toolSummary.js";
 import { toCommandInfos } from "./slashCommands.js";
 import { attachmentBlocks } from "./attachments.js";
 import { ADMIN_KEY_ENV, withoutAdminKey } from "./chat.js";
 import type { SessionStore } from "@anthropic-ai/claude-agent-sdk";
+import type { AgentSession, ApprovalAnswer, SessionSink } from "./agentSession.js";
 
-/**
- * Drives one Claude Code SDK session for one thread.
- *
- * The session is a long-lived subprocess fed by a streaming input queue, so
- * multiple turns reuse the same process. Every SDK message is translated into
- * TimelineItem upserts through `sink`.
- */
-export interface SessionSink {
-  upsertItem(item: TimelineItem, opts?: { streaming?: boolean }): void;
-  getItemByToolUse(toolUseId: string): ToolCallItem | null;
-  onStatus(status: "starting" | "running" | "waiting" | "idle" | "error" | "interrupted", error?: string): void;
-  onTurnComplete(info: { usage: TurnUsage; isError: boolean; result: string; userMessageUuid: string | null }): void;
-  /**
-   * The CLI is writing and covey holds no turn: a background task reported and
-   * woke the agent (#156). Open a turn for the work and answer with its id, or
-   * `null` when there is no thread to open one on.
-   */
-  onUnpromptedTurn(): string | null;
-  onSessionInit(info: { model: string; claudeCodeVersion: string; permissionMode: string }): void;
-  onModelUsed(model: string): void;
-  /** The whole `/` menu for this thread, replacing whatever it held before. */
-  onCommands(commands: SlashCommandInfo[]): void;
-  now(): string;
-}
+export type { SessionSink } from "./agentSession.js";
 
+/** What a Claude session needs to start: the engine's own parameters, and the
+ *  store its transcript lives in. */
 export interface SessionParams {
   threadId: string;
   sessionId: string;
@@ -93,7 +73,15 @@ interface Pending {
  */
 export type QueryFactory = (args: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
 
-export class ClaudeSession {
+/**
+ * Drives one Claude Code SDK session for one thread: the Claude backend's
+ * `AgentSession`.
+ *
+ * The session is a long-lived subprocess fed by a streaming input queue, so
+ * multiple turns reuse the same process. Every SDK message is translated into
+ * TimelineItem upserts through `sink`.
+ */
+export class ClaudeSession implements AgentSession {
   private q: Query | null = null;
   private abort = new AbortController();
   private queue: SDKUserMessage[] = [];
@@ -412,6 +400,12 @@ export class ClaudeSession {
     return true;
   }
 
+  answer(requestId: string, answer: ApprovalAnswer): boolean {
+    const { behavior, ...extra } = answer;
+    const result = this.buildResponse(requestId, behavior, extra);
+    return result !== null && this.respond(requestId, result);
+  }
+
   private failPending(reason: string) {
     for (const [id, p] of this.pending) {
       p.resolve({ behavior: "deny", message: reason });
@@ -646,7 +640,7 @@ export class ClaudeSession {
     switch (msg.type) {
       case "system": {
         if (msg.subtype === "init") {
-          this.sink.onSessionInit({ model: msg.model, claudeCodeVersion: msg.claude_code_version, permissionMode: msg.permissionMode });
+          this.sink.onSessionInit({ model: msg.model, version: msg.claude_code_version, permissionMode: msg.permissionMode });
           this.terminalCommands = msg.terminal_slash_commands ?? [];
           // The init message names the commands but not their descriptions, so
           // the menu still needs the full list. Ask for it here, where the

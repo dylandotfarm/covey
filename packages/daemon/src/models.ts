@@ -1,5 +1,6 @@
 import type { query as SdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { ModelChoice } from "@covey/protocol";
+import type { AgentModels } from "./agentSession.js";
 
 /**
  * The models a machine offers, read from the Claude Code installed on it.
@@ -17,11 +18,8 @@ import type { ModelChoice } from "@covey/protocol";
  * list and abort.
  */
 
-/** What the read found. `claudeDefault` is the row Claude Code calls "Default". */
-export interface ClaudeModels {
-  models: ModelChoice[];
-  claudeDefault?: ModelChoice;
-}
+/** What the read found. `defaultModel` is the row Claude Code calls "Default". */
+export type ClaudeModels = AgentModels;
 
 /** Longer than this and something is wrong with the install; keep the fallback. */
 const TIMEOUT_MS = 20_000;
@@ -94,7 +92,7 @@ async function* neverSends(): AsyncGenerator<never> {
  */
 export function toChoices(infos: SdkModelInfo[]): ClaudeModels | null {
   const models: ModelChoice[] = [];
-  let claudeDefault: ModelChoice | undefined;
+  let defaultModel: ModelChoice | undefined;
   for (const i of infos) {
     if (!i.value || !i.displayName) continue;
     const row: ModelChoice = {
@@ -103,9 +101,9 @@ export function toChoices(infos: SdkModelInfo[]): ClaudeModels | null {
       ...(i.resolvedModel ? { resolved: i.resolvedModel } : {}),
       ...(i.description ? { description: i.description } : {}),
     };
-    if (row.id === "") claudeDefault = row;
+    if (row.id === "") defaultModel = row;
     else models.push(row);
   }
   // An answer with no model in it tells a client nothing it can pick from.
-  return models.length === 0 ? null : { models, ...(claudeDefault ? { claudeDefault } : {}) };
+  return models.length === 0 ? null : { models, ...(defaultModel ? { defaultModel } : {}) };
 }
