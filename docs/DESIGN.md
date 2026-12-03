@@ -804,7 +804,7 @@ the claim is per machine; a claim every machine can see is a known gap below.
 **Opening a pull request** is `thread.openPullRequest`. The daemon that holds the branch
 pushes it, runs `gh pr create`, records the number and starts the watch. When the thread took
 an issue and the body does not name it, the daemon adds `Closes #N`. `createPullRequest` is
-the second write on `GhHost`, beside `mergePullRequest`; a host has neither unless it was
+the second write on `Forge`, beside `mergePullRequest`; a forge has neither unless it was
 built with it, and `assertReadOnly` still refuses `pr create` on the read path. A pull request
 opened by hand is handed to covey with `thread.watch`.
 
@@ -834,7 +834,7 @@ outside host stays a link, and the markdown sanitizer strips a `<video>` with an
 source. The REST and GraphQL APIs have no endpoint for one, but the route the web form uses
 takes the `gh` token: `POST uploads.github.com/user-attachments/assets` with the name, the
 media type and the repository id in the query, and the bytes as the body, answers 201 and a
-`github.com/user-attachments/assets/<uuid>` URL. `uploadAttachment` on `GhHost` is that
+`github.com/user-attachments/assets/<uuid>` URL. `uploadAttachment` on `Forge` is that
 call, the third write, and `commentPullRequest` the fourth; each exists only on a host built
 with `allowAttach` or `allowComment`. `integrate/attach.ts` is pure and holds the rules: the
 media type comes from the extension and only what GitHub renders is allowed; an image may be
@@ -851,7 +851,7 @@ when the URL dies.
 
 **The daemon that holds the branch watches.** A poll runs on a timer, thirty seconds after
 the last one and half as long again after every quiet poll, up to five minutes. It reads the
-pull request and its line comments through `GhHost`, so a test hands in `fakeHost` and
+pull request and its line comments through `Forge`, so a test hands in `fakeHost` and
 reaches nothing. `integrate/news.ts` is pure: it takes the facts and the cursor of what the
 thread has heard, and answers with the events the thread has not seen. Three rules live
 there, and each has a test:

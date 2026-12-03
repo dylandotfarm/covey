@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BaseHead } from "@covey/protocol";
 import { isStale, summariseCheck, summariseChecks } from "./checks.js";
-import type { RollupEntry } from "./gh.js";
+import type { RollupEntry } from "./forge.js";
 
 /**
  * The real rollup of pull request #64 of this repository, as

@@ -34,7 +34,7 @@ function engineOn() {
   const dir = mkdtempSync(join(tmpdir(), "covey-base-"));
   const db = new Db(dir);
   const host = fakeHost({ canCreate: true, prs: {} });
-  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, { ghHost: () => host });
+  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, { forge: () => host });
   const send = (cmd: any) => engine.dispatch({ ...cmd, commandId: randomUUID() });
   return { engine, db, host, send, drop: () => rmSync(dir, { recursive: true, force: true }) };
 }

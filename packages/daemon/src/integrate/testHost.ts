@@ -1,5 +1,5 @@
 /**
- * A `GhHost` that starts no process.
+ * A `Forge` that starts no process.
  *
  * Every test in this directory uses it, and so does the watch test in the
  * engine. Nothing here reaches GitHub, nothing here merges, and nothing here
@@ -12,7 +12,7 @@
 import type { BaseHead, GitHubIssue, GitHubPullRequest, RunMemberRef, RunMemberState } from "@covey/protocol";
 import type { OwnerPlan } from "./attach.js";
 import { summariseCheck } from "./checks.js";
-import { UploadRefused, type AttachmentUpload, type BranchCommit, type CommentEntry, type GhHost, type IssueFacts, type ItemKind, type PullRequestFacts, type ReviewEvent } from "./gh.js";
+import { UploadRefused, type AttachmentUpload, type BranchCommit, type CommentEntry, type Forge, type IssueFacts, type ItemKind, type PullRequestFacts, type ReviewEvent } from "./forge.js";
 
 export interface FakeHostOptions {
   prs?: Record<string, PullRequestFacts | null>;
@@ -48,7 +48,7 @@ export interface FakeHostOptions {
   mergeFail?: Error | null;
 }
 
-export interface FakeHost extends GhHost {
+export interface FakeHost extends Forge {
   /** Every merge the code under test asked for. A test asserts on this. */
   readonly merges: { number: number; method: string }[];
   /** Every pull request the code under test opened. */
@@ -78,6 +78,8 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
   const READ_AT = "2026-09-21T12:00:00Z";
   const byNumber = (number: number) => Object.values(options.prs ?? {}).find((p) => p?.number === number) ?? null;
   const host: FakeHost = {
+    kind: "github",
+    ...fakeIssueReads(options, failing, READ_AT),
     merges,
     opened,
     uploads,
@@ -100,9 +102,6 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
       failing();
       reads.comments++;
       return options.lineComments?.[number] ?? [];
-    },
-    async issue(number) {
-      return options.issues?.[number] ?? null;
     },
     async baseHead() {
       return options.base ?? null;
@@ -249,3 +248,28 @@ export function pr(over: Partial<PullRequestFacts> & { number: number }): PullRe
 }
 
 export type { RunMemberState };
+
+/** The fake's reads of an issue, and a run's reads, from the same options. */
+function fakeIssueReads(options: FakeHostOptions, failing: () => void, readAt: string): Pick<Forge, "issue" | "runIssues" | "runPullRequest"> {
+  return {
+    async issue(number) {
+      return options.issues?.[number] ?? null;
+    },
+    async runIssues(numbers) {
+      // The real read never throws: a failure is said in `error`, per number.
+      if (options.fail) return { issues: [], error: numbers.map((n) => `#${n}: ${options.fail!.message}`).join(" · ") || null };
+      const issues = numbers.flatMap((n) => {
+        const i = options.issues?.[n];
+        return i ? [{ number: i.number, title: i.title, url: i.url, state: i.state, labels: [] }] : [];
+      });
+      const missing = numbers.filter((n) => !options.issues?.[n]);
+      return { issues, error: missing.length ? missing.map((n) => `#${n}: not found`).join(" · ") : null };
+    },
+    async runPullRequest(branch) {
+      failing();
+      const pr = options.prs?.[branch];
+      if (!pr) return null;
+      return { number: pr.number, title: pr.title, url: pr.url, state: pr.state, isDraft: pr.isDraft, headRefName: pr.headRefName, readAt };
+    },
+  };
+}

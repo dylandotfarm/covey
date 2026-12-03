@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertReadOnly, realGhHost, parsePullRequestUrl, parsePullRequest, parseIssueItem, parsePullRequestItem, parseUploadAnswer, uploadRequest, UPLOAD_URL } from "./gh.js";
+import { assertReadOnly, ghError, githubForge, parseRunIssue, parseRunPullRequest, parsePullRequestUrl, parsePullRequest, parseIssueItem, parsePullRequestItem, parseUploadAnswer, uploadRequest, UPLOAD_URL } from "./gh.js";
 
 test("the read path allows the commands it reads with", () => {
   for (const args of [
@@ -57,16 +57,16 @@ test("gh api with a body is a write, because gh turns it into a POST", () => {
 });
 
 test("a host built without the merge capability has no way to merge", () => {
-  const readOnly = realGhHost({ cwd: process.cwd() });
+  const readOnly = githubForge({ cwd: process.cwd() });
   assert.equal(readOnly.mergePullRequest, undefined, "nothing can call what is not there");
-  const integrator = realGhHost({ cwd: process.cwd(), allowMerge: true });
+  const integrator = githubForge({ cwd: process.cwd(), allowMerge: true });
   assert.equal(typeof integrator.mergePullRequest, "function");
 });
 
 test("a host built without the create capability has no way to open a pull request", () => {
-  const readOnly = realGhHost({ cwd: process.cwd() });
+  const readOnly = githubForge({ cwd: process.cwd() });
   assert.equal(readOnly.createPullRequest, undefined, "nothing can call what is not there");
-  const opener = realGhHost({ cwd: process.cwd(), allowCreate: true });
+  const opener = githubForge({ cwd: process.cwd(), allowCreate: true });
   assert.equal(typeof opener.createPullRequest, "function");
 });
 
@@ -91,10 +91,10 @@ test("gh pr view output becomes the facts the watch reads", () => {
 });
 
 test("a host built without the attach or comment capability has no way to upload or comment", () => {
-  const readOnly = realGhHost({ cwd: process.cwd() });
+  const readOnly = githubForge({ cwd: process.cwd() });
   assert.equal(readOnly.uploadAttachment, undefined, "nothing can call what is not there");
   assert.equal(readOnly.commentPullRequest, undefined);
-  const attacher = realGhHost({ cwd: process.cwd(), allowAttach: true, allowComment: true });
+  const attacher = githubForge({ cwd: process.cwd(), allowAttach: true, allowComment: true });
   assert.equal(typeof attacher.uploadAttachment, "function");
   assert.equal(typeof attacher.commentPullRequest, "function");
   assert.equal(attacher.createPullRequest, undefined, "attach does not bring create along");
@@ -117,20 +117,20 @@ test("the upload's answer is the URL it gives on 201, and anything else is null"
 });
 
 test("a host built without the review or the close capability has no way to review or close (#108)", () => {
-  const readOnly = realGhHost({ cwd: process.cwd() });
+  const readOnly = githubForge({ cwd: process.cwd() });
   assert.equal(readOnly.reviewPullRequest, undefined);
   assert.equal(readOnly.closeItem, undefined);
   assert.equal(readOnly.reopenItem, undefined);
   assert.equal(readOnly.commentIssue, undefined);
   assert.equal(typeof readOnly.itemKind, "function", "the read is on every host");
-  const reviewer = realGhHost({ cwd: process.cwd(), allowReview: true });
+  const reviewer = githubForge({ cwd: process.cwd(), allowReview: true });
   assert.equal(typeof reviewer.reviewPullRequest, "function");
   assert.equal(reviewer.closeItem, undefined, "one flag, one write");
-  const closer = realGhHost({ cwd: process.cwd(), allowClose: true });
+  const closer = githubForge({ cwd: process.cwd(), allowClose: true });
   assert.equal(typeof closer.closeItem, "function");
   assert.equal(typeof closer.reopenItem, "function");
   assert.equal(closer.reviewPullRequest, undefined);
-  const commenter = realGhHost({ cwd: process.cwd(), allowComment: true });
+  const commenter = githubForge({ cwd: process.cwd(), allowComment: true });
   assert.equal(typeof commenter.commentIssue, "function");
   assert.equal(typeof commenter.commentPullRequest, "function");
 });
@@ -179,4 +179,29 @@ test("parseIssueItem reads what gh issue view prints, and an empty answer is an 
   assert.equal(bare.body, "");
   assert.deepEqual(bare.comments, []);
   assert.equal(parseIssueItem({ number: 1, state: "closed" }, { viewer: null, readAt: "t" }).state, "CLOSED");
+});
+
+test("the GitHub forge says which forge it is", () => {
+  assert.equal(githubForge({ cwd: "/nowhere" }).kind, "github");
+});
+
+test("a run's issue reads the labels by name, and output that is not JSON is no issue", () => {
+  const out = JSON.stringify({ number: 45, title: "Fix it", url: "https://github.com/o/r/issues/45", state: "OPEN", labels: [{ name: "bug" }, "p1"] });
+  assert.deepEqual(parseRunIssue(out), { number: 45, title: "Fix it", url: "https://github.com/o/r/issues/45", state: "OPEN", labels: ["bug", "p1"] });
+  assert.equal(parseRunIssue("not json"), null);
+});
+
+test("a run's pull request is the first one listed, and an empty list is none", () => {
+  const out = JSON.stringify([{ number: 7, title: "Change", url: "https://github.com/o/r/pull/7", state: "OPEN", isDraft: true }]);
+  assert.deepEqual(parseRunPullRequest(out, "covey/abc", "2026-12-03T00:00:00Z"), {
+    number: 7, title: "Change", url: "https://github.com/o/r/pull/7", state: "OPEN", isDraft: true, headRefName: "covey/abc", readAt: "2026-12-03T00:00:00Z",
+  });
+  assert.equal(parseRunPullRequest("[]", "covey/abc", "now"), null);
+  assert.equal(parseRunPullRequest("not json", "covey/abc", "now"), null);
+});
+
+test("a gh failure is said in words a person can act on", () => {
+  assert.equal(ghError({ code: "ENOENT" }), "gh is not installed on this machine");
+  assert.match(ghError({ stderr: "To get started with GitHub CLI, please run:  gh auth login" }), /not logged in/);
+  assert.equal(ghError({ stderr: "could not resolve to an issue\nmore" }), "could not resolve to an issue");
 });

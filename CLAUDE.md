@@ -965,12 +965,16 @@
   the script cannot date counts as a violation, never as a pass. CI passes `--locked` to
   every cargo command so it never resolves a version the audit has not seen. Keep the two
   ignore warnings: they name the flag and say the rule waits on the toolchain.
-- `packages/daemon/src/integrate/` reaches `gh` and `git` through one `GhHost`
-  (`integrate/gh.ts`); everything else there is pure. Tests use `fakeHost`, so nothing
+- `packages/daemon/src/integrate/` reaches a forge and `git` through one `Forge`
+  (`integrate/forge.ts`, #251); everything else there is pure. GitHub through `gh`
+  (`integrate/gh.ts`, `githubForge`) is the one forge today, and `forgeKind` is the one
+  place that picks a project's forge, so a second forge adds its answer there and in
+  `Engine.forgeFor`. A run's issues and a member's pull request go through it as well —
+  never a `gh` call from the engine. Tests use `fakeHost`, so nothing
   merges and nothing opens a pull request during `pnpm test`. The read path calls
   `assertReadOnly` first, which throws on a `gh` command that can change a repository. The
-  four writes, `mergePullRequest`, `createPullRequest`, `commentPullRequest` and
-  `uploadAttachment`, exist on a host only when it was built with `allowMerge`,
+  writes, such as `mergePullRequest`, `createPullRequest`, `commentPullRequest` and
+  `uploadAttachment`, exist on a forge only when it was built with `allowMerge`,
   `allowCreate`, `allowComment` or `allowAttach`.
 - A thread can set a **timer** on itself: `covey timer 10m --note "…"`, and covey
   sends a turn when the time is up. It is the watch's own rule with a clock in place of a
@@ -1089,7 +1093,7 @@
   that outlives a turn, because the CLI clears its own bookkeeping after the result
   handler). A message nobody has answered stops it outright. Change `plugin/skills/covey/SKILL.md` with it: the
   agent's last turn is then the one before the merge. An engine test passes
-  `EngineOptions.ghHost` so no test reaches GitHub. A watch's merge policy is `manual` unless
+  `EngineOptions.forge` so no test reaches GitHub. A watch's merge policy is `manual` unless
   the caller says `auto`; under `auto` the daemon merges only what `mergeReadiness` calls
   ready, and never under a running turn. A green check is not a merge, and the other half
   of the verdict is `mergeBlock`: a draft, a conflict, a base that has moved, a review the
@@ -1294,7 +1298,7 @@
   one target (#115): a thumb aimed at the row used to hit the chip. Hold a row there and the
   conversation's sheet comes up, and its first rows name each item in full (`threadSheetRows`,
   `viewRowNumber`). `attachSwipe` in `render.ts` owns the hold and the drag, and each cancels
-  the other. `github.item` reads it and `github.act` acts, each act on a `GhHost`
+  the other. `github.item` reads it and `github.act` acts, each act on a `Forge`
   built for that one write (`allowReview`, `allowClose`, `allowComment`, `allowMerge`), so
   `pnpm test` still changes nothing on GitHub (`githubItem.test.ts`). The TUI has no such
   screen: `links.ts` makes a `#N` an OSC 8 hyperlink when the project is on GitHub, and

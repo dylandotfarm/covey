@@ -11,7 +11,7 @@
  * this half of the run and it is the one that recovered lost work.
  */
 import type { AuditFinding, RunMemberRef } from "@covey/protocol";
-import type { BranchCommit, GhHost } from "./gh.js";
+import type { BranchCommit, Forge } from "./forge.js";
 
 /**
  * The finding for one merged member, or null when the branch holds nothing new.
@@ -37,7 +37,7 @@ export function findingFor(member: RunMemberRef, base: string, commits: BranchCo
  * was never meant to land.
  */
 export async function auditMerged(
-  host: GhHost,
+  host: Forge,
   base: string,
   members: RunMemberRef[],
 ): Promise<AuditFinding[]> {
