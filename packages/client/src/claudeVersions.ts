@@ -77,7 +77,9 @@ export function claudeChoices(install?: ClaudeInstall): ClaudeChoice[] {
     id: "",
     label: first ? `First found: ${withVersion(first)}` : unread ? "The first `claude` covey finds" : "First found: none",
     hint: first || unread ? "the PATH, then the installer's places" : "no `claude` on this machine",
-    current: !install.chosen && !!install.path,
+    // A pick that is also the first one found runs the same file, so this
+    // row stands for it rather than a second row with the same path.
+    current: !!install.path && (!install.chosen || install.path === first?.path),
     pickable: !!first || unread,
   });
   for (const b of found) {
@@ -92,7 +94,7 @@ export function claudeChoices(install?: ClaudeInstall): ClaudeChoice[] {
   }
   // A pick the list does not hold — a list not read yet — keeps a row, or
   // nothing would be marked as current.
-  if (install.chosen && install.path && !rows.some((r) => r.id === install.path)) {
+  if (install.chosen && install.path && install.path !== first?.path && !rows.some((r) => r.id === install.path)) {
     rows.push({ id: install.path, label: withVersion({ path: install.path, version: install.version }), hint: "", current: true, pickable: true });
   }
   rows.push({

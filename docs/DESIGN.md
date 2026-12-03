@@ -252,8 +252,8 @@ Claude Code to, in `auth.ts` and the engine.
    one starts a new process instead.
 
    The window is `EXPIRY_MARGIN_MS`, and it is not a number covey chose. Claude Code refreshes
-   the store when, and only when, `Date.now() + 300000 >= expiresAt` — read out of the Claude
-   Code the SDK ships, 2.1.280. Ask earlier and the process answers without rotating anything;
+   the store when, and only when, `Date.now() + 300000 >= expiresAt` — read out of Claude
+   Code 2.1.280. Ask earlier and the process answers without rotating anything;
    ask later and the token is already dead. So five minutes is both the soonest a refresh can
    be had and the least life worth giving a session that cannot refresh, and it moves only
    when that number in Claude Code moves.

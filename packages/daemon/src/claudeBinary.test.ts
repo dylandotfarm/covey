@@ -106,4 +106,5 @@ test("a machine with no claude gets a query that fails when it is read, not at t
   assert.doesNotThrow(() => { q = query({ prompt: "hi", options: {} }); });
   await assert.rejects(async () => { for await (const _ of q!) { /* nothing */ } }, /no `claude` on this machine/);
   await assert.rejects(q!.supportedModels(), /no `claude`/);
+  assert.equal((q as unknown as { then?: unknown }).then, undefined, "an await of it does not hang");
 });

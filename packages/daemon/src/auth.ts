@@ -41,7 +41,7 @@ const run = promisify(execFile);
  *
  * When it asks is not covey's choice either. Claude Code refreshes the store
  * inside one window — `Date.now() + 300000 >= expiresAt`, read out of the
- * Claude Code the SDK ships (2.1.280) — and a process started outside it
+ * Claude Code 2.1.280 — and a process started outside it
  * rotates nothing. So covey asks inside those five minutes, and only there:
  * before a session copies the end of a token, and when a session that read the
  * store has failed. A refresh *is* the rotation that revokes what every live

@@ -54,6 +54,12 @@ test("a pick is marked current on its own row", () => {
   assert.deepEqual(rows.filter((r) => r.current).map((r) => r.id), ["/usr/local/bin/claude"]);
 });
 
+test("a pick that is also the first one found is one row", () => {
+  const rows = claudeChoices(install({ chosen: true }));
+  assert.deepEqual(rows.map((r) => r.id), ["", "/usr/local/bin/claude", CLAUDE_UPDATE]);
+  assert.deepEqual(rows.filter((r) => r.current).map((r) => r.id), [""]);
+});
+
 test("before the list is read, the claude in force still has a row", () => {
   const { found: _f, ...bare } = install();
   assert.deepEqual(claudeChoices(bare).map((r) => r.id), ["", CLAUDE_UPDATE]);

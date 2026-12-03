@@ -86,7 +86,7 @@ const WATCH_TICK_MS = 15_000;
  *
  * Claude Code refreshes the store when, and only when, the access token is
  * inside this window: `Date.now() + 300000 >= expiresAt`, read out of the
- * Claude Code the SDK ships (2.1.280). Ask earlier and the process answers
+ * Claude Code 2.1.280. Ask earlier and the process answers
  * without rotating anything, so the session still starts on a token that is
  * about to die; ask later and the token is already dead. Five minutes is
  * therefore not a choice covey makes — it is the window Claude Code gives it,

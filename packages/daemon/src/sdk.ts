@@ -42,6 +42,8 @@ function refused(err: Error): Query {
   const stream = (async function* () { throw err; })();
   return new Proxy(stream, {
     get(target, key) {
+      // Not a thenable: `await query(...)` must not wait for ever.
+      if (key === "then") return undefined;
       if (key in target) {
         const v = Reflect.get(target, key) as unknown;
         return typeof v === "function" ? v.bind(target) : v;
