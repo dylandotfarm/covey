@@ -11,10 +11,12 @@ import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem
 import type { ClaudeInstall, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
-import type { AgentBackend, AgentModels, AgentSession, SessionSink } from "./agentSession.js";
+import type { AgentBackend, AgentCapabilities, AgentModels, AgentSession, SessionSink } from "./agentSession.js";
 // The one Claude import: the backend the engine builds when it is handed none.
 import { claudeBackend, type QueryFactory } from "./claudeBackend.js";
-import { preambleFor } from "./plugin.js";
+import { acpBackend } from "./acpBackend.js";
+import { acpAgent } from "./acpAgents.js";
+import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
 import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
@@ -108,6 +110,10 @@ export interface EngineOptions {
   /** The agent that does the work (#246). With none, the engine builds the
    *  Claude Code backend from `spawn`. */
   backend?: AgentBackend;
+  /** The backend for a thread that runs an ACP agent (#250), by agent id.
+   *  With none, the engine builds `acpBackend` for each agent `acpAgents.ts`
+   *  knows, and `thread.create` refuses any other id. */
+  agentBackend?: (agentId: string) => AgentBackend;
   /** How a Claude session reaches the SDK, for the Claude backend the engine
    *  builds. A test hands in a stand-in, so nothing spawns a Claude
    *  subprocess. */
@@ -256,8 +262,11 @@ export class Engine {
    *  end of the turn. Memory only: a daemon that restarts leaves the thread on
    *  the screen, which is the safe way for this to fail. */
   private archivePending = new Set<string>();
-  /** The agent that does the work, and the flags that say what it can do. */
+  /** Claude Code: the agent of every thread that names no other, and the
+   *  one whose models and credentials the machine reports. */
   private readonly backend: AgentBackend;
+  /** The backend of each ACP agent a thread has asked for, built once. */
+  private readonly agentBackends = new Map<string, AgentBackend>();
   /**
    * The key of the admin tier (#247). Made at start, held in memory, and given
    * to the covey chat's session alone (`ADMIN_KEY_ENV`). A restart makes a new
@@ -455,6 +464,51 @@ export class Engine {
   }
 
   /**
+   * The model a session of this thread starts on. The project's and the
+   * machine's choices are models of the agent that reports them (`models`),
+   * so an agent that reports none runs the thread's own choice or its own
+   * default (#250): `opus` means nothing to OpenCode.
+   */
+  private sessionModel(t: Thread, caps: AgentCapabilities): string | null {
+    return caps.models ? this.modelFor(t) : t.model;
+  }
+
+  /**
+   * The backend of this thread: the ACP agent it names, else Claude Code. A
+   * thread that names an agent this daemon does not know still gets a
+   * backend, whose session fails at the start with the agent's name, so the
+   * reader reads why rather than a thread that never answers.
+   */
+  private backendFor(t: Pick<Thread, "provider" | "agent"> | null | undefined): AgentBackend {
+    if (t?.provider !== "acp" || !t.agent) return this.backend;
+    let b = this.agentBackends.get(t.agent);
+    if (!b) {
+      b = this.opts.agentBackend ? this.opts.agentBackend(t.agent) : acpBackend(this.db, t.agent);
+      this.agentBackends.set(t.agent, b);
+    }
+    return b;
+  }
+
+  /**
+   * Refuse a `thread.create` before a worktree exists for a thread that will
+   * not be made: an issue another thread holds, or an agent this daemon
+   * cannot start.
+   */
+  private assertCreatable(projectId: string, cmd: { threadId: string; issue?: number; agent?: string }): void {
+    if (cmd.issue !== undefined) this.assertIssueFree(projectId, cmd.issue, cmd.threadId);
+    if (cmd.agent !== undefined && !this.opts.agentBackend && !acpAgent(cmd.agent)) throw new EngineError("unsupported", `this machine knows no agent named ${cmd.agent}`);
+  }
+
+  private assertBackgroundTasks(threadId: string): void {
+    const backend = this.backendFor(this.db.getThread(threadId));
+    if (!backend.capabilities.backgroundTasks) throw new EngineError("unsupported", `${backend.name} cannot send a tool call to the background`);
+  }
+
+  private capsOf(threadId: string): AgentCapabilities {
+    return this.backendFor(this.db.getThread(threadId)).capabilities;
+  }
+
+  /**
    * Tell each live session of these threads the model it should run now. A
    * session that is not live reads it from `modelFor` when it next starts.
    */
@@ -462,7 +516,7 @@ export class Engine {
     await Promise.all(threadIds.map(async (id) => {
       const s = this.sessions.get(id);
       const t = s && this.db.getThread(id);
-      if (t) await s.setModel(this.modelFor(t));
+      if (t) await s.setModel(this.sessionModel(t, this.backendFor(t).capabilities));
     }));
   }
 
@@ -1111,7 +1165,7 @@ export class Engine {
         if (this.db.getThread(cmd.threadId)) return this.db.shellSeq();
         // A taken issue is refused here, before a worktree exists for a thread
         // that will not be made.
-        if (cmd.issue !== undefined) this.assertIssueFree(p.id, cmd.issue, cmd.threadId);
+        this.assertCreatable(p.id, cmd);
         // Every thread in a repository gets its own worktree, branched from the
         // remote's default branch after a fetch. There is no other place to
         // work: a clone is bare, and parallel threads in one checkout change
@@ -1125,7 +1179,7 @@ export class Engine {
         // child, and `run.create` has never taken one on trust either.
         const origin = threadOrigin(cmd.origin, client, this.knownThread(cmd.origin?.parentThreadId ?? caller, cmd.threadId));
         const t: Thread = {
-          id: cmd.threadId, projectId: p.id, title: cmd.title ?? "New thread", titleAuto: cmd.title === undefined, provider: "claude",
+          id: cmd.threadId, projectId: p.id, title: cmd.title ?? "New thread", titleAuto: cmd.title === undefined, ...providerOf(cmd.agent),
           ...(origin ? { origin } : {}),
           // The thread's own choice and nothing else: the project's and the
           // machine's are read when the session starts (`modelFor`), so a
@@ -1464,7 +1518,7 @@ export class Engine {
         return this.mutateThread(cmd.threadId, (x) => { x.queuedTurns = q.length; });
       }
       case "turn.background": {
-        if (!this.backend.capabilities.backgroundTasks) throw new EngineError("unsupported", `${this.backend.name} cannot send a tool call to the background`);
+        this.assertBackgroundTasks(cmd.threadId);
         const s = this.sessions.get(cmd.threadId);
         if (!s?.running) throw new EngineError("no_session", "nothing is running on this thread");
         let moved: boolean;
@@ -3698,7 +3752,8 @@ export class Engine {
     else if (live) this.dropSession(t.id);
     const p = this.db.getProject(t.projectId);
     if (!p) throw new EngineError("not_found", "project not found");
-    const caps = this.backend.capabilities;
+    const backend = this.backendFor(t);
+    const caps = backend.capabilities;
     const hasTranscript = caps.resume && this.db.loadTranscript(t.id, t.sessionId, "") !== null;
     // The token the new process will copy has to be one the API takes. This
     // waits on Claude Code when it is not, and throws when it cannot be.
@@ -3706,21 +3761,27 @@ export class Engine {
     // Say where the wait comes from before the wait starts, so a slow first
     // turn reads as a resume rather than as a thread that hangs.
     if (this.released.delete(t.id) && hasTranscript) {
-      this.note(t.id, "info", "Resumed this thread's Claude session from its transcript. The session was released while the thread was idle, so this first reply is slower.");
+      this.note(t.id, "info", `Resumed this thread's ${backend.name === "claude" ? "Claude" : backend.name} session. The session was released while the thread was idle, so this first reply is slower.`);
     }
     // The project's environment with the thread's own on top. Read here, at
     // the start, so it is the environment of every tool call the session makes.
     const secrets = threadEnv(this.db, p.id, t.id);
-    const session = this.backend.create(
+    const session = backend.create(
       {
         threadId: t.id, sessionId: t.sessionId, projectId: p.id, cwd: t.worktreePath ?? p.workspaceRoot,
-        model: this.modelFor(t), permissionMode: t.permissionMode, permissionModeExplicit: t.permissionModeExplicit ?? false,
+        model: this.sessionModel(t, caps), permissionMode: t.permissionMode, permissionModeExplicit: t.permissionModeExplicit ?? false,
         streaming: t.streaming ?? false,
         resume: hasTranscript, redact: (value) => this.redact(t.id, value),
         ...(Object.keys(secrets).length ? { secrets } : {}),
         // The skill and the note that points at it, together or not at all: a
         // note that names a skill the session cannot load is worse than none.
-        ...(caps.plugins && this.opts.plugins?.length ? { plugins: this.opts.plugins, systemPromptAppend: preambleFor(p) } : {}),
+        // An agent that takes no plugin gets the note with the skill's file
+        // named in it, which any agent with a shell can read (#250).
+        ...(this.opts.plugins?.length
+          ? caps.plugins
+            ? { plugins: this.opts.plugins, systemPromptAppend: preambleFor(p) }
+            : { systemPromptAppend: preambleWithoutPlugin(preambleFor(p), this.opts.plugins) }
+          : {}),
         // The admin tier goes to the covey chat and to nothing else (#247).
         ...(isChatProject(p) ? { adminKey: this.adminKey } : {}),
       },
@@ -3731,7 +3792,7 @@ export class Engine {
     if (hasTranscript && expiry !== null) this.sessionExpiry.set(t.id, expiry);
     this.touch(t.id);
     session.start();
-    this.opts.log?.(`session started thread=${t.id.slice(0, 8)} backend=${this.backend.name} resume=${hasTranscript} live=${this.sessions.size}/${this.liveSessionLimit()}`);
+    this.opts.log?.(`session started thread=${t.id.slice(0, 8)} backend=${backend.name} resume=${hasTranscript} live=${this.sessions.size}/${this.liveSessionLimit()}`);
     // The new session is the most recent, so the budget never takes the one
     // the user is about to talk to.
     this.enforceBudget();
@@ -3951,7 +4012,7 @@ export class Engine {
    * the store may well be fresh, and a token that is not fails on its own.
    */
   private async freshenCredentials(threadId: string): Promise<number | null> {
-    if (!this.backend.capabilities.credentials) return null;
+    if (!this.capsOf(threadId).credentials) return null;
     let expiry = await this.readExpiry();
     const due = this.credStale || (expiry !== null && expiry - this.now() <= EXPIRY_MARGIN_MS);
     if (!due) return expiry;
@@ -3961,7 +4022,7 @@ export class Engine {
     } catch (e: any) {
       const msg = e?.message ?? String(e);
       this.opts.log?.(`credential refresh failed: ${msg.slice(0, 200)}`);
-      if (this.isAuthRefusal(msg)) {
+      if (this.isAuthRefusal(threadId, msg)) {
         this.note(threadId, "warning", `Covey could not refresh the credentials: ${msg} Run "claude auth login" in a terminal on this machine, then send a message.`);
         throw new EngineError("auth", "Claude Code could not refresh its credentials on this machine");
       }
@@ -4007,7 +4068,7 @@ export class Engine {
   private cycleSessions(except: string | null, why: string): string[] {
     const cycled: string[] = [];
     for (const threadId of [...this.sessions.keys()]) {
-      if (threadId === except || this.sessionBusy(threadId)) continue;
+      if (threadId === except || this.sessionBusy(threadId) || !this.capsOf(threadId).credentials) continue;
       this.release(threadId, "credentials changed", why);
       cycled.push(threadId);
     }
@@ -4293,7 +4354,7 @@ export class Engine {
       onStatus: (status, error) => this.sessionStatus(threadId, status, error),
       onUnpromptedTurn: () => this.openUnpromptedTurn(threadId),
       onTurnComplete: (info) => this.turnCompleted(threadId, info),
-      onSessionInit: (info) => this.sessionInit(info),
+      onSessionInit: (info) => this.sessionInit(threadId, info),
       onModelUsed: () => {},
       onCommands: (commands) => this.setThreadCommands(threadId, commands),
     };
@@ -4308,13 +4369,13 @@ export class Engine {
   }
 
   /** A refusal on the plan's usage limit, from an agent covey can read one from. */
-  private isLimitRefusal(text: string | undefined): boolean {
-    return this.backend.capabilities.usageLimit && isUsageLimit(text);
+  private isLimitRefusal(threadId: string, text: string | undefined): boolean {
+    return this.capsOf(threadId).usageLimit && isUsageLimit(text);
   }
 
   /** A failure on the credentials, from an agent whose credentials covey looks after. */
-  private isAuthRefusal(text: string | undefined): boolean {
-    return this.backend.capabilities.credentials && isAuthFailure(text);
+  private isAuthRefusal(threadId: string, text: string | undefined): boolean {
+    return this.capsOf(threadId).credentials && isAuthFailure(text);
   }
 
   private sessionStatus(threadId: string, status: Parameters<SessionSink["onStatus"]>[0], error?: string) {
@@ -4329,10 +4390,10 @@ export class Engine {
     // already coming back to. `wasRunning`, because what covey holds is
     // the turn that was refused — a session that died with none would
     // leave the record naming whatever ran last and send that again.
-    if (status === "error" && wasRunning && this.isLimitRefusal(error)) this.armUsageLimit(t, error!);
+    if (status === "error" && wasRunning && this.isLimitRefusal(threadId, error)) this.armUsageLimit(t, error!);
     this.putThreadAndEmit(t);
     if (status === "error" && wasRunning && t.latestTurn) void this.finishTurn(threadId, t.latestTurn.turnId);
-    if (status === "error" && this.isAuthRefusal(error)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, error!);
+    if (status === "error" && this.isAuthRefusal(threadId, error)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, error!);
   }
 
   private openUnpromptedTurn(threadId: string): string | null {
@@ -4366,7 +4427,7 @@ export class Engine {
       // These are this turn's own figures, not the session's running total.
       // An agent that reports no usage leaves the turn without figures, so a
       // client paints no count rather than a count of zero.
-      if (this.backend.capabilities.usage) {
+      if (this.capsOf(threadId).usage) {
         t.latestTurn.usage = info.usage;
         t.latestTurn.costUsd = info.usage.estimatedCostUsd;
         t.latestTurn.inputTokens = info.usage.inputTokens;
@@ -4379,7 +4440,7 @@ export class Engine {
     // Both of these come before the emit, and for one reason: a client
     // reads a turn going to `error` as the bell, so the record that says
     // covey is coming back must be on the same frame as the failure.
-    if (info.isError && this.isLimitRefusal(info.result)) this.armUsageLimit(t, info.result);
+    if (info.isError && this.isLimitRefusal(threadId, info.result)) this.armUsageLimit(t, info.result);
     // A turn that answered is a limit that has passed, whatever covey was
     // waiting for, so the chain of waits starts again from one.
     else if (!info.isError) t.usageLimit = null;
@@ -4396,17 +4457,17 @@ export class Engine {
     }
     // A turn that answered is a session that authenticated, so the one
     // restart this thread is allowed comes back for the next rotation.
-    if (info.isError && this.isAuthRefusal(info.result)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, info.result);
+    if (info.isError && this.isAuthRefusal(threadId, info.result)) this.onAuthFailure(threadId, t.latestTurn?.turnId ?? null, info.result);
     else if (!info.isError) this.forgetAuthFailure(threadId);
   }
 
-  private sessionInit(info: Parameters<SessionSink["onSessionInit"]>[0]) {
+  private sessionInit(threadId: string, info: Parameters<SessionSink["onSessionInit"]>[0]) {
     // The user updated Claude Code under a running daemon, so the model
     // list this machine reported is a version old. A session says which
     // version it is, which is the one signal that costs nothing — the
     // alternative is a daemon that offers last week's models until it
     // restarts.
-    if (!this.backend.capabilities.models) return;
+    if (!this.capsOf(threadId).models) return;
     if (info.version && info.version !== this.machine.claudeCodeVersion) {
       this.noteClaudeVersion(info.version);
       if (this.opts.readModels) void this.refreshModels();
@@ -4712,4 +4773,9 @@ function mergeMethodOf(v: unknown, fallback: MergeMethod): MergeMethod {
 /** Two menus are the same when they hold the same commands in the same order. */
 function sameCommands(a: SlashCommandInfo[], b: SlashCommandInfo[]): boolean {
   return a.length === b.length && a.every((c, i) => c.name === b[i]!.name && c.description === b[i]!.description && c.argumentHint === b[i]!.argumentHint);
+}
+
+/** The provider fields of a new thread: an ACP agent when one is named (#250). */
+function providerOf(agent: string | undefined): Pick<Thread, "provider" | "agent"> {
+  return agent !== undefined ? { provider: "acp", agent } : { provider: "claude" };
 }

@@ -47,6 +47,10 @@ test("each spelling sends the ordinary command it stands for", () => {
     { type: "thread.create", projectId: "9f1e2d3c-notes", threadId: "id-1", sessionId: "id-2", title: "Groceries" },
     { type: "turn.send", threadId: "id-1", turnId: "id-3", text: "buy-milk" },
   ]);
+  n = 10;
+  assert.deepEqual(commands("admin thread create Notes --agent opencode --model openrouter/qwen/qwen3-coder"), [
+    { type: "thread.create", projectId: "9f1e2d3c-notes", threadId: "id-11", sessionId: "id-12", model: "openrouter/qwen/qwen3-coder", agent: "opencode" },
+  ]);
   assert.deepEqual(commands("admin thread delete 4f21"), [{ type: "thread.delete", threadId: "4f21aaaa" }]);
   assert.deepEqual(commands("admin thread archive 4f22"), [{ type: "thread.archive", threadId: "4f22bbbb", archived: true }]);
   assert.deepEqual(commands("admin model opus --project api"), [{ type: "model.apply", scope: "project", projectId: "9f77aaaa-api", model: "opus" }]);

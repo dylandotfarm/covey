@@ -5,9 +5,10 @@ import type { ApprovalItem, Attachment, ModelChoice, PermissionMode, QuestionIte
  *
  * The engine starts one `AgentSession` for each live thread and talks to it
  * through this interface alone. The session talks back through a
- * `SessionSink`. Claude Code is one backend (`claudeBackend.ts`); a backend
- * for another agent implements the same two interfaces and states what it can
- * do in `AgentCapabilities`.
+ * `SessionSink`. Claude Code is one backend (`claudeBackend.ts`); every agent
+ * that speaks the Agent Client Protocol is the other (`acpBackend.ts`, #250).
+ * Each states what it can do in `AgentCapabilities`, and a thread picks its
+ * backend with `Thread.provider` and `Thread.agent`.
  *
  * Nothing in this file may name a type of one agent's SDK.
  */
@@ -120,7 +121,14 @@ export interface AgentSessionParams {
   /** Plugin directories. The engine sets them only for a backend with
    *  `capabilities.plugins`, and always with `systemPromptAppend`. */
   plugins?: string[];
-  /** Text after the agent's own system prompt: covey's preamble. */
+  /**
+   * Text after the agent's own system prompt: covey's preamble. Every backend
+   * gets it when covey has a plugin to point at. A backend with no
+   * `capabilities.plugins` gets a version that names the skill's file in
+   * place of the skill (`preambleWithoutPlugin`), and delivers it however its
+   * agent can: the ACP backend uses the agent's system prompt when the agent
+   * offers one, and the first message of a new session when it does not.
+   */
   systemPromptAppend?: string;
   /**
    * Take secrets out of what the session writes to its transcript. The engine
@@ -140,11 +148,13 @@ export interface AgentCapabilities {
   resume: boolean;
   /** A turn's result carries token counts and a cost. */
   usage: boolean;
-  /** The session takes a plugin directory and text to append to its system
-   *  prompt, so covey can give it the `/covey` skill and the preamble. */
+  /** The session takes a plugin directory, so covey can give it the
+   *  `/covey` skill by name. Without it, the preamble names the skill's file. */
   plugins: boolean;
   /** The agent can say which models it offers, and reports its own version
-   *  when a session starts, so an update reads the list again. */
+   *  when a session starts, so an update reads the list again. The
+   *  project's and the machine's model defaults are models of this agent, so
+   *  a backend without it runs only the thread's own model choice. */
   models: boolean;
   /** The agent can send a tool call to the background, and a background task
    *  holds the session until it reports. */

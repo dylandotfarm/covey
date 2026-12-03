@@ -136,3 +136,15 @@ export function preambleFor(project: Pick<Project, "kind" | "localId">): string 
   if (isChatProject(project)) return COVEY_CHAT_PREAMBLE;
   return project.kind === "local" ? COVEY_LOCAL_PREAMBLE : COVEY_PREAMBLE;
 }
+
+/**
+ * The note for an agent that takes no plugin (#250): an ACP agent such as
+ * OpenCode or Goose. Such an agent cannot load a skill by name, so the note
+ * names the skill's file, which any agent with a shell can read. The `covey`
+ * command itself works the same for every agent, because it reads
+ * `COVEY_THREAD_ID` from the environment and talks to the daemon.
+ */
+export function preambleWithoutPlugin(preamble: string, plugins: string[]): string {
+  const skill = join(plugins[0]!, "skills", "covey", "SKILL.md");
+  return `${preamble}\n\nYou cannot load a skill by name here. The \`covey\` skill is the file ${skill}: where this note says to load or to read the skill, read that file.`;
+}

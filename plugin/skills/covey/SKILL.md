@@ -505,7 +505,7 @@ covey admin project create --local <name> | --url <url> [--base <branch>] [--tit
 covey admin project rename <project> <title>
 covey admin project archive|unarchive <project>
 covey admin project delete <project>     asks the reader first
-covey admin thread create <project> [--title T] [--model M] [--text "…" | --text-file F]
+covey admin thread create <project> [--title T] [--model M] [--agent A] [--text "…" | --text-file F]
 covey admin thread send <thread> --text "…" | --text-file F
 covey admin thread rename <thread> <title>
 covey admin thread archive|unarchive <thread>
@@ -550,6 +550,12 @@ The rules:
 - **`thread send` speaks to a thread as the reader would**, so send only
   what the reader asked you to say there. A message it did not expect
   starts a turn of work.
+- **`--agent` runs the thread on another agent** over the Agent Client
+  Protocol: `opencode`, `goose`, `gemini`, `qwen` or `codex`. Use it only when
+  the reader names the agent. The agent must be installed and logged in on
+  this machine, and it keeps that agent for good. Its `--model` is the
+  agent's own model id, for example `openrouter/qwen/qwen3-coder`, and the
+  key for it is a secret the reader sets, such as `OPENROUTER_API_KEY`.
 - **A new thread's first message is its brief.** `--text` sends it at once, and
   the thread starts work on it with its own loop, in its own project. Write it
   as the reader would: what to do, and where to stop.
