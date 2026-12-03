@@ -517,7 +517,7 @@ test("a daemon that cannot refresh restarts once, as before, and then names the 
 
 // ---- the refresh nobody waited for ----------------------------------------
 
-test("covey refreshes the store on the sweep, so the next reader does not wait for it", async (t) => {
+test("the sweep refreshes nothing: the store is refreshed when a reader asks", async (t) => {
   let expiresAt = 0;
   const s = setup({ expiry: () => expiresAt, stamps: ["file:1", "file:2"] });
   t.after(s.cleanup);
@@ -528,39 +528,20 @@ test("covey refreshes the store on the sweep, so the next reader does not wait f
   s.clis[0]!.finish("hi");
   await settle();
 
-  // The token enters the window: the resumed session goes, and the store is
-  // refreshed while nobody is asking for it.
+  // The token enters the window: the resumed session goes, and covey leaves
+  // the store alone. Covey recovers from an expired token; it does not manage
+  // the token's life.
   s.tick(3_600_000 - MARGIN_MS + 1);
   assert.deepEqual(await s.engine.checkCredentials(), ["t1"]);
-  assert.deepEqual(s.refreshes, [1], "one refresh, and no thread waited on it");
+  assert.deepEqual(await s.engine.checkCredentials(), []);
+  assert.deepEqual(s.refreshes, [], "no refresh on the sweep");
 
-  // The next message starts its process straight away. Nothing asks again:
-  // the store answered a process already.
-  expiresAt = s.now() + 8 * 3_600_000;
+  // The next message asks for the refresh, and its process starts after it.
   await s.send("t1", "again");
-  assert.deepEqual(s.refreshes, [1]);
+  assert.equal(s.refreshes.length, 1);
   assert.equal(s.clis.length, 2);
   assert.deepEqual(s.clis[1]!.prompts, ["again"]);
 });
-
-test("the rotation covey made is not read back as somebody else's", async (t) => {
-  let expiresAt = 0;
-  const s = setup({ expiry: () => expiresAt, stamps: ["file:1", "file:2"] });
-  t.after(s.cleanup);
-  s.newThread("t1");
-  expiresAt = s.now() + 60_000;
-  await s.engine.checkCredentials();          // records the stamp
-  await s.engine.checkCredentials();          // refreshes ahead of the expiry
-  assert.deepEqual(s.refreshes, [0]);
-
-  expiresAt = s.now() + 8 * 3_600_000;
-  await s.send("t1", "hello");
-  s.clis[0]!.finish("hi");
-  await settle();
-  assert.deepEqual(await s.engine.checkCredentials(), [], "the new stamp is covey's own work");
-  assert.equal(s.clis[0]!.aborted, false, "a session started on the new token keeps it");
-});
-
 test("a refresh covey made to start a session is not read back as somebody else's", async (t) => {
   let expiresAt = 0;
   const s = setup({
@@ -641,19 +622,3 @@ test("a turn in flight is never ended by a refresh covey chose to make", async (
   assert.equal(s.clis[0]!.aborted, false);
 });
 
-test("a refresh ahead of the expiry that fails is not tried again every half minute", async (t) => {
-  let expiresAt = 0;
-  const s = setup({ expiry: () => expiresAt, refresh: async () => { throw new Error(EXPIRED_ERROR); } });
-  t.after(s.cleanup);
-  expiresAt = s.now() + 60_000;
-
-  await s.engine.checkCredentials();
-  await s.engine.checkCredentials();
-  s.tick(SWEEP_MS * 10);
-  await s.engine.checkCredentials();
-  assert.deepEqual(s.refreshes, [0], "a dead refresh token fails every time; one process an hour, not two a minute");
-
-  s.tick(30 * 60_000);
-  await s.engine.checkCredentials();
-  assert.deepEqual(s.refreshes, [0, 0], "and it does ask again, so a login mends the machine without a restart");
-});

@@ -43,11 +43,11 @@ const run = promisify(execFile);
  * inside one window — `Date.now() + 300000 >= expiresAt`, read out of the
  * Claude Code the SDK ships (2.1.280) — and a process started outside it
  * rotates nothing. So covey asks inside those five minutes, and only there:
- * before a session copies the end of a token, when a session that read the
- * store has failed, and on the sweep when the daemon holds no live session at
- * all, which is the one moment a rotation revokes nothing
- * (`Engine.refreshAhead`). A refresh *is* the rotation that revokes what every
- * live session holds, so covey asks for one at no other time.
+ * before a session copies the end of a token, and when a session that read the
+ * store has failed. A refresh *is* the rotation that revokes what every live
+ * session holds, so covey asks for one at no other time. Covey recovers from
+ * an expired token; it does not manage the token's life, so nothing refreshes
+ * on a timer.
  *
  * The rest is knowing: `credentialExpiry` reads when the token runs out,
  * `credentialStamp` sees a rotation, and `isAuthFailure` tells a failure of

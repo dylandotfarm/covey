@@ -98,11 +98,6 @@ const WATCH_TICK_MS = 15_000;
  */
 const EXPIRY_MARGIN_MS = 5 * 60_000;
 
-/** How long covey waits before it tries a refresh ahead of the expiry again.
- *  A refresh token that only `claude auth login` mends fails every time, and
- *  a failure must not become a process every half minute. */
-const AHEAD_RETRY_MS = 30 * 60_000;
-
 /** Why a session goes when the token it copied is spent. */
 const EXPIRED_NOTE = "This thread's session held an access token that is about to expire, and a resumed session cannot refresh one, so covey stopped it before it failed.";
 
@@ -235,8 +230,6 @@ export class Engine {
   private credRefreshedAt = 0;
   /** The refresh in flight, so ten threads that fail at once ask for one. */
   private refreshing: Promise<void> | null = null;
-  /** When covey last tried to refresh ahead of the expiry, in milliseconds. */
-  private aheadAt = 0;
   /** Session starts in flight, one per thread. */
   private starting = new Map<string, Promise<ClaudeSession>>();
   private watchTimer: NodeJS.Timeout | null = null;
@@ -3669,7 +3662,6 @@ export class Engine {
   async checkCredentials(): Promise<string[]> {
     const expired = this.releaseExpired();
     const cycled = await this.watchRotation();
-    await this.refreshAhead();
     return [...expired, ...cycled];
   }
 
@@ -3688,45 +3680,6 @@ export class Engine {
     const cycled = this.cycleSessions(null, "Your Claude credentials changed while this session was live, so the token it holds no longer works.");
     if (cycled.length) this.opts.log?.(`credentials rotated: cycled ${cycled.length} session${cycled.length === 1 ? "" : "s"}`);
     return cycled;
-  }
-
-  /**
-   * Refresh the store before a reader has to wait for it.
-   *
-   * A refresh is Claude Code's, and it takes a process and a second or two.
-   * Left to `freshenCredentials`, that wait lands on whoever types first
-   * after the token runs out. This does it on the sweep instead, so the store
-   * is whole again before anybody asks.
-   *
-   * Two conditions, and both are about doing no harm. A refresh is a rotation,
-   * and a rotation revokes the token every live session holds — so covey
-   * refreshes only when it holds no session at all. That covers the two cases
-   * it must never break: a busy session, whose turn a rotation would end, and
-   * a session covey started fresh, which reads the real store and refreshes
-   * for itself, and which covey would only be revoking for nothing. The
-   * resumed sessions are gone by now — `releaseExpired` ran first, and the
-   * same window that makes a refresh due makes their copy spent.
-   *
-   * A session start in flight counts as a session. It has read the expiry
-   * already and may be a moment from copying it, and the token this would
-   * rotate away is the one it is about to hold.
-   */
-  private async refreshAhead(): Promise<void> {
-    if (!this.opts.refreshCredentials || this.sessions.size > 0 || this.starting.size > 0) return;
-    const now = this.now();
-    if (now - this.aheadAt < AHEAD_RETRY_MS) return;
-    const expiry = await this.readExpiry();
-    if (expiry === null || expiry - now > EXPIRY_MARGIN_MS) return;
-    this.aheadAt = now;
-    try {
-      await this.refreshStore();
-      this.opts.log?.("credentials refreshed ahead of the expiry");
-    } catch (e: any) {
-      // Nobody is waiting on this one, and no thread owns it, so it is a line
-      // in the log. A reader who types meets `freshenCredentials`, which asks
-      // again and writes what went wrong in the thread that asked.
-      this.opts.log?.(`refresh ahead of the expiry failed: ${(e?.message ?? String(e)).slice(0, 200)}`);
-    }
   }
 
   /**
@@ -3798,8 +3751,8 @@ export class Engine {
   }
 
   /**
-   * One refresh at a time, whoever asked: ten threads that fail together, and
-   * the sweep that asks ahead of the expiry, all wait on the same one.
+   * One refresh at a time, whoever asked: ten threads that fail together all
+   * wait on the same one.
    *
    * The new stamp is read here, inside the promise, because a refresh *is* a
    * rotation and `watchRotation` must not take covey's own for somebody
