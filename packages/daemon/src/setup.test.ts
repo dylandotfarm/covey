@@ -119,7 +119,9 @@ function chatEngine(t: { after(fn: () => void): void }, rows: SetupRow[]) {
 
 test("a first-run chat starts with the checklist and a turn when Claude Code is ready", async (t) => {
   const c = chatEngine(t, [ROW("claude", true), ROW("gh", false)]);
-  const { threadId } = await c.engine.openChat({ setup: true });
+  const { threadId, setup } = await c.engine.openChat({ setup: true });
+  assert.deepEqual(setup?.map((r) => r.id), ["claude", "gh"], "the answer carries the rows, so the client reads them once");
+  assert.equal(c.reads(), 1);
   const note = c.items(threadId).find((i) => i.kind === "note") as SystemNoteItem;
   assert.match(note.text, /Setup checklist for pi/);
   assert.match(note.text, /!gh login/);
@@ -143,6 +145,7 @@ test("a chat that already exists is not set up again, and a plain open reads not
   assert.equal(c.reads(), 0);
   const again = await c.engine.openChat({ setup: true });
   assert.equal(again.threadId, first.threadId);
+  assert.equal(again.setup, undefined);
   assert.equal(c.reads(), 0, "the reader has been here before");
   assert.equal(c.items(first.threadId).length, 0);
 });

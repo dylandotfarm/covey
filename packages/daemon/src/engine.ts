@@ -266,7 +266,7 @@ export class Engine {
    */
   private daemonAsks = new Map<string, { item: ApprovalItem; settle: (status: "allowed" | "denied" | "expired") => void }>();
   /** The `chat.open` in flight, so two clients that ask at once get one thread. */
-  private chatOpening: Promise<{ projectId: string; threadId: string }> | null = null;
+  private chatOpening: Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> | null = null;
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.sessionStore = makeSessionStore(db);
@@ -694,7 +694,7 @@ export class Engine {
    * is where the chat starts. A chat that already exists is left alone: the
    * reader has been here before.
    */
-  openChat(o: { setup?: boolean } = {}): Promise<{ projectId: string; threadId: string }> {
+  openChat(o: { setup?: boolean } = {}): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
     // One at a time: two clients that select the title row together must land
     // in one conversation, and the second would otherwise make a second thread.
     const run = (this.chatOpening ?? Promise.resolve()).catch(() => {}).then(() => this.openChatNow(o.setup === true));
@@ -703,17 +703,17 @@ export class Engine {
   }
 
   /** Write the checklist into a new chat, and start its first turn when Claude Code can answer. */
-  private async startSetup(threadId: string) {
+  private async startSetup(threadId: string): Promise<SetupRow[] | undefined> {
     let rows: SetupRow[];
     try { rows = await (this.opts.setupChecklist ?? setupChecklist)(); }
-    catch (e) { this.opts.log?.(`setup checklist failed: ${e instanceof Error ? e.message : String(e)}`); return; }
+    catch (e) { this.opts.log?.(`setup checklist failed: ${e instanceof Error ? e.message : String(e)}`); return undefined; }
     const now = new Date().toISOString();
     this.persistItem({ id: `note:${randomUUID()}`, threadId, turnId: null, seq: 0, createdAt: now, updatedAt: now, kind: "note", tone: claudeReady(rows) ? "info" : "warning", text: setupNote(rows, this.machine.name) });
-    if (!claudeReady(rows)) return;
-    await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId, turnId: randomUUID(), text: SETUP_TURN, system: true });
+    if (claudeReady(rows)) await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId, turnId: randomUUID(), text: SETUP_TURN, system: true });
+    return rows;
   }
 
-  private async openChatNow(setup: boolean): Promise<{ projectId: string; threadId: string }> {
+  private async openChatNow(setup: boolean): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
     let p = this.db.listProjects().find(isChatProject);
     if (!p) {
       const root = join(this.projectsDir, "local", COVEY_CHAT_LOCAL_ID);
@@ -733,8 +733,8 @@ export class Engine {
     if (held) return { projectId: p.id, threadId: held.id };
     const threadId = randomUUID();
     await this.apply({ type: "thread.create", projectId: p.id, threadId, sessionId: randomUUID(), title: "covey chat", origin: { by: "user", client: CHAT_CLIENT } });
-    if (setup) await this.startSetup(threadId);
-    return { projectId: p.id, threadId };
+    const rows = setup ? await this.startSetup(threadId) : undefined;
+    return { projectId: p.id, threadId, ...(rows ? { setup: rows } : {}) };
   }
 
   /**

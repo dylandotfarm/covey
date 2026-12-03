@@ -53,17 +53,17 @@ export interface TuiConfig {
      *  hears it. */
     showHidden?: boolean;
     /**
-     * Projects asked of machines that were not connected at the time: a clone
-     * of `url`, or the directory of the local project `local`. The store
-     * sends each one when its machine next answers, and takes it off the list
-     * once the machine has the project.
-     */
-    /**
      * True once the first run (#252) has been offered, or found not to be
      * needed because the reader already had a project. Never cleared: the
      * palette's "Set up this machine" row is the way back.
      */
     setupDone?: boolean;
+    /**
+     * Projects asked of machines that were not connected at the time: a clone
+     * of `url`, or the directory of the local project `local`. The store
+     * sends each one when its machine next answers, and takes it off the list
+     * once the machine has the project.
+     */
     pendingProjects?: { machine: string; url?: string; local?: string; title?: string; baseBranch?: string }[];
   };
 }

@@ -1471,16 +1471,20 @@ export class Store {
    * first call and answers the same thread after, so this is the one route a
    * key and a click take.
    */
-  /** Open the covey chat on `machine`. `setup` asks for the first-run chat (#252). Answers false when it did not open. */
-  async openChat(machine: string, o: { setup?: boolean } = {}): Promise<boolean> {
+  /**
+   * Open the covey chat on `machine`. `setup` asks for the first-run chat
+   * (#252). Answers false when it did not open, and else the checklist the
+   * daemon read for a new first-run chat, or true.
+   */
+  async openChat(machine: string, o: { setup?: boolean } = {}): Promise<boolean | SetupRow[]> {
     const client = this.clients.get(machine);
     const name = machineLabel(this.state, machine);
     if (!client) { this.notify(chatOpenError("not connected", name), "error"); return false; }
     try {
-      const { threadId } = await client.rpc("chat.open", o.setup ? { setup: true } : {});
+      const { threadId, setup } = await client.rpc("chat.open", o.setup ? { setup: true } : {});
       await this.select({ machine, threadId });
       this.setFocus("composer");
-      return true;
+      return setup ?? true;
     } catch (e) { this.notify(chatOpenError(e instanceof Error ? e.message : String(e), name), "error"); return false; }
   }
 
@@ -1502,7 +1506,13 @@ export class Store {
     this.config.prefs.setupDone = true;
     this.persist();
     if (projects.some((p) => !isChatProject(p))) return;
-    void this.openChat(machine, { setup: true }).then((ok) => { if (ok) void this.openSetup(machine); });
+    // A new chat answers with the checklist it read, so it is not read twice:
+    // one read can take seconds. A chat that already existed answers none.
+    this.notify("reading this machine's setup…");
+    void this.openChat(machine, { setup: true }).then((r) => {
+      if (Array.isArray(r)) this.set({ setup: { machine, rows: r } });
+      else if (r) void this.openSetup(machine);
+    });
   }
 
   /** Read `machine`'s setup checklist, and hand it to the app to offer as a pick. */

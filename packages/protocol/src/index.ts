@@ -3270,9 +3270,10 @@ export interface RpcMethods {
   /**
    * `setup` asks for the first-run chat (#252): when the chat is new, covey
    * writes the machine's setup checklist into it and, when Claude Code is
-   * ready, starts a turn that asks the reader what to set up.
+   * ready, starts a turn that asks the reader what to set up. The answer
+   * then carries the rows it read, so the client need not read them again.
    */
-  "chat.open": { params: { setup?: boolean }; result: { projectId: ProjectId; threadId: ThreadId } };
+  "chat.open": { params: { setup?: boolean }; result: { projectId: ProjectId; threadId: ThreadId; setup?: SetupRow[] } };
   /** This machine's setup checklist (#252), read now. */
   "machine.setup": { params: Record<string, never>; result: { rows: SetupRow[] } };
   /**
