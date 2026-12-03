@@ -1,15 +1,16 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment } from "@covey/protocol";
+import { PROTOCOL_VERSION, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall } from "@covey/protocol";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
 import { serveApk } from "./apk.js";
 import { isLoopback, isTailnetIp, whois, tailscaleSelf, type TailscaleSelf } from "./tailscale.js";
 import { sourceInfo, scheduleRestart, type Updater } from "./update.js";
 import { type AppBuilder } from "./appBuild.js";
-import { type ClaudeSwitcher } from "./claudeSwitch.js";
+import { type ClaudeUpdater } from "./claudeUpdate.js";
 import { claudeVersions } from "./claudeInfo.js";
-import { readPeers, type DaemonConfig } from "./config.js";
+import { findClaudes } from "./claudeBinary.js";
+import { readPeers, saveMachineSettings, type DaemonConfig } from "./config.js";
 import { listRepos, createRepo, cloneUrlsFor, GH_CWD } from "./repos.js";
 import { listRemoteBranches } from "./git.js";
 import { findWebRoots, serveWeb } from "./web.js";
@@ -39,7 +40,7 @@ export interface ServerOptions {
   /** The same, for the one app build a machine may be running (#185). */
   builder: AppBuilder;
   /** The same, for the one Claude Code change a machine may be running. */
-  claude: ClaudeSwitcher;
+  claude: ClaudeUpdater;
   host: string;
   log: (msg: string) => void;
   /** How often to ping a connection, in milliseconds. Only a test moves it. */
@@ -426,15 +427,12 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return o.updater.start({ restart: p.restart });
       case "machine.buildApp":
         return o.builder.start();
-      case "machine.setClaude": {
-        // `null` is a real value here — it is how "the version the lockfile
-        // pins" is asked for — so an absent key is read as that and not as a
-        // missing argument.
-        const v = p.version === undefined || p.version === null ? null : String(p.version);
-        return o.claude.start(v);
-      }
+      case "machine.setClaude":
+        return setClaude(engine, p.path);
+      case "machine.updateClaude":
+        return o.claude.start();
       case "machine.claudeVersions":
-        return claudeVersions({ refresh: !!p.refresh });
+        return claudeVersions();
       case "run.issues":
         return engine.runIssues(String(p.projectId), Array.isArray(p.numbers) ? p.numbers.map(Number) : []);
       case "repos.list":
@@ -516,16 +514,14 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
   const unUpdate = o.updater.on((update) => send({ push: "machine.update", update }));
   // And the app build, for the same reason: one machine builds one app.
   const unBuild = o.builder.on((run) => send({ push: "machine.appBuild", run }));
-  // And a Claude Code change, which ends in a restart and so concerns every
-  // client of this machine even more directly than an update does.
+  // And a `claude update`, which every session of this machine runs next.
   const unClaude = o.claude.on((run) => send({ push: "machine.claudeInstall", run }));
   // A build reports at its steps' boundaries, and gradle is tens of minutes
   // between two of them. So a client that arrives in the middle — a phone whose
   // socket died while the screen was off, which is every phone — is told once,
   // now, rather than waiting for the next step to end.
   if (o.builder.current) send({ push: "machine.appBuild", run: o.builder.current });
-  // The same for a Claude Code install: a cold pnpm store makes it a 223 MB
-  // download, which is minutes a client may well arrive in the middle of.
+  // The same for a `claude update`, which downloads about 200 MB.
   if (o.claude.current) send({ push: "machine.claudeInstall", run: o.claude.current });
 
   ws.on("message", async (data) => {
@@ -566,4 +562,16 @@ export type { PushMessage };
 function readAttachmentParams(v: unknown): PullRequestAttachment[] {
   if (!Array.isArray(v)) return [];
   return v.map((a) => ({ name: String(a?.name ?? ""), path: String(a?.path ?? "") }));
+}
+
+/**
+ * `machine.setClaude`. `null` is a real value — the first `claude` covey
+ * finds — so an absent key is read as that. A path must be one covey found,
+ * so a client cannot point every session at a file of its choice.
+ */
+async function setClaude(engine: Engine, raw: unknown): Promise<ClaudeInstall> {
+  const path = typeof raw === "string" && raw ? raw : null;
+  if (path && !findClaudes().includes(path)) throw new EngineError("bad_path", `${path} is not a \`claude\` covey found on this machine`);
+  engine.machine.settings = { ...saveMachineSettings({ claudePath: path }), bind: engine.machine.settings.bind };
+  return (await engine.refreshClaude()) ?? claudeVersions();
 }

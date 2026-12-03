@@ -18,20 +18,13 @@ import { readFileSync } from "node:fs";
  * and an exception in one place only is a hole that nobody sees. A waiver is
  * never silent — every run prints what it let through and how young it was.
  *
- * The Agent SDK carries the Claude Code that every covey session runs, and
- * the model list every picker shows. SDK `0.3.N` bundles Claude Code `2.1.N`,
- * so a model released today reaches covey only through this package.
+ * The Agent SDK is the protocol covey speaks to the `claude` the user
+ * installed, and that `claude` moves whenever the user runs `claude update`.
+ * Its platform binaries are not installed at all (`ignoredOptionalDependencies`
+ * in pnpm-workspace.yaml), so they need no waiver.
  */
 const EXEMPT = new Set([
   "@anthropic-ai/claude-agent-sdk",
-  "@anthropic-ai/claude-agent-sdk-linux-x64",
-  "@anthropic-ai/claude-agent-sdk-linux-x64-musl",
-  "@anthropic-ai/claude-agent-sdk-linux-arm64",
-  "@anthropic-ai/claude-agent-sdk-linux-arm64-musl",
-  "@anthropic-ai/claude-agent-sdk-darwin-x64",
-  "@anthropic-ai/claude-agent-sdk-darwin-arm64",
-  "@anthropic-ai/claude-agent-sdk-win32-x64",
-  "@anthropic-ai/claude-agent-sdk-win32-arm64",
 ]);
 
 const args = process.argv.slice(2);

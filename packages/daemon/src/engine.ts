@@ -8,7 +8,8 @@ import type {
 } from "@covey/protocol";
 import { isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem } from "@covey/protocol";
-import type { ModelChoice } from "@covey/protocol";
+import type { ClaudeInstall, ModelChoice } from "@covey/protocol";
+import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
 import { ClaudeSession, type SessionSink, type QueryFactory } from "./claude.js";
 import { makeSessionStore } from "./sessionStore.js";
@@ -144,6 +145,12 @@ export interface EngineOptions {
    * starts no Claude Code. A daemon without one keeps the fallback list.
    */
   readModels?: () => Promise<ClaudeModels | null>;
+  /**
+   * Which `claude` this machine runs, read again after a pick or an update
+   * (`claudeInfo.ts`). A test hands in nothing, so `pnpm test` runs no
+   * `claude --version`.
+   */
+  readClaude?: () => Promise<ClaudeInstall>;
 }
 
 /**
@@ -339,6 +346,39 @@ export class Engine {
     this.machine.models = read.models;
     if (read.claudeDefault) this.machine.claudeDefaultModel = read.claudeDefault;
     this.emitShell({ kind: "machine.updated", machine: this.machine });
+  }
+
+  /**
+   * Record the Claude Code version a session reported, and warn when it is
+   * outside the range the Agent SDK was tested with. The warning goes to the
+   * log once per version and to the control panel on `claudeInstall`.
+   */
+  private noteClaudeVersion(version: string) {
+    this.machine.claudeCodeVersion = version;
+    const install = this.machine.claudeInstall;
+    if (!install) return;
+    const warning = versionWarning(version, install.tested);
+    const { warning: _old, ...rest } = install;
+    this.machine.claudeInstall = { ...rest, version, ...(warning ? { warning } : {}) };
+    if (warning) this.opts.log?.(`claude: ${warning}`);
+  }
+
+  /**
+   * Read which `claude` this machine runs again, after a pick or a
+   * `claude update`, and tell every client. A new version reads the models
+   * again, as a session that reports one does.
+   */
+  async refreshClaude(): Promise<ClaudeInstall | null> {
+    if (!this.opts.readClaude) return null;
+    const install = await this.opts.readClaude();
+    const moved = install.version !== this.machine.claudeCodeVersion;
+    this.machine.claudeInstall = install;
+    if (install.version) this.machine.claudeCodeVersion = install.version;
+    else delete this.machine.claudeCodeVersion;
+    if (install.warning) this.opts.log?.(`claude: ${install.warning}`);
+    if (moved && install.version && this.opts.readModels) await this.refreshModels();
+    else this.emitShell({ kind: "machine.updated", machine: this.machine });
+    return install;
   }
 
   threadSnapshot(threadId: string, limit = 200, beforeSeq?: number): ThreadSnapshot {
@@ -4158,7 +4198,7 @@ export class Engine {
         // alternative is a daemon that offers last week's models until it
         // restarts.
         if (info.claudeCodeVersion && info.claudeCodeVersion !== this.machine.claudeCodeVersion) {
-          this.machine.claudeCodeVersion = info.claudeCodeVersion;
+          this.noteClaudeVersion(info.claudeCodeVersion);
           if (this.opts.readModels) void this.refreshModels();
           else this.emitShell({ kind: "machine.updated", machine: this.machine });
         }

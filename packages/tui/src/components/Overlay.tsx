@@ -158,7 +158,7 @@ export function OverlayView({ overlay, cursor, filter, checked, width, height, u
           )}
           {update.error && <Text color={T.danger}>{truncate(update.error, w - 4)}</Text>}
         </Box>
-      ), update.state === "running" || update.state === "restarting" ? `esc close — the ${overlay.claude ? "install" : "update"} keeps running` : "esc close");
+      ), update.state === "running" || update.state === "restarting" ? "esc close — the update keeps running" : "esc close");
     }
     case "usage":
       return frame("Usage — estimated", <UsageBody overlay={overlay} width={w} maxRows={maxRows} />,
@@ -238,7 +238,7 @@ function UsageBody({ overlay, width, maxRows }: { overlay: Extract<Overlay, { ki
 
 /**
  * The head's suffix, for either record. A machine update names the commit it
- * landed on and a Claude Code change names the version it will run, because in
+ * landed on and a `claude update` names the version it reached, because in
  * both cases that is the one thing the reader opened the row to find out.
  */
 function stateSuffix(u: MachineUpdate | ClaudeInstallRun): string {
@@ -246,7 +246,7 @@ function stateSuffix(u: MachineUpdate | ClaudeInstallRun): string {
     case "running": return " — running";
     case "restarting": return " — restarting the daemon";
     case "succeeded": {
-      const at = "toCommit" in u ? u.toCommit : u.installed?.claude;
+      const at = "toCommit" in u ? u.toCommit : u.version;
       return at ? ` — done, now at ${at}` : " — done";
     }
     case "failed": return " — failed";
