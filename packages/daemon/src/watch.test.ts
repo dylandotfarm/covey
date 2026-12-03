@@ -58,7 +58,7 @@ function setup() {
     prs: {},
     issues: { 94: { number: 94, title: "Let a thread take an issue", url: "https://github.com/o/r/issues/94", state: "OPEN" } },
   });
-  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), ghHost: () => host });
+  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), forge: () => host });
   const engines: Engine[] = [];
   let engine = make(db);
   engines.push(engine);

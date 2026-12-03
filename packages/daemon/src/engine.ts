@@ -29,9 +29,9 @@ import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT
 import type { ClaudeModels } from "./models.js";
 import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { reviewStanding } from "@covey/protocol";
-import { readIssues, pullRequestFor } from "./gh.js";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
-import { realGhHost, UploadRefused, type CommentEntry, type GhHost, type RealHostOptions } from "./integrate/gh.js";
+import { githubForge } from "./integrate/gh.js";
+import { forgeKind, UploadRefused, type CommentEntry, type Forge, type ForgeKind, type ForgeOptions } from "./integrate/forge.js";
 import { AttachError, describeUploadFailure, placeAttachments, planAttachments, type UploadedAttachment } from "./integrate/attach.js";
 import { gateMember } from "./integrate/gate.js";
 import { buildQueue } from "./integrate/queue.js";
@@ -110,10 +110,10 @@ export interface EngineOptions {
   /** How a session reaches the SDK. A test hands in a stand-in, so nothing
    *  spawns a Claude subprocess. */
   spawn?: QueryFactory;
-  /** How the engine reaches `gh` and `git` for a run and for a watch. A test
-   *  hands in a fake, so nothing reaches GitHub and nothing opens a pull
-   *  request. */
-  ghHost?: (options: RealHostOptions) => GhHost;
+  /** How the engine reaches a project's forge and `git`, for a run, a watch
+   *  and the item view. A test hands in a fake, so nothing reaches a forge
+   *  and nothing opens a pull request. */
+  forge?: (kind: ForgeKind, options: ForgeOptions) => Forge;
   /** Plugin directories every session gets: the covey plugin with the `/covey`
    *  skill. `main.ts` finds it in the checkout; a test passes none. A session
    *  that gets the plugin also gets `COVEY_PREAMBLE`, the note that tells it to
@@ -955,7 +955,7 @@ export class Engine {
         }
         const p = this.db.getProject(t.projectId);
         if (!p) throw new EngineError("not_found", "project not found");
-        const host = this.hostFor({ cwd: t.worktreePath ?? p.workspaceRoot });
+        const host = this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot });
         const facts = await host.pullRequestByNumber(cmd.number);
         if (!facts) throw new EngineError("not_found", `pull request #${cmd.number} was not found; gh may be logged out, or the number is wrong`);
         t.pullRequest = { number: facts.number, url: facts.url, branch: facts.headRefName, base: facts.baseRefName, openedAt: now };
@@ -1387,13 +1387,14 @@ export class Engine {
   }
 
   /**
-   * The issues a run's task list names, read with `gh` in the project's
-   * checkout — here, where `gh` has the remote and the login.
+   * The issues a run's task list names, read through the project's forge in
+   * its checkout — here, where the forge's command line has the remote and
+   * the login.
    */
   async runIssues(projectId: string, numbers: number[]): Promise<{ issues: RunIssue[]; error: string | null }> {
     const p = this.db.getProject(projectId);
     if (!p) throw new EngineError("not_found", "project not found");
-    return readIssues(p.workspaceRoot, numbers.slice(0, 100));
+    return this.forgeFor(p, { cwd: p.workspaceRoot }).runIssues(numbers.slice(0, 100));
   }
 
   /**
@@ -1407,7 +1408,7 @@ export class Engine {
     const p = this.db.getProject(t.projectId);
     if (!p) throw new EngineError("not_found", "project not found");
     try {
-      return await pullRequestFor(t.worktreePath ?? p.workspaceRoot, t.branch);
+      return await this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot }).runPullRequest(t.branch);
     } catch (e: any) {
       throw new EngineError("gh", e?.message ?? String(e));
     }
@@ -1426,7 +1427,7 @@ export class Engine {
    * asked to merge under a running turn would be believed otherwise, and that
    * is the mistake that hid 211 lines of work in the run of 2026-09-16.
    */
-  private async memberContext(threadId: string, label: string, state: RunMemberState, allowMerge: boolean): Promise<{ ref: RunMemberRef; host: GhHost; base: string }> {
+  private async memberContext(threadId: string, label: string, state: RunMemberState, allowMerge: boolean): Promise<{ ref: RunMemberRef; host: Forge; base: string }> {
     const t = this.db.getThread(threadId);
     if (!t) throw new EngineError("not_found", `thread ${threadId} not found`);
     const p = this.db.getProject(t.projectId);
@@ -1444,7 +1445,7 @@ export class Engine {
       state,
     };
     const base = await this.baseBranch(p, cwd);
-    return { ref, host: this.hostFor({ cwd, allowMerge }), base };
+    return { ref, host: this.forgeFor(p, { cwd, allowMerge }), base };
   }
 
   /** The base is the ref a worktree branches from, with the remote stripped:
@@ -1456,9 +1457,12 @@ export class Engine {
     return ((await defaultBranchRef(cwd)) ?? "main").replace(/^origin\//, "");
   }
 
-  /** `gh` and `git` in a checkout: the real pair, or the fake a test handed in. */
-  private hostFor(options: RealHostOptions): GhHost {
-    return (this.opts.ghHost ?? realGhHost)(options);
+  /** A project's forge, in a checkout: the real one, or the fake a test
+   *  handed in. This is the one place the engine picks a forge (#251). */
+  private forgeFor(p: Project, options: ForgeOptions): Forge {
+    const kind = forgeKind(p);
+    if (this.opts.forge) return this.opts.forge(kind, options);
+    return githubForge(options);
   }
 
   // ---- the loop: an issue, a pull request, and the answer (#94) -----------
@@ -1480,7 +1484,7 @@ export class Engine {
     if (issue === null) { t.issue = null; this.db.putThread(t); return; }
     if (p.kind === "local") throw new EngineError("unsupported", `${p.title} is a local project: it has no repository, so it has no issues`);
     this.assertIssueFree(t.projectId, issue, t.id);
-    const facts = await this.hostFor({ cwd: t.worktreePath ?? p.workspaceRoot }).issue(issue);
+    const facts = await this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot }).issue(issue);
     t.issue = { number: issue, title: facts?.title ?? null, url: facts?.url ?? null, takenAt: new Date().toISOString() };
     this.db.putThread(t);
     this.note(t.id, "info", `Took issue #${issue}${facts?.title ? ` (${facts.title})` : ""}.`);
@@ -1534,7 +1538,7 @@ export class Engine {
     const p = this.db.getProject(t.projectId);
     if (!p) throw new EngineError("not_found", "project not found");
     const cwd = t.worktreePath ?? p.workspaceRoot;
-    const host = this.hostFor({ cwd, allowCreate: true, allowAttach: true });
+    const host = this.forgeFor(p, { cwd, allowCreate: true, allowAttach: true });
     if (!host.createPullRequest) throw new EngineError("unsupported", "this host cannot open a pull request");
     const base = await this.baseBranch(p, cwd);
     // The body is unwrapped first (#189): GitHub renders one newline inside a
@@ -1601,7 +1605,7 @@ export class Engine {
     const p = this.db.getProject(t.projectId);
     if (!p) throw new EngineError("not_found", "project not found");
     const cwd = t.worktreePath ?? p.workspaceRoot;
-    const host = this.hostFor({ cwd, allowComment: true, allowAttach: true });
+    const host = this.forgeFor(p, { cwd, allowComment: true, allowAttach: true });
     if (!host.commentPullRequest) throw new EngineError("unsupported", "this host cannot comment on a pull request");
     let body = await this.attachMedia(t, host, unwrapMarkdown(rawBody.trim()), attachments);
     if (!body && !tag) throw new EngineError("bad_body", "a comment needs a body or a file to attach");
@@ -1688,7 +1692,7 @@ export class Engine {
     if (already + count > MAX_REVIEWS) {
       throw new EngineError("too_many", `one pull request may have ${MAX_REVIEWS} automated reviewers at once, and #${number} has ${already}`);
     }
-    const title = (await this.hostFor({ cwd: t.worktreePath ?? p.workspaceRoot }).pullRequestByNumber(number).catch(() => null))?.title ?? t.title;
+    const title = (await this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot }).pullRequestByNumber(number).catch(() => null))?.title ?? t.title;
     const started: string[] = [];
     for (let i = 0; i < count; i++) {
       // The seat is read fresh each time: `of` has to count every reviewer the
@@ -1968,11 +1972,11 @@ export class Engine {
     const p = this.db.getProject(projectId);
     if (!p) throw new EngineError("not_found", "project not found");
     if (!Number.isInteger(number) || number <= 0) throw new EngineError("bad_number", `${number} is not an issue or pull request number`);
-    return this.readItem(this.hostFor({ cwd: p.workspaceRoot }), number);
+    return this.readItem(this.forgeFor(p, { cwd: p.workspaceRoot }), number);
   }
 
   /** The item behind a number, whichever of the two kinds it is. */
-  private async readItem(host: GhHost, number: number): Promise<GitHubItem> {
+  private async readItem(host: Forge, number: number): Promise<GitHubItem> {
     const kind = await host.itemKind(number);
     if (!kind) throw new EngineError("not_found", `#${number} is not an issue or a pull request of this project`);
     const item = kind === "pull" ? await host.pullRequestItem(number) : await host.issueItem(number);
@@ -1993,7 +1997,7 @@ export class Engine {
     if (!p) throw new EngineError("not_found", "project not found");
     if (!Number.isInteger(number) || number <= 0) throw new EngineError("bad_number", `${number} is not an issue or pull request number`);
     const cwd = p.workspaceRoot;
-    const kind = await this.hostFor({ cwd }).itemKind(number);
+    const kind = await this.forgeFor(p, { cwd }).itemKind(number);
     if (!kind) throw new EngineError("not_found", `#${number} is not an issue or a pull request of this project`);
     const what = kind === "pull" ? "pull request" : "issue";
     let did: string;
@@ -2004,7 +2008,7 @@ export class Engine {
           const body = (action.body ?? "").trim();
           if (!["approve", "request_changes", "comment"].includes(action.event)) throw new EngineError("bad_action", `${action.event} is not a review event`);
           if (action.event !== "approve" && !body) throw new EngineError("bad_body", "a review that asks for changes, or only comments, needs a body");
-          const host = this.hostFor({ cwd, allowReview: true });
+          const host = this.forgeFor(p, { cwd, allowReview: true });
           if (!host.reviewPullRequest) throw new EngineError("unsupported", "this host cannot review a pull request");
           await host.reviewPullRequest(number, action.event, body);
           did = action.event === "approve" ? `Approved pull request #${number}` : action.event === "request_changes" ? `Requested changes on pull request #${number}` : `Reviewed pull request #${number} with a comment`;
@@ -2013,7 +2017,7 @@ export class Engine {
         case "comment": {
           const body = (action.body ?? "").trim();
           if (!body) throw new EngineError("bad_body", "a comment needs a body");
-          const host = this.hostFor({ cwd, allowComment: true });
+          const host = this.forgeFor(p, { cwd, allowComment: true });
           const leave = kind === "pull" ? host.commentPullRequest : host.commentIssue;
           if (!leave) throw new EngineError("unsupported", `this host cannot comment on ${what === "issue" ? "an issue" : "a pull request"}`);
           await leave(number, body);
@@ -2023,7 +2027,7 @@ export class Engine {
         case "merge": {
           if (kind !== "pull") throw new EngineError("bad_action", `#${number} is an issue; only a pull request merges`);
           const method: MergeMethod = action.method === "squash" || action.method === "rebase" ? action.method : "merge";
-          const host = this.hostFor({ cwd, allowMerge: true });
+          const host = this.forgeFor(p, { cwd, allowMerge: true });
           if (!host.mergePullRequest) throw new EngineError("unsupported", "this host cannot merge a pull request");
           await host.mergePullRequest(number, method);
           did = `Merged pull request #${number} (${method})`;
@@ -2031,7 +2035,7 @@ export class Engine {
         }
         case "close":
         case "reopen": {
-          const host = this.hostFor({ cwd, allowClose: true });
+          const host = this.forgeFor(p, { cwd, allowClose: true });
           const change = action.kind === "close" ? host.closeItem : host.reopenItem;
           if (!change) throw new EngineError("unsupported", `this host cannot ${action.kind} ${what === "issue" ? "an issue" : "a pull request"}`);
           await change(number, kind);
@@ -2051,7 +2055,7 @@ export class Engine {
     const holder = this.db.listThreads().find((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo
       && (t.pullRequest?.number === number || t.watch?.number === number || t.issue?.number === number));
     if (holder) this.note(holder.id, "info", `${did} from ${by}.`);
-    return this.readItem(this.hostFor({ cwd }), number);
+    return this.readItem(this.forgeFor(p, { cwd }), number);
   }
 
   /**
@@ -2060,7 +2064,7 @@ export class Engine {
    * request. Each file is copied into the thread's attachment store first, so
    * the note names a path a person can drag into the pull request by hand.
    */
-  private async attachMedia(t: Thread, host: GhHost, body: string, files: PullRequestAttachment[]): Promise<string> {
+  private async attachMedia(t: Thread, host: Forge, body: string, files: PullRequestAttachment[]): Promise<string> {
     if (files.length === 0) return placeAttachments(body, []);
     if (!host.uploadAttachment) throw new EngineError("unsupported", "this host cannot upload an attachment");
     const inputs = files.map((f) => {
@@ -2231,9 +2235,9 @@ export class Engine {
         this.saveWatch(t, [], true);
         return;
       }
-      const host = this.hostFor({ cwd: t.worktreePath ?? p.workspaceRoot });
-      let facts: Awaited<ReturnType<GhHost["pullRequestByNumber"]>>;
-      let lineComments: Awaited<ReturnType<GhHost["reviewComments"]>>;
+      const host = this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot });
+      let facts: Awaited<ReturnType<Forge["pullRequestByNumber"]>>;
+      let lineComments: Awaited<ReturnType<Forge["reviewComments"]>>;
       try {
         facts = await host.pullRequestByNumber(w.number);
         lineComments = facts ? await host.reviewComments(w.number) : [];
@@ -2299,7 +2303,7 @@ export class Engine {
       if (live.merge === "auto" && facts.state === "OPEN" && !events.some((e) => asksForWork(e, role)) && cursor.mergeTried !== facts.headRefOid) {
         const running = fresh.latestTurn?.state === "running" || fresh.status === "running" || fresh.status === "starting";
         if (ready.ready && !running) {
-          const merger = this.hostFor({ cwd: t.worktreePath ?? p.workspaceRoot, allowMerge: true });
+          const merger = this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot, allowMerge: true });
           try {
             await merger.mergePullRequest!(live.number, live.mergeMethod);
             events.push({ kind: "merged", by: "covey", method: live.mergeMethod } satisfies WatchEvent);

@@ -4,7 +4,7 @@
  * GitHub shows a video or an image inline only when the file is a *user
  * attachment*, the kind the web form makes. A link to a release asset or to
  * a raw file in the repository stays a link. The route the web form uses is
- * `uploadAttachment` on `GhHost`; this file decides what may go up, how big
+ * `uploadAttachment` on `Forge`; this file decides what may go up, how big
  * it may be, and where its URL lands in the body. Every rule here has a test.
  */
 

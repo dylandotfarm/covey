@@ -2,6 +2,7 @@
  * The integration half of a run: gates, the conflict queue, the audit, and the
  * one party that merges. See `../../../docs/DESIGN.md` → Integrating a run.
  */
+export * from "./forge.js";
 export * from "./gh.js";
 export * from "./attach.js";
 export * from "./checks.js";

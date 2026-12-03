@@ -39,7 +39,7 @@
  * what each side hears.
  */
 import type { BaseHead, CheckSummary, MergeBlockCode, MergeMethod, MergePolicy, ReviewRequirement, WatchCursor, WatchRole } from "@covey/protocol";
-import type { CommentEntry, PullRequestFacts, ReviewEntry, RollupEntry } from "./gh.js";
+import type { CommentEntry, PullRequestFacts, ReviewEntry, RollupEntry } from "./forge.js";
 import { summariseCheck, summariseChecks } from "./checks.js";
 import { reviewGate, reviewVerdictOf } from "./review.js";
 import { signedBy, unsign } from "./sign.js";
