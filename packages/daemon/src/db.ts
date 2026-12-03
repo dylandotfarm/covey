@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type {
+  ShellRunItem,
   Project,
   Run,
   SecretScope,
@@ -411,6 +412,11 @@ export class Db {
     return Number(res.changes);
   }
   /** User items still carrying a delivery flag — a restart has to clear both. */
+  /** Every `!` command the items still record as running, on any thread. */
+  runningShellItems(): ShellRunItem[] {
+    return (this.sql.prepare(`SELECT json FROM items WHERE json_extract(json,'$.kind')='shell' AND json_extract(json,'$.status')='running'`).all() as { json: string }[]).map((r) => JSON.parse(r.json));
+  }
+
   flaggedUserItems(threadId: string, flag: "queued" | "folded"): TimelineItem[] {
     return (this.sql.prepare(`SELECT json FROM items WHERE thread_id=? AND json_extract(json,'$.kind')='user' AND json_extract(json,'$.${flag}')=1 ORDER BY seq`).all(threadId) as any[]).map((r) => JSON.parse(r.json));
   }

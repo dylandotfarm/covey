@@ -26,7 +26,7 @@
  * goes.
  */
 import { Alert, AppState } from "react-native";
-import { applyDrop, coveyCommand, largeDropPrompt, MachineClient, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
+import { applyDrop, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
 import {
   APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type GitHubAction, type Lod, type MachineInfo,
   type PeerMachine, type QuestionItem, type Thread,
@@ -626,6 +626,9 @@ class Store {
     if (!client) return;
     // A covey command is the app's own work and never reaches the agent (#16).
     // There is no `/` menu on this screen yet, so the command is typed whole.
+    // A `!` command needs a terminal to show the program's screen, which the
+    // app does not have; the page refuses it in the same words.
+    if (shellCommand(text) !== null) { this.fail(new Error(SHELL_REFUSAL)); return; }
     const own = coveyCommand(text);
     if (own) {
       if (own.name !== "clear") { this.fail(new Error(`/${own.name} is not a command covey answers`)); return; }

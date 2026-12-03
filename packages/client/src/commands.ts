@@ -147,3 +147,11 @@ export function shellEnd(item: ShellRunItem): string | null {
 export function shellFailed(item: ShellRunItem): boolean {
   return item.status === "error" || (item.exitCode ?? 0) !== 0 || (!!item.signal && item.signal !== "SIGHUP");
 }
+
+/**
+ * What a client that cannot run a `!` command says instead of sending the
+ * line on. Sent as prose it would reach the agent as a request, which is not
+ * what the reader typed it for. One sentence, because the page and the phone
+ * both refuse.
+ */
+export const SHELL_REFUSAL = "! runs a command from covey's terminal client; this client cannot run one yet";

@@ -1959,9 +1959,10 @@ export interface ErrorItem extends ItemBase {
  * paints. When the command ends, covey sends its output to the agent as a
  * turn, and this item stands in that turn's place in the transcript.
  *
- * What the reader *typed* is never kept: only what the program wrote to the
- * screen. A password prompt switches echo off, so a password is never on the
- * screen and never in `output`.
+ * Covey keeps what the program wrote to the screen, and never the keys as
+ * such. What the reader typed is kept only where the terminal showed it: an
+ * answer at a `[y/N]` prompt is on the screen, and a password is not,
+ * because a password prompt switches echo off.
  */
 export interface ShellRunItem extends ItemBase {
   kind: "shell";

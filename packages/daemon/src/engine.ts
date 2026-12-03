@@ -261,6 +261,7 @@ export class Engine {
       const latestTurn = t.latestTurn?.state === "running" ? { ...t.latestTurn, state: "interrupted" as const, completedAt: new Date().toISOString() } : t.latestTurn;
       if (t.status !== "idle" && t.status !== "error" || latestTurn !== t.latestTurn) this.db.putThread({ ...t, status: "idle", latestTurn, queuedTurns: queued.length });
     }
+    for (const item of db.runningShellItems()) this.endShellItem(item);
     // `unref` so the sweep never holds the process open: a daemon with no work
     // left must still exit, and a test must not wait on this timer.
     this.sweepTimer = setInterval(() => { this.sweepSessions(); void this.checkCredentials(); }, SWEEP_INTERVAL_MS);
@@ -3014,6 +3015,15 @@ export class Engine {
     }
   }
 
+  /**
+   * Record a `!` command as closed, for a daemon that stopped under it. Its
+   * process went with that daemon, so it reads as a hang-up, which is what it
+   * was. The agent is not told: the turn would arrive with no reader behind it.
+   */
+  private endShellItem(item: ShellRunItem) {
+    this.db.putItem({ ...item, status: "done", exitCode: null, signal: "SIGHUP", terminalId: null, updatedAt: new Date().toISOString() });
+  }
+
   /** What a `!` command has written so far, for a client that attaches late. */
   shellAttach(terminalId: string): { threadId: string; scrollback: string; cols: number; rows: number } {
     const run = this.shellRuns.get(terminalId);
@@ -3043,6 +3053,11 @@ export class Engine {
     const turnId = randomUUID();
     this.persistItem({ ...stored, turnId });
     if (running) {
+      // Behind a turn that cannot read it now, it waits as a queued message
+      // covey wrote: a row the reader can cancel, and one a restart rebuilds
+      // the queue from. A queue entry with no row is lost to both.
+      const now = new Date().toISOString();
+      this.persistItem({ id: `u:${turnId}`, threadId: t.id, turnId, seq: 0, createdAt: now, updatedAt: now, kind: "user", text, attachments: [], system: true, queued: true });
       const q = this.queues.get(t.id) ?? [];
       q.push({ turnId, text, attachments: [] });
       this.queues.set(t.id, q);
@@ -4351,6 +4366,16 @@ export class Engine {
     // Nothing waits on it: there is no transcript to flush and nothing to save.
     for (const term of this.terminals.values()) term.close();
     this.terminals.clear();
+    // A `!` command goes the same way, and its item says so now: the exit
+    // event would arrive after the daemon, and a block that says `running`
+    // for good is a panel no client can put away.
+    for (const run of this.shellRuns.values()) {
+      run.detach();
+      run.proc.close();
+      const stored = this.db.getItem(run.item.id);
+      if (stored?.kind === "shell") this.endShellItem(stored);
+    }
+    this.shellRuns.clear();
     this.touchedAt.clear();
     this.released.clear();
     for (const a of this.titling.values()) a.abort();

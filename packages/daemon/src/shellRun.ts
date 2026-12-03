@@ -272,9 +272,11 @@ export const SHELL_PREFIX = "covey shell:";
 /**
  * What the agent is told when a `!` command ends.
  *
- * Only what the program showed, never what the reader typed. A program that
- * drew its own screen gets no output at all, because it may have drawn the
- * keys: a login form, a pasted token.
+ * Only what the program showed. What the reader typed reaches the agent only
+ * where the terminal showed it: an answer at a `[y/N]` prompt, yes; a
+ * password, which the terminal hides, no. A program that drew its own screen
+ * sends no output at all, because it may have drawn the keys: a login form, a
+ * pasted token.
  */
 export function shellTurnText(item: Pick<ShellRunItem, "command" | "cwd" | "exitCode" | "signal" | "drew" | "output" | "cutLines">): string {
   const lines = [
@@ -334,6 +336,8 @@ export class ShellRun {
   private screen: Screen;
   private flushTimer: NodeJS.Timeout | null = null;
   private stallTimer: NodeJS.Timeout | null = null;
+  /** The daemon is going: nothing this run does may reach the host again. */
+  private detached = false;
 
   constructor(item: ShellRunItem, o: { cols: number; rows: number; env?: NodeJS.ProcessEnv; python?: string | null }, private host: ShellHost) {
     this.item = item;
@@ -346,12 +350,20 @@ export class ShellRun {
     this.screen = new Screen(o.cols, o.rows, { pipes: !this.proc.pty });
   }
 
+  /** Stop writing to the host. The daemon is stopping, and its database with it. */
+  detach() {
+    this.detached = true;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    if (this.stallTimer) clearTimeout(this.stallTimer);
+  }
+
   resize(cols: number, rows: number) {
     this.proc.resize(cols, rows);
     this.screen.resize(cols, rows);
   }
 
   private output(data: string) {
+    if (this.detached) return;
     this.host.emit(this.terminalId, this.item.threadId, { kind: "output", data });
     void this.screen.write(data).then(() => {
       if (this.screen.usedAlternate) this.update({ drew: true, panel: true });
@@ -375,6 +387,7 @@ export class ShellRun {
   }
 
   private update(patch: Partial<ShellRunItem>) {
+    if (this.detached) return;
     const next = { ...this.item, ...patch };
     if (next.drew) next.output = null;
     if (next.panel === this.item.panel && next.drew === this.item.drew && next.output === this.item.output) return;
@@ -395,6 +408,7 @@ export class ShellRun {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     if (this.stallTimer) clearTimeout(this.stallTimer);
     await this.screen.settled();
+    if (this.detached) return;
     const drew = this.item.drew || this.screen.usedAlternate;
     const { output, cutLines } = drew ? { output: null, cutLines: 0 } : capOutput(this.screen.text());
     this.item = {

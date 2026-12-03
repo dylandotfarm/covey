@@ -2120,6 +2120,10 @@ export class Store {
     const run = this.state.run;
     const v = this.state.view;
     if (!run || v?.threadId !== run.threadId || v.machine !== run.machine) return false;
+    // The item says it ended, and no exit event will come: the daemon that ran
+    // it restarted. Let go of the screen, and let the key open the shell.
+    const item = v.items.get(run.itemId);
+    if (item && (item.kind !== "shell" || item.status !== "running")) { this.set({ run: null }); return false; }
     this.set({ run: { ...run, shown: !runShown(this.state) }, ...(this.state.terminal?.open ? { terminal: { ...this.state.terminal, open: false } } : {}) });
     return true;
   }

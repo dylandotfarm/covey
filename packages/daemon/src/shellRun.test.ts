@@ -167,14 +167,17 @@ function setup() {
     pinnedAt: null, movedTo: null, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
   } as Thread);
   const cli = fakeCli();
-  const engine = new Engine(db, { ...MACHINE }, { spawn: autoReply(cli) });
+  let engine = new Engine(db, { ...MACHINE }, { spawn: autoReply(cli) });
   const shells = () => engine.threadSnapshot("t1").items.filter((i): i is ShellRunItem => i.kind === "shell");
   const sentText = () => cli.sent.map((m) => {
     const c = m.message.content;
     return typeof c === "string" ? c : c.map((b) => ("text" in b ? b.text : "")).join("");
   });
   return {
-    db, engine, cli, shells, sentText,
+    db, cli, shells, sentText,
+    get engine() { return engine; },
+    /** A second engine on the same database: what a daemon restart is. */
+    restart() { engine.shutdown(); engine = new Engine(new Db(dir), { ...MACHINE }, { spawn: autoReply(cli) }); return engine; },
     cleanup() { engine.shutdown(); rmSync(dir, { recursive: true, force: true }); },
   };
 }
@@ -235,4 +238,53 @@ test("archiving the thread ends the command and tells the agent nothing", async 
   assert.equal(s.cli.sent.length, 0);
   // The command is gone from the daemon too, so the thread could run another.
   assert.throws(() => s.engine.shellAttach(s.shells()[0]!.id.slice(3)), (e: EngineError) => e.code === "not_found");
+});
+
+test("a daemon that stops under a ! command writes it as closed, and tells the agent nothing", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.engine.shellRun({ threadId: "t1", command: "sleep 30" });
+  s.restart();
+  await settle();
+  const item = s.shells()[0]!;
+  assert.equal(item.status, "done");
+  assert.equal(item.signal, "SIGHUP");
+  assert.equal(item.terminalId, null);
+  assert.equal(s.cli.sent.length, 0);
+});
+
+test("a daemon that starts finds a ! command still recorded as running, and closes it", (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  // What a daemon that died without its shutdown leaves behind.
+  s.db.putItem({
+    id: "sh:lost", threadId: "t1", turnId: null, seq: 1, createdAt: "", updatedAt: "",
+    kind: "shell", command: "claude", cwd: "/", status: "running", exitCode: null, signal: null,
+    terminalId: "gone", panel: true, drew: true, output: null,
+  } as ShellRunItem);
+  s.restart();
+  const item = s.shells().find((i) => i.id === "sh:lost")!;
+  assert.equal(item.status, "done");
+  assert.equal(item.terminalId, null);
+  assert.equal(item.signal, "SIGHUP");
+});
+
+test("a ! command that ends behind a running turn waits as a queued row a restart keeps", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.cli.held = true;
+  await s.engine.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: "t1", turnId: randomUUID(), text: "work" } as never);
+  await settle();
+  // A turn that is running but not the live session's own cannot fold it in.
+  const t1 = s.db.getThread("t1")!;
+  s.db.putThread({ ...t1, latestTurn: { ...t1.latestTurn!, turnId: "other" } });
+  s.engine.shellRun({ threadId: "t1", command: "echo queued" });
+  await until(() => s.engine.threadSnapshot("t1").items.some((i) => i.kind === "user" && i.queued === true));
+  const row = s.engine.threadSnapshot("t1").items.find((i) => i.kind === "user" && i.queued === true)!;
+  assert.equal(row.kind === "user" && row.system, true);
+  assert.match(row.kind === "user" ? row.text : "", /\$ echo queued/);
+  assert.equal(s.db.getThread("t1")!.queuedTurns, 1);
+  // The queue is rebuilt from the rows, so the turn outlives the daemon.
+  s.restart();
+  assert.equal(s.db.getThread("t1")!.queuedTurns, 1);
 });

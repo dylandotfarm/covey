@@ -575,8 +575,9 @@ tool that redraws is what it drew last. That text goes into a `shell` item four 
 second while the command runs, so every client paints it live, and the whole of it, up to
 `SHELL_OUTPUT_CHARS`, goes into the item at the end.
 
-**What the reader typed is never kept; only what the program showed.** Three rules come
-out of that, and each is a way a secret could reach the transcript:
+**Covey keeps what the program showed, never the keys as such.** What the reader typed is
+kept only where the terminal showed it — an answer at a `[y/N]` prompt is on the screen —
+and three rules keep a secret off it:
 
 - `noecho` is a password prompt. The terminal shows none of the answer, so the screen
   holds none of it, and the output is kept.
