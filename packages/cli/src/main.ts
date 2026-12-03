@@ -11,6 +11,7 @@ import { parseEnvArgs, runEnv, ENV_USAGE } from "./env.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
 import { parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
 import { parseTimerArgs, runTimer, TIMER_USAGE } from "./timer.js";
+import { parseSetupArgs, runSetup, SETUP_USAGE } from "./setup.js";
 import { parseAdminArgs, runAdmin, ADMIN_USAGE } from "./admin.js";
 import { childEnv, releaseNodeEnv } from "./nodeEnv.js";
 
@@ -104,30 +105,8 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": {
-      // The other threads of this thread's project, wherever in the fleet they
-      // run. This one dials the other machines itself, which is what a
-      // client does; the local daemon only says which machines there are.
-      return agentCommand(parseThreadsArgs(argv), THREADS_USAGE, (r) => runThreads(r, agentEnv()));
-    }
-    case "timer": {
-      // The turn an agent asks for later. The daemon holds the record
-      // and fires it from the thread's row, so a restart loses nothing; this
-      // asks, prints the answer, and exits.
-      return agentCommand(parseTimerArgs(argv), TIMER_USAGE, (r) => runTimer(r, agentEnv()));
-    }
-    case "admin": {
-      // The admin tier, from the covey chat (#247). The daemon decides who may:
-      // it gave the chat's session a key, and this passes it back. `--thread`
-      // is a scope here, so the thread that speaks is the environment's alone.
-      return agentCommand(parseAdminArgs(argv), ADMIN_USAGE, (r) => runAdmin(r, { ...agentEnv(), threadId: process.env.COVEY_THREAD_ID, adminKey: process.env.COVEY_ADMIN_KEY }));
-    }
-    case "show": {
-      // A picture or a video into the conversation (#160). The daemon copies
-      // the file into the thread's own files and writes one note that carries
-      // it; nothing here reads the bytes.
-      return agentCommand(parseShowArgs(argv), SHOW_USAGE, (r) => runShow(r, agentEnv()));
-    }
+    case "threads": case "timer": case "setup": case "admin": case "show":
+      return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
       // Nothing here prints a value: the whole point is that the transcript
@@ -150,6 +129,31 @@ async function main() {
       process.exit((await stopDaemon(flag("--port") ? portFlag() : localPort())) ? 0 : 1);
     case "-h": case "--help": case "help": return usage();
     default: return usage(1);
+  }
+}
+
+/** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
+function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show"): Promise<never> {
+  switch (name) {
+    // The other threads of this thread's project, wherever in the fleet they
+    // run. This one dials the other machines itself, which is what a
+    // client does; the local daemon only says which machines there are.
+    case "threads": return agentCommand(parseThreadsArgs(argv), THREADS_USAGE, (r) => runThreads(r, agentEnv()));
+    // The turn an agent asks for later. The daemon holds the record
+    // and fires it from the thread's row, so a restart loses nothing; this
+    // asks, prints the answer, and exits.
+    case "timer": return agentCommand(parseTimerArgs(argv), TIMER_USAGE, (r) => runTimer(r, agentEnv()));
+    // This machine's setup checklist (#252). The covey chat reads it to set
+    // the machine up with the reader; it reads and changes nothing.
+    case "setup": return agentCommand(parseSetupArgs(argv), SETUP_USAGE, () => runSetup(agentEnv()));
+    // The admin tier, from the covey chat (#247). The daemon decides who may:
+    // it gave the chat's session a key, and this passes it back. `--thread`
+    // is a scope here, so the thread that speaks is the environment's alone.
+    case "admin": return agentCommand(parseAdminArgs(argv), ADMIN_USAGE, (r) => runAdmin(r, { ...agentEnv(), threadId: process.env.COVEY_THREAD_ID, adminKey: process.env.COVEY_ADMIN_KEY }));
+    // A picture or a video into the conversation (#160). The daemon copies
+    // the file into the thread's own files and writes one note that carries
+    // it; nothing here reads the bytes.
+    case "show": return agentCommand(parseShowArgs(argv), SHOW_USAGE, (r) => runShow(r, agentEnv()));
   }
 }
 
@@ -195,6 +199,7 @@ ${SHOW_USAGE}
 ${THREADS_USAGE}
 ${TIMER_USAGE}
 ${ENV_USAGE}
+${SETUP_USAGE}
 
 In the covey chat — the thread the covey title row opens:
 ${ADMIN_USAGE}

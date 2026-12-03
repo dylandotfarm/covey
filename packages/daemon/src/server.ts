@@ -10,6 +10,7 @@ import { type AppBuilder } from "./appBuild.js";
 import { type ClaudeUpdater } from "./claudeUpdate.js";
 import { claudeVersions } from "./claudeInfo.js";
 import { findClaudes } from "./claudeBinary.js";
+import { setupChecklist } from "./setup.js";
 import { readPeers, saveMachineSettings, type DaemonConfig } from "./config.js";
 import { listRepos, createRepo, cloneUrlsFor, GH_CWD } from "./repos.js";
 import { listRemoteBranches } from "./git.js";
@@ -383,7 +384,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
       case "project.git":
         return engine.projectGit(p.projectId);
       case "chat.open": case "admin.check": case "admin.command":
-        return chatRpc(engine, req.method, p.command, { admin, callerThread, signal: closed.signal });
+        return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list":
         return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
       case "transcribe":
@@ -409,8 +410,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.turnDiff(p.threadId, p.turnId);
       case "usage.report":
         return engine.usageReport({ since: p.since, until: p.until, groupBy: p.groupBy });
-      case "machine.source":
-        return sourceInfo();
+      case "machine.source": case "machine.claudeVersions": case "machine.setup":
+        return machineRead(req.method);
       case "machine.access":
         // Every connection here passed `authenticate`, so it may hold the
         // token: a tailnet peer is the owner, and the others already have it.
@@ -423,8 +424,6 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return setClaude(engine, p.path);
       case "machine.updateClaude":
         return o.claude.start();
-      case "machine.claudeVersions":
-        return claudeVersions();
       case "run.issues":
         return engine.runIssues(String(p.projectId), Array.isArray(p.numbers) ? p.numbers.map(Number) : []);
       case "repos.list":
@@ -577,11 +576,18 @@ async function transcribeRpc(p: { audio?: unknown; codec?: unknown; sampleRate?:
  * chat may *do* is the admin tier, which the connection claimed at `hello`
  * with the key only the chat's session holds.
  */
-async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command", command: unknown, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
-  if (method === "chat.open") return engine.openChat();
+/** What a machine is running and what it has, read now. None of these changes anything. */
+async function machineRead(method: "machine.source" | "machine.claudeVersions" | "machine.setup") {
+  if (method === "machine.source") return sourceInfo();
+  if (method === "machine.claudeVersions") return claudeVersions();
+  return { rows: await setupChecklist() };
+}
+
+async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command", p: { command?: unknown; setup?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+  if (method === "chat.open") return engine.openChat({ setup: p.setup === true });
   if (!c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
   if (method === "admin.check") return { ok: true };
-  return { seq: await engine.adminCommand(command as Command, c.callerThread, c.signal) };
+  return { seq: await engine.adminCommand(p.command as Command, c.callerThread, c.signal) };
 }
 
 /**

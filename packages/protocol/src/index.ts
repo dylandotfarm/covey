@@ -779,6 +779,41 @@ export function isChatProject(p: Pick<Project, "kind" | "localId"> | null | unde
 }
 
 /**
+ * One row of a machine's setup checklist (#252): a tool covey or its reader
+ * needs, whether this machine has it, and the one thing to do when not.
+ *
+ * The daemon reads every row on its own machine, because the tool and the
+ * login are what an agent on that machine inherits.
+ */
+export interface SetupRow {
+  id: SetupRowId;
+  /** The tool's name, for example `GitHub CLI`. */
+  label: string;
+  /** What the row needs. A machine with no `required` row missing can run a thread. */
+  need: "required" | "recommended" | "optional";
+  /** True when the tool is there and logged in, or needs no login. */
+  ok: boolean;
+  /**
+   * Which of the row's causes it is, when it is not `ok` (#132): the tool is
+   * not installed, it is not logged in, its login has expired, its service
+   * does not run, or covey could not read it.
+   */
+  cause: SetupCause | null;
+  /** One sentence, for example `2.1.3, logged in with claude.ai`. Never a credential. */
+  detail: string;
+  /**
+   * The `!` command that mends the row, without the `!`, or `null` when no
+   * command does. The tool's own flow takes the credential; covey never sees it.
+   */
+  command: string | null;
+  /** What to do when no command does it, for example a URL to install from. */
+  hint: string | null;
+}
+
+export type SetupRowId = "claude" | "gh" | "glab" | "tailscale" | "android";
+export type SetupCause = "not-installed" | "logged-out" | "expired" | "not-running" | "unreadable";
+
+/**
  * The commands the covey chat may send through `admin.command`. Each one is
  * an ordinary command that a client already sends; the tier adds the gate and
  * the approval, and nothing else.
@@ -3232,7 +3267,15 @@ export interface RpcMethods {
    * and no client makes the project itself. A second call answers the same
    * thread, until the reader archives it; then the next call makes a new one.
    */
-  "chat.open": { params: Record<string, never>; result: { projectId: ProjectId; threadId: ThreadId } };
+  /**
+   * `setup` asks for the first-run chat (#252): when the chat is new, covey
+   * writes the machine's setup checklist into it and, when Claude Code is
+   * ready, starts a turn that asks the reader what to set up. The answer
+   * then carries the rows it read, so the client need not read them again.
+   */
+  "chat.open": { params: { setup?: boolean }; result: { projectId: ProjectId; threadId: ThreadId; setup?: SetupRow[] } };
+  /** This machine's setup checklist (#252), read now. */
+  "machine.setup": { params: Record<string, never>; result: { rows: SetupRow[] } };
   /**
    * One command of the admin tier, from the covey chat (#247). `covey admin`
    * is the one caller.

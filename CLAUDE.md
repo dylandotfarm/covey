@@ -686,6 +686,21 @@
   own machine; `covey threads --fleet` is how the chat reads the rest of the fleet. Change
   `packages/cli/src/admin.ts`, `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section
   together.
+- The **first run** (#252) sets a machine up with the reader. `machine.setup` answers a
+  checklist the daemon reads on its own machine (`packages/daemon/src/setup.ts`): Claude Code,
+  `gh`, Tailscale, `glab` and the Android SDK. Each row that is not ready names its cause —
+  not installed, not logged in, login expired, not running, or could not read — because one
+  word for five problems is #132 again. A login is always the tool's own flow as a `!`
+  command, and a row never repeats the account a tool printed. The words of a row are
+  `setupLine` in `@covey/client`, read by the TUI's pick, `covey setup` and the chat's note.
+  The TUI asks once, the first time it meets its own machine with no project
+  (`prefs.setupDone`, written as it asks, and set with nothing shown for a reader who already
+  has a project): it opens the chat with `chat.open { setup: true }` and offers the checklist,
+  where enter runs a row's `!` command in the chat. A *new* chat opened that way starts with
+  the checklist as a note and, **only when Claude Code is logged in**, a system turn that asks
+  the reader what to set up; otherwise the note names `!claude /login`, and the turn that
+  login's output makes is where the chat starts. Change `packages/cli/src/setup.ts`,
+  `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section together.
 - A **local project** is a project with no repository: one directory under
   `<projectsDir>/local/<name>`, named by the reader, where *every* thread of the project
   works. It is a place to chat, to automate and to keep files, so the second thread sees

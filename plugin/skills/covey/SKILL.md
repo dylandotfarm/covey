@@ -1,6 +1,6 @@
 ---
 name: covey
-description: Take work to a merged pull request inside a covey thread, from a GitHub issue number or from the user's own words. Do the work on the thread's branch, open the pull request through covey, and act on each checks verdict, review and comment that covey sends back as a message, until the pull request merges. File no issue unless the user asks for one. Use when the user types /covey, names an issue to take or finish, describes a bug or a change to make here, or asks for a pull request that covey should watch or merge. Also use in a thread of a local project — a directory with no repository, where there is no loop — when the user asks to make that project a git repository. And use when the user asks what another thread of this project is doing, or for a file one wrote, on this machine or on another machine of the fleet: `covey threads` reads them. Use it too whenever a turn has to end while work it started is still running — a build, a deploy, a long test run: `covey timer` is how this thread is woken to look again. In the covey chat, use it before the first `covey admin` command.
+description: Take work to a merged pull request inside a covey thread, from a GitHub issue number or from the user's own words. Do the work on the thread's branch, open the pull request through covey, and act on each checks verdict, review and comment that covey sends back as a message, until the pull request merges. File no issue unless the user asks for one. Use when the user types /covey, names an issue to take or finish, describes a bug or a change to make here, or asks for a pull request that covey should watch or merge. Also use in a thread of a local project — a directory with no repository, where there is no loop — when the user asks to make that project a git repository. And use when the user asks what another thread of this project is doing, or for a file one wrote, on this machine or on another machine of the fleet: `covey threads` reads them. Use it too whenever a turn has to end while work it started is still running — a build, a deploy, a long test run: `covey timer` is how this thread is woken to look again. In the covey chat, use it before the first `covey admin` or `covey setup` command.
 ---
 
 # The covey loop
@@ -515,7 +515,25 @@ covey admin secret set <NAME> --project P | --thread T  --from-env VAR | --stdin
 covey admin secret unset <NAME> --project P | --thread T
 covey threads --fleet [--all]            what every thread of every project is doing
 covey threads --fleet read <id>          what one of them said
+covey setup                              this machine's setup checklist
 ```
+
+**Set the machine up with the reader.** On a reader's first run, covey writes
+the setup checklist into this conversation and sends a turn that starts
+`covey setup:`. Then, and whenever the reader asks to set covey up:
+
+1. Run `covey setup`. Each row says what is wrong — not installed, not logged
+   in, login expired, not running, or could not read — and the `!` command
+   that mends it.
+2. Tell the reader in a few lines what is ready and what is not, and ask what
+   they want to set up: a login, a project from a repository, a local project,
+   or a second machine.
+3. Do it. A project or a thread is `covey admin`. **A login is the reader's**:
+   give them the `!` command to type in this conversation, for example
+   `!gh auth login`. The tool's own flow asks for the credential and covey hands
+   you its output when it ends. Never ask for a token, a password or a code,
+   and never run a login yourself.
+4. Run `covey setup` again after each login, to see that the row is now ready.
 
 The rules:
 
@@ -613,6 +631,7 @@ covey threads get <id> <path> [--out F]
                               one file out of it
 covey env                     the secrets this thread can use, by name
 covey env exec -- <cmd>       run one command with those secrets in its environment
+covey setup                   this machine's setup checklist, with the ! command for each row
 ```
 
 From the covey chat only, the admin verbs in *The covey chat* above, and:
