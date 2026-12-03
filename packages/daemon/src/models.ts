@@ -43,12 +43,8 @@ export interface SdkModelInfo {
  * model picker.
  */
 export async function readModels(cwd = process.cwd(), q?: typeof SdkQuery): Promise<ClaudeModels | null> {
-  // `q` is how an install that is not the one this process loaded gets asked:
-  // `claudeInstall.ts` verifies a fresh install by reading its models, which
-  // is the only check that proves the whole chain — the JavaScript loads, the
-  // binary extracts, and it answers. The default is imported here rather than
-  // at the top of the file because `sdk.ts` imports `claudeInstall.ts`, and a
-  // static edge back would close a cycle through a top-level await.
+  // `q` is for a test. The default is imported here rather than at the top of
+  // the file, so a test that hands one in never loads the SDK.
   const run = q ?? (await import("./sdk.js")).query;
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);

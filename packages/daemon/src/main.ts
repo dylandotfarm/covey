@@ -1,6 +1,7 @@
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { appBuild, canBuildApp } from "./apk.js";
-import { PROTOCOL_VERSION, type MachineInfo } from "@covey/protocol";
+import { PROTOCOL_VERSION, type ClaudeInstall, type MachineInfo } from "@covey/protocol";
 import { claudeInstallInfo } from "./claudeInfo.js";
 import { readModels } from "./models.js";
 import { dataDir, loadDaemonConfig, machineSettings, platformInfo, projectsDir, type DaemonConfig } from "./config.js";
@@ -11,9 +12,7 @@ import { buildInfo, buildLabel } from "./build.js";
 import { tailscaleSelf } from "./tailscale.js";
 import { Updater } from "./update.js";
 import { AppBuilder } from "./appBuild.js";
-import { ClaudeSwitcher } from "./claudeSwitch.js";
-import { pruneInstalls } from "./claudeInstall.js";
-import { claudeChoice } from "./sdk.js";
+import { ClaudeUpdater } from "./claudeUpdate.js";
 import { clearPidFile, writePidFile } from "./pidfile.js";
 import { machineResources } from "./resources.js";
 import { webAddresses } from "./addresses.js";
@@ -62,11 +61,12 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
   // And whether it could build a new one if a reader asked (#185). A machine
   // that holds no `mobile/` is never offered the row.
   const canBuild = await canBuildApp();
-  // Resolved once and read twice. `claudeCodeVersion` is the same answer under
-  // an older name, and asking separately spawned a `which` and a bun binary's
-  // `--version` twice on every start — which is also what made the comment on
-  // `systemClaude` untrue.
-  const claudeInstall = claudeInstallInfo();
+  // Which `claude` the sessions run, and its version. Read again after a pick
+  // or a `claude update` (`Engine.refreshClaude`), and the version again from
+  // every session that starts.
+  const claudeInstall = await claudeInstallInfo();
+  logClaude(claudeInstall, log);
+  removeOldClaudeInstalls(log);
   const machine: MachineInfo = {
     machineId: config.machineId, name: config.name, ...platformInfo(),
     daemonVersion: buildLabel(build), build, protocolVersion: PROTOCOL_VERSION,
@@ -94,12 +94,8 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
   const updater = new Updater(config.machineId, log);
   // One app build per machine, shared with every listener, as the updater is.
   const builder = new AppBuilder(config.machineId, log);
-  const claude = new ClaudeSwitcher(config.machineId, log);
-  // Each install is about 223 MB, so keep the one in force and throw the rest
-  // away. Here, at start, because nothing holds any of them yet: pruning the
-  // directory a running process imported from is a way to find out what a
-  // half-loaded module does.
-  pruneInstalls([claudeChoice.requested], log);
+  // `engine` is declared below; the updater reaches it only after a run ends.
+  const claude = new ClaudeUpdater(config.machineId, log, () => { void engine.refreshClaude(); });
   /** The listeners now open. `bind` moves them; `close` ends them. */
   let listeners: { close(): void; port: number }[] = [];
   const listen = async (bind: string, engine: Engine) => {
@@ -120,6 +116,7 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
     // here, so a machine on a newer Claude Code offers newer models without a
     // covey release, and a fleet where the installs differ says so per machine.
     readModels,
+    readClaude: claudeInstallInfo,
     // The real store: when its token runs out, and how Claude Code refreshes it.
     credentialExpiry,
     refreshCredentials,
@@ -217,4 +214,22 @@ if (process.argv[1] && /main\.(ts|js)$/.test(process.argv[1])) {
   const get = (f: string) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
   const d = await runDaemon({ port: get("--port") ? Number(get("--port")) : undefined, bind: get("--bind"), name: get("--name") });
   installStopHandlers(d);
+}
+
+/** Which `claude` this daemon runs, or why there is none, in the log. */
+function logClaude(install: ClaudeInstall, log: (m: string) => void) {
+  log(`claude: ${install.reason ?? `${install.path} (${install.version ?? "version unknown"})`}`);
+  if (install.warning) log(`claude: ${install.warning}`);
+}
+
+/**
+ * Remove the Claude Code versions an older covey installed under
+ * `<data dir>/claude`, about 223 MB each. Covey runs the user's own `claude`
+ * now (#245), so nothing reads them.
+ */
+function removeOldClaudeInstalls(log: (m: string) => void) {
+  const dir = join(dataDir(), "claude");
+  if (!existsSync(dir)) return;
+  try { rmSync(dir, { recursive: true, force: true }); log(`removed the Claude Code installs in ${dir}`); }
+  catch (e) { log(`could not remove ${dir}: ${e instanceof Error ? e.message : String(e)}`); }
 }
