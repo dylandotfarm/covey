@@ -637,6 +637,16 @@ the login. A socket that comes back holds no subscription to the stream, so each
 attaches again on reconnect. Without that, the screen froze where the old socket stopped,
 while the program went on. The terminal client attaches in `reattachRun` and `adoptRun`.
 
+**One client sets the size of the pty, and every client paints at that size.** A command
+has one pty and any number of clients. When every client sent its own size on attach,
+the last one won, and every other client painted output drawn for another width. The
+daemon now sends a `resize` event on the stream when the pty changes size, and each
+client resizes its screen to it. `RunSizing` says which client sends a size: the client
+that started the command, or the client the reader last typed into, because that is the
+screen they use. Attaching, reconnecting and a window that changes size send nothing
+from any other client. A screen smaller than the pty clips it in the terminal client and
+scrolls it on the page and the phone.
+
 The phone paints every space of a row as a non-breaking space. A row is one line that must
 not wrap, and react-native-web sets `white-space: nowrap` on such a line, which collapses
 ordinary spaces: the indent a program drew went, and a blank row took no height. The
