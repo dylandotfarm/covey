@@ -29,7 +29,7 @@ const MACHINE: MachineInfo = {
 function engineOn() {
   const dir = mkdtempSync(join(tmpdir(), "covey-archive-"));
   const db = new Db(dir);
-  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, { ghHost: () => fakeHost({ prs: {} }) });
+  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, { forge: () => fakeHost({ prs: {} }) });
   const send = (cmd: any) => engine.dispatch({ ...cmd, commandId: randomUUID() });
   return { engine, db, dir, send, drop: () => rmSync(dir, { recursive: true, force: true }) };
 }
