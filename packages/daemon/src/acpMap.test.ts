@@ -112,6 +112,7 @@ test("a tool call update keeps what it does not repeat", () => {
   assert.equal(failed.isError, true);
   assert.equal(failed.output, "new file b.ts\nnew");
   assert.equal(toolName({ toolCallId: "x", kind: "switch_mode" }), "Switch mode");
+  assert.equal(toolItem({ toolCallId: "c", kind: "other", status: "completed" }, first, later).toolName, "Read");
 });
 
 test("a plan reads as a checklist, and commands lose their slash and their twins", () => {

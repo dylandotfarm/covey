@@ -119,6 +119,11 @@ test("the preamble goes in front of the first prompt when the agent has no syste
   await until("the second turn", () => s.requests().filter((r) => r.method === "session/prompt").length === 2 && finished(s)());
   const prompts = s.requests().filter((r) => r.method === "session/prompt").map((r) => r.params.prompt.map((b) => b.text).join("\n"));
   assert.match(prompts[0]!, /SKILL\.md/);
+  // One text block, with a blank line between the preamble and the message,
+  // because an agent may join separate blocks with nothing between them.
+  const first = s.requests().find((r) => r.method === "session/prompt")!.params.prompt;
+  assert.equal(first.length, 1);
+  assert.match(first[0]!.text ?? "", /SKILL\.md\.?\n\none$|read that file\.\n\none$/);
   assert.match(prompts[0]!, /one$/);
   assert.equal(prompts[1], "two");
 });

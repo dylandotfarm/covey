@@ -299,9 +299,9 @@ export class AcpSession implements AgentSession {
     let stop: AcpStopReason = "end_turn";
     try {
       await this.ready;
-      const preamble = this.preambleDue ? [{ type: "text" as const, text: this.params.systemPromptAppend! }] : [];
+      const blocks = this.preambleDue ? withPreamble(this.params.systemPromptAppend!, first) : first;
       this.preambleDue = false;
-      stop = await this.prompt([...preamble, ...first]);
+      stop = await this.prompt(blocks);
       // A message folded in while the agent worked goes next, in the same turn.
       while (stop !== "cancelled" && this.folded.length && this.activeTurnId === turnId) stop = await this.prompt(this.folded.shift()!);
     } catch (e) {
@@ -436,6 +436,17 @@ export class AcpSession implements AgentSession {
       p.resolve({ outcome: "cancelled" });
     }
   }
+}
+
+/**
+ * The preamble in front of the message, in the message's own text block. An
+ * agent may join separate text blocks with nothing between them (OpenCode
+ * does), which ran the preamble's last sentence into the reader's first.
+ */
+function withPreamble(preamble: string, blocks: AcpContentBlock[]): AcpContentBlock[] {
+  const at = blocks.findIndex((b) => b.type === "text");
+  if (at < 0) return [{ type: "text", text: preamble }, ...blocks];
+  return blocks.map((b, i) => (i === at && b.type === "text" ? { ...b, text: `${preamble}\n\n${b.text}` } : b));
 }
 
 function messageOf(e: unknown): string {

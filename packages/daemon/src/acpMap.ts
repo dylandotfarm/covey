@@ -160,7 +160,9 @@ export function toolItem(call: AcpToolCall, prior: ToolCallItem | null, base: Om
     ...(prior ? { id: prior.id, createdAt: prior.createdAt, turnId: prior.turnId } : {}),
     kind: "tool",
     toolUseId: call.toolCallId,
-    toolName: call.name || call.kind ? toolName(call) : prior?.toolName ?? toolName(call),
+    // An update that names no kind, or only `other`, keeps the name the call
+    // had: OpenCode finishes an `execute` call with an update of kind `other`.
+    toolName: call.name || (call.kind && call.kind !== "other") ? toolName(call) : prior?.toolName ?? toolName(call),
     input: call.rawInput ?? prior?.input ?? {},
     summary: title,
     status,
