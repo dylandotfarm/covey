@@ -1,3 +1,4 @@
+import { openChatRow } from "./chat.js";
 import { type PickOption, type SidebarRow, machinesKey, archiveKey, projectsArchiveKey } from "../store.js";
 import { modelSourceLabel, DEFAULT_FLEET } from "@covey/client";
 import { truncate } from "../lines.js";
@@ -151,6 +152,7 @@ export function activateRow(app: AppCtx, row?: SidebarRow) {
   const { openMachine, openThread, setOvCursor, store } = app;
   if (!row) return;
   switch (row.kind) {
+    case "chat": return openChatRow(app);
     case "thread": {
       // The preview has usually opened it already; re-selecting would throw
       // away the snapshot and fetch it again. What it does not have is

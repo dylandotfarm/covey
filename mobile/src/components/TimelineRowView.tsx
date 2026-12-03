@@ -35,6 +35,37 @@ export interface RowContext extends MarkdownContext {
   fileSrc: (path: string) => string;
 }
 
+/** An approval: the act it asks for, and Allow and Deny while nobody has answered. */
+function ApprovalCard({ item, ctx }: { item: ApprovalItem; ctx: RowContext }) {
+  // A decided approval says what was decided and offers nothing to press:
+  // a button on an answered question reads as one still waiting, and the
+  // daemon answers a second tap with "request no longer pending".
+  const decided = item.status !== "pending";
+  return (
+    <View style={[st.tool, { borderWidth: StyleSheet.hairlineWidth, borderColor: decided ? T.border : T.awaiting }]}>
+      <Text style={{ color: decided ? T.subtle : T.awaiting, fontSize: SIZE.small, fontWeight: "600" }}>
+        {decided ? `${item.toolName} · ${APPROVAL_WORD[item.status]}` : `${item.toolName} wants permission`}
+      </Text>
+      <Text style={st.toolName} numberOfLines={6}>{item.summary ?? JSON.stringify(item.input)}</Text>
+      {decided ? null : (
+        <View style={st.act}>
+          <Act label="Allow" tone="allow" onPress={() => ctx.onApproval(item, "allow", false)} />
+          {item.suggestions?.length ? <Act label="Always allow" tone="allow" onPress={() => ctx.onApproval(item, "allow", true)} /> : null}
+          <Act label="Deny" tone="deny" onPress={() => ctx.onApproval(item, "deny", false)} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** What a decided approval says it was. */
+const APPROVAL_WORD: Record<ApprovalItem["status"], string> = {
+  pending: "waiting",
+  allowed: "allowed",
+  denied: "denied",
+  expired: "expired: nobody answered",
+};
+
 const st = StyleSheet.create({
   wrap: { paddingHorizontal: 14, paddingVertical: 5 },
   user: {
@@ -240,17 +271,7 @@ function ItemView({ item, open, ctx, onToggle }: {
       );
 
     case "approval":
-      return (
-        <View style={[st.tool, { borderWidth: StyleSheet.hairlineWidth, borderColor: T.awaiting }]}>
-          <Text style={{ color: T.awaiting, fontSize: SIZE.small, fontWeight: "600" }}>{item.toolName} wants permission</Text>
-          <Text style={st.toolName} numberOfLines={6}>{item.summary ?? JSON.stringify(item.input)}</Text>
-          <View style={st.act}>
-            <Act label="Allow" tone="allow" onPress={() => ctx.onApproval(item, "allow", false)} />
-            {item.suggestions?.length ? <Act label="Always allow" tone="allow" onPress={() => ctx.onApproval(item, "allow", true)} /> : null}
-            <Act label="Deny" tone="deny" onPress={() => ctx.onApproval(item, "deny", false)} />
-          </View>
-        </View>
-      );
+      return <ApprovalCard item={item} ctx={ctx} />;
 
     case "question":
       return <QuestionCard item={item} ctx={ctx} />;

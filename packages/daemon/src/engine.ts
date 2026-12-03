@@ -1,12 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { basename, join, resolve, sep } from "node:path";
 import { existsSync, statSync, rmSync, readdirSync, readFileSync, mkdirSync, cpSync, openSync, readSync, closeSync } from "node:fs";
 import type {
   Command, CommandEnvelope, Project, Run, RunMember, Thread, TimelineItem, ToolCallItem, ShellEvent, ThreadEvent,
   ShellSnapshot, ThreadSnapshot, AppBuild, MachineInfo, MachineResources, ThreadExport, PermissionMode, ShellEventBody, ThreadEventBody,
-  ThreadOrigin, SecretEntry, SecretWrite, TerminalEvent, TerminalInfo, TerminalSignal,
+  ThreadOrigin, SecretEntry, SecretWrite, TerminalEvent, TerminalInfo, TerminalSignal, ApprovalItem,
 } from "@covey/protocol";
-import { isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
+import { COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem } from "@covey/protocol";
 import type { ClaudeInstall, ModelChoice } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
@@ -14,6 +14,7 @@ import { Db } from "./db.js";
 import { ClaudeSession, type SessionSink, type QueryFactory } from "./claude.js";
 import { makeSessionStore } from "./sessionStore.js";
 import { preambleFor } from "./plugin.js";
+import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
 import { keepFilePaths, redactDeep, redactor, unredactor } from "./redact.js";
 import { threadFileTarget } from "./threadFiles.js";
@@ -248,6 +249,20 @@ export class Engine {
    *  the screen, which is the safe way for this to fail. */
   private archivePending = new Set<string>();
   private sessionStore;
+  /**
+   * The key of the admin tier (#247). Made at start, held in memory, and given
+   * to the covey chat's session alone (`ADMIN_KEY_ENV`). A restart makes a new
+   * one, which costs nothing: every session dies with the daemon that started it.
+   */
+  private readonly adminKey = randomBytes(32).toString("hex");
+  /**
+   * The approvals the daemon asks itself, by request id: a delete from the
+   * covey chat. A session's own approvals live in the session; these have no
+   * session behind them, so `approval.respond` looks here first.
+   */
+  private daemonAsks = new Map<string, { item: ApprovalItem; settle: (status: "allowed" | "denied" | "expired") => void }>();
+  /** The `chat.open` in flight, so two clients that ask at once get one thread. */
+  private chatOpening: Promise<{ projectId: string; threadId: string }> | null = null;
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.sessionStore = makeSessionStore(db);
@@ -262,6 +277,7 @@ export class Engine {
       if (t.status !== "idle" && t.status !== "error" || latestTurn !== t.latestTurn) this.db.putThread({ ...t, status: "idle", latestTurn, queuedTurns: queued.length });
     }
     for (const item of db.runningShellItems()) this.endShellItem(item);
+    this.expireDaemonAsks();
     // `unref` so the sweep never holds the process open: a daemon with no work
     // left must still exit, and a test must not wait on this timer.
     this.sweepTimer = setInterval(() => { this.sweepSessions(); void this.checkCredentials(); }, SWEEP_INTERVAL_MS);
@@ -656,6 +672,144 @@ export class Engine {
     }
   }
 
+  // ---- the covey chat (#247) ------------------------------------------------
+
+  /** True when `key` is this daemon's admin key. The server asks, at `hello`. */
+  isAdminKey(key: unknown): boolean {
+    return adminKeyMatches(this.adminKey, key);
+  }
+
+  /** The covey chat's project and its live thread, made on the first call. */
+  openChat(): Promise<{ projectId: string; threadId: string }> {
+    // One at a time: two clients that select the title row together must land
+    // in one conversation, and the second would otherwise make a second thread.
+    const run = (this.chatOpening ?? Promise.resolve()).catch(() => {}).then(() => this.openChatNow());
+    this.chatOpening = run;
+    return run;
+  }
+
+  private async openChatNow(): Promise<{ projectId: string; threadId: string }> {
+    let p = this.db.listProjects().find(isChatProject);
+    if (!p) {
+      const root = join(this.projectsDir, "local", COVEY_CHAT_LOCAL_ID);
+      try {
+        mkdirSync(root, { recursive: true });
+      } catch (e) {
+        throw new EngineError("io", `could not make ${root}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      const now = new Date().toISOString();
+      p = { id: randomUUID(), title: "covey", workspaceRoot: root, repositoryIdentity: null, kind: "local", localId: COVEY_CHAT_LOCAL_ID, defaultModel: null, createdAt: now, updatedAt: now };
+      this.db.putProject(p);
+      this.emitShell({ kind: "project.upserted", project: p });
+    }
+    const live = this.db.listThreads().filter((t) => t.projectId === p!.id && !t.archivedAt && !t.movedTo);
+    // The newest, should there ever be two: the one the reader spoke to last.
+    const held = live.sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
+    if (held) return { projectId: p.id, threadId: held.id };
+    const threadId = randomUUID();
+    await this.apply({ type: "thread.create", projectId: p.id, threadId, sessionId: randomUUID(), title: "covey chat", origin: { by: "user", client: CHAT_CLIENT } });
+    return { projectId: p.id, threadId };
+  }
+
+  /**
+   * One command of the admin tier. The server has already checked the key;
+   * this checks the command, asks the reader before a delete, and sends it.
+   *
+   * `caller` is the chat thread that asked — the one the approval goes in.
+   * `signal` ends the wait when the connection goes, so an approval whose
+   * `covey admin` was interrupted does not wait on screen for ever.
+   */
+  async adminCommand(cmd: Command, caller: string, signal?: AbortSignal): Promise<number> {
+    const bad = adminCommandError(String((cmd as { type?: unknown })?.type));
+    if (bad) throw new EngineError("unsupported", bad);
+    if (adminIsDestructive(cmd.type)) {
+      const chat = this.db.getThread(caller);
+      const p = chat ? this.db.getProject(chat.projectId) : null;
+      if (!chat || !isChatProject(p)) throw new EngineError("forbidden", "a delete asks the reader first, in the covey chat's conversation, and this connection named no covey chat thread");
+      const summary = describeDestructive(cmd, {
+        project: (id) => this.db.getProject(id),
+        thread: (id) => this.db.getThread(id),
+        threadsOf: (id) => this.db.listThreads().filter((t) => t.projectId === id).length,
+      });
+      const answer = await this.askReader(chat.id, summary, cmd, signal);
+      if (answer !== "allowed") throw new EngineError("denied", answer === "denied" ? `the reader said no: ${summary}` : `nobody answered: ${summary}`);
+    }
+    // What the chat makes is the reader's: they asked the chat for it. And it
+    // is not the chat's child, because it lives in another project, where a
+    // parent the sidebar cannot find would only be noise.
+    //
+    // And a message the chat sends is the chat's words: `system` is covey's
+    // claim alone, and this route takes a raw command off the socket, so the
+    // claim is refused here as the `command` route refuses it.
+    const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT } }
+      : cmd.type === "turn.send" ? { ...cmd, system: undefined } : cmd;
+    return this.dispatch({ ...sent, commandId: randomUUID() }, CHAT_CLIENT, "");
+  }
+
+  /**
+   * The approvals the daemon asked itself before it stopped. Nothing waits on
+   * them now — `daemonAsks` is memory, and the `covey admin` that asked died
+   * with the session — so each one expires rather than offering a reader
+   * buttons that answer "request no longer pending".
+   */
+  private expireDaemonAsks() {
+    const rows = this.db.sql.prepare(
+      "SELECT json FROM items WHERE json_extract(json,'$.kind') = 'approval' AND json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.toolName') = 'covey admin'",
+    ).all() as { json: string }[];
+    for (const r of rows) {
+      const item = JSON.parse(r.json) as ApprovalItem;
+      this.db.putItem({ ...item, status: "expired", updatedAt: new Date().toISOString() });
+      this.recountPending(item.threadId);
+    }
+  }
+
+  /**
+   * An answer to an approval the daemon asked itself, or `null` when the
+   * command is anything else. A session's own approvals go on to `apply`.
+   */
+  private answerAsk(cmd: Command): number | null {
+    if (cmd.type !== "approval.respond") return null;
+    const asked = this.daemonAsks.get(cmd.requestId);
+    if (!asked) return null;
+    asked.settle(cmd.behavior === "allow" ? "allowed" : "denied");
+    return this.db.shellSeq();
+  }
+
+  /**
+   * Put an approval in a thread's conversation and wait for the reader. It is
+   * the item a tool call raises, so every client paints it and answers it with
+   * `approval.respond`; the answer comes back here (`daemonAsks`).
+   */
+  private askReader(threadId: string, summary: string, input: unknown, signal?: AbortSignal): Promise<"allowed" | "denied" | "expired"> {
+    const t = this.db.getThread(threadId);
+    const requestId = randomUUID();
+    const now = new Date().toISOString();
+    const item: ApprovalItem = {
+      id: `req:${requestId}`, threadId, turnId: t?.latestTurn?.state === "running" ? t.latestTurn.turnId : null,
+      seq: 0, createdAt: now, updatedAt: now,
+      kind: "approval", requestId, toolUseId: null, toolName: "covey admin", input, summary, suggestions: [],
+      status: "pending", decidedAt: null,
+    };
+    this.upsertItem(item);
+    this.recountPending(threadId);
+    this.mutateThread(threadId, (x) => { x.status = "waiting"; });
+    return new Promise((resolve) => {
+      const settle = (status: "allowed" | "denied" | "expired") => {
+        if (!this.daemonAsks.delete(requestId)) return;
+        const at = new Date().toISOString();
+        this.upsertItem({ ...item, status, decidedAt: status === "expired" ? null : at, updatedAt: at });
+        this.recountPending(threadId);
+        // Back to what the session says, which is running while the tool call
+        // that asked is still in flight.
+        this.mutateThread(threadId, (x) => { if (x.status === "waiting") x.status = x.latestTurn?.state === "running" ? "running" : "idle"; });
+        resolve(status);
+      };
+      this.daemonAsks.set(requestId, { item, settle });
+      if (signal?.aborted) settle("expired");
+      signal?.addEventListener("abort", () => settle("expired"), { once: true });
+    });
+  }
+
   // ---- commands -------------------------------------------------------------
 
   /**
@@ -672,7 +826,7 @@ export class Engine {
   async dispatch(cmd: CommandEnvelope, client = "", caller = ""): Promise<number> {
     const prior = this.db.receipt(cmd.commandId);
     if (prior !== null) return prior;
-    const seq = await this.apply(cmd, client, caller);
+    const seq = this.answerAsk(cmd) ?? await this.apply(cmd, client, caller);
     this.db.putReceipt(cmd.commandId, seq);
     return seq;
   }
@@ -3545,6 +3699,8 @@ export class Engine {
         // The skill and the note that points at it, together or not at all: a
         // note that names a skill the session cannot load is worse than none.
         ...(this.opts.plugins?.length ? { plugins: this.opts.plugins, systemPromptAppend: preambleFor(p) } : {}),
+        // The admin tier goes to the covey chat and to nothing else (#247).
+        ...(isChatProject(p) ? { adminKey: this.adminKey } : {}),
       },
       this.sinkFor(t.id),
       // `undefined` selects the SDK's own `query`, which is what a daemon uses.

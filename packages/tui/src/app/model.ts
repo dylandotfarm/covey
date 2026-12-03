@@ -10,7 +10,7 @@ import { type CellSize, ASSUMED_CELL, graphicsEnabled, CELL_SIZE_QUERY, kittyDel
 import * as Ed from "../editor.js";
 import { type HistoryWalk } from "../history.js";
 import { type ClickRun } from "../mouse.js";
-import { sidebarRows, isLoopbackUrl, type MediaRef, type AppState, isMachinesRowKey, type PickOption, type SidebarRow, previewPage, type Pane, paneOf, runPaneSize } from "../store.js";
+import { chatRow, sidebarRows, isLoopbackUrl, type MediaRef, type AppState, isMachinesRowKey, type PickOption, type SidebarRow, previewPage, type Pane, paneOf, runPaneSize } from "../store.js";
 import { cursorIndex, sidebarCells, sidebarTop, sidebarWindow } from "../sidebar.js";
 import { SIDEBAR_W } from "./shared.js";
 import { commandToken, commandMenu, LOCAL_COMMANDS, commandRows } from "../commands.js";
@@ -83,7 +83,9 @@ function useOverlayState(m: M1) {
    */
   const [cursorKey, setCursorKey] = useState("");
   /** The index that key was on, for when the row it names goes away. */
-  const lastCursor = useRef(0);
+  // One, not zero: row zero is the covey title row (#247), and a client that
+  // starts should start on the first project, where it always has.
+  const lastCursor = useRef(1);
   /**
    * The first line of the sidebar on screen: the reader's own window over the
    * tree.
@@ -193,7 +195,9 @@ type M4 = M3 & ReturnType<typeof usePointerState>;
 /** The sidebar's rows and window, and the width left for the main pane. */
 function useFrame(m: M4) {
   const { cursorKey, lastCursor, sidebarTopLine, size, state } = m;
-  const rows = useMemo(() => sidebarRows(state), [state]);
+  // The covey title row goes first, and only here: `sidebarRows` is the tree,
+  // and the title row is the header above it (#247).
+  const rows = useMemo(() => [chatRow(state), ...sidebarRows(state)], [state]);
   const cursor = cursorIndex(rows, cursorKey, lastCursor.current);
   const sidebarVisible = !state.sidebarCollapsed && size.cols >= 70;
   // Hoisted out of Sidebar for the same reason the transcript's lines are:
@@ -488,8 +492,11 @@ function useRowContext(m: M10) {
    * should not fetch a snapshot per row. Focus stays where it is: this is
    * browsing, not opening.
    */
-  const hoverMachine = currentRow?.kind === "thread" ? currentRow.machine : null;
-  const hoverThread = currentRow?.kind === "thread" ? currentRow.thread!.id : null;
+  // The covey title row previews the chat as a thread row does, once a
+  // machine holds one; before that there is nothing to show.
+  const hovers = currentRow?.kind === "thread" || (currentRow?.kind === "chat" && !!currentRow.thread);
+  const hoverMachine = hovers ? currentRow!.machine : null;
+  const hoverThread = hovers ? currentRow!.thread!.id : null;
   const openMachine = state.selected?.machine ?? null;
   const openThread = state.selected?.threadId ?? null;
   useEffect(() => {

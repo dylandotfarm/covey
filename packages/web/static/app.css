@@ -27,7 +27,8 @@ a { color: var(--accent); }
 /* ---- the list ---- */
 .list { flex: 1; overflow-y: auto; padding-bottom: var(--sab); }
 .list-header { display: flex; align-items: baseline; gap: 10px; padding: calc(14px + var(--sat)) 16px 10px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
-.list-header .brand { font-weight: 600; font-size: 20px; }
+.list-header .brand { font: inherit; font-weight: 600; font-size: 20px; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.list-header .brand .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .list-header .machine { color: var(--subtle); }
 .empty { color: var(--subtle); padding: 24px 16px; }
 .list-header .settings-btn { margin-left: auto; min-height: 32px; padding: 0 12px; border-radius: 8px; color: var(--muted); }

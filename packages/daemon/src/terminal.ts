@@ -117,6 +117,7 @@ export function shellEnv(o: { cols: number; rows: number; base?: NodeJS.ProcessE
   // script that reads these to find its thread must not find a reader's shell.
   delete env.COVEY_THREAD_ID;
   delete env.COVEY_PROJECT_ID;
+  delete env.COVEY_ADMIN_KEY;
   // The reader's panel paints colour, so ask for it. `TERM` is what a tool
   // reads to decide a pipe might still be worth colouring.
   env.TERM = base.TERM && base.TERM !== "dumb" ? base.TERM : "xterm-256color";

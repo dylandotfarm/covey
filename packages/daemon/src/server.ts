@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall } from "@covey/protocol";
+import { PROTOCOL_VERSION, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall } from "@covey/protocol";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
 import { serveApk } from "./apk.js";
@@ -19,6 +19,7 @@ import { serveMedia } from "./media.js";
 import { serveThreadFile } from "./threadFiles.js";
 import { serveThreadUpload } from "./threadUpload.js";
 import { webAddresses } from "./addresses.js";
+import { adminRefusal } from "./chat.js";
 
 const STARTED_AT = new Date().toISOString();
 
@@ -258,6 +259,10 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
    * before it is used rather than trusted.
    */
   let callerThread = "";
+  /** The admin tier (#247): the daemon's own key, shown at `hello` from this machine — so, unlike `callerThread`, not the client's word. */
+  let admin = false;
+  /** Ends what this connection waits on — a delete the reader has not answered — when it goes. */
+  const closed = new AbortController();
 
   const rpc = async (req: RpcRequest): Promise<RpcResponse> => {
     try {
@@ -276,6 +281,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         if (p.protocolVersion !== PROTOCOL_VERSION) throw new EngineError("protocol", `daemon speaks v${PROTOCOL_VERSION}, client v${p.protocolVersion}`);
         clientName = typeof p.client === "string" ? p.client : "";
         callerThread = typeof p.threadId === "string" ? p.threadId : "";
+        admin = loopback && engine.isAdminKey(p.adminKey);
         return engine.machine;
       case "ping":
         // Nothing to report: the answer arriving is the whole of it (#217).
@@ -352,6 +358,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         // that claim is refused: a client that set it would be dressing what
         // its reader typed up as news from the daemon.
         if (p.type === "turn.send" && p.system) delete (p as { system?: boolean }).system;
+        refuseThreadDelete(p.type, callerThread);
         const seq = await engine.dispatch(p, clientName, callerThread);
         return { commandId: p.commandId, ok: true, seq };
       }
@@ -375,27 +382,12 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.readThreadFile(p.threadId, String(p.path ?? ""), p.maxBytes === undefined ? undefined : Number(p.maxBytes));
       case "project.git":
         return engine.projectGit(p.projectId);
+      case "chat.open": case "admin.check": case "admin.command":
+        return chatRpc(engine, req.method, p.command, { admin, callerThread, signal: closed.signal });
       case "secrets.list":
         return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
-      case "transcribe": {
-        // The daemon writes out speech for its clients (#180): the key that
-        // reaches a service is a secret, and a secret belongs to the machine
-        // that runs the work rather than to a phone. A machine with no service
-        // answers `unavailable`, which tells the client to fall back to
-        // whatever it can do itself rather than to say covey is broken.
-        try {
-          return await transcribe({
-            audio: String(p.audio),
-            codec: p.codec === "pcm16" ? "pcm16" : "ima-adpcm",
-            sampleRate: Number(p.sampleRate) || 16000,
-            samples: Number(p.samples) || 0,
-            blockBytes: p.blockBytes === undefined ? undefined : Number(p.blockBytes),
-          });
-        } catch (e) {
-          if (e instanceof TranscribeError) throw new EngineError(e.code, e.message);
-          throw e;
-        }
-      }
+      case "transcribe":
+        return transcribeRpc(p);
       case "secrets.env":
         // The one call that answers with a value, and the one that a token
         // does not open (#126). A secret belongs to the machine that runs the
@@ -529,7 +521,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
     try { req = JSON.parse(data.toString()); } catch { return; }
     send(await rpc(req));
   });
-  ws.on("close", () => { unUpdate(); unBuild(); unClaude(); for (const un of subs.values()) un(); subs.clear(); });
+  ws.on("close", () => { closed.abort(); unUpdate(); unBuild(); unClaude(); for (const un of subs.values()) un(); subs.clear(); });
   ws.on("error", () => {});
   // The ping needs a deadline, or it says nothing (#217). A client whose
   // computer went to sleep leaves the connection half open: no FIN arrives, the
@@ -557,6 +549,51 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
 }
 
 export type { PushMessage };
+
+/**
+ * The daemon writes out speech for its clients (#180): the key that reaches a
+ * service is a secret, and a secret belongs to the machine that runs the work
+ * rather than to a phone. A machine with no service answers `unavailable`,
+ * which tells the client to fall back to whatever it can do itself rather than
+ * to say covey is broken.
+ */
+async function transcribeRpc(p: { audio?: unknown; codec?: unknown; sampleRate?: unknown; samples?: unknown; blockBytes?: unknown }) {
+  try {
+    return await transcribe({
+      audio: String(p.audio),
+      codec: p.codec === "pcm16" ? "pcm16" : "ima-adpcm",
+      sampleRate: Number(p.sampleRate) || 16000,
+      samples: Number(p.samples) || 0,
+      blockBytes: p.blockBytes === undefined ? undefined : Number(p.blockBytes),
+    });
+  } catch (e) {
+    if (e instanceof TranscribeError) throw new EngineError(e.code, e.message);
+    throw e;
+  }
+}
+
+/**
+ * The covey chat's two calls (#247). Any client may open the chat; what the
+ * chat may *do* is the admin tier, which the connection claimed at `hello`
+ * with the key only the chat's session holds.
+ */
+async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command", command: unknown, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+  if (method === "chat.open") return engine.openChat();
+  if (!c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
+  if (method === "admin.check") return { ok: true };
+  return { seq: await engine.adminCommand(command as Command, c.callerThread, c.signal) };
+}
+
+/**
+ * A thread's agent deletes through `covey admin`, which asks the reader first,
+ * and from the covey chat alone (#247). No caller of the plain `command` route
+ * that names a thread had a use for a delete before the chat existed.
+ */
+function refuseThreadDelete(type: unknown, callerThread: string): void {
+  if (callerThread && (type === "project.delete" || type === "thread.delete")) {
+    throw new EngineError("forbidden", `${type} from a thread goes through \`covey admin\` in the covey chat, which asks the reader first`);
+  }
+}
 
 /** The `attachments` of a pull request call, as `{ name, path }` rows and nothing else. */
 function readAttachmentParams(v: unknown): PullRequestAttachment[] {

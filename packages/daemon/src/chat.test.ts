@@ -1,0 +1,297 @@
+/**
+ * The covey chat (#247): a thread of a project the daemon makes itself, whose
+ * session alone holds the admin tier.
+ *
+ * Three things are proven here. The chat is one thread, however many clients
+ * ask for it at once. The admin key reaches the chat's session and no other.
+ * And over a real socket on loopback: an ordinary thread is refused by name,
+ * the chat is not, and a delete waits on the reader's approval.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { createServer, type AddressInfo } from "node:net";
+import { WebSocket } from "ws";
+import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { COVEY_CHAT_LOCAL_ID, isChatProject, type ApprovalItem, type Command, type MachineInfo, type Project, type Thread } from "@covey/protocol";
+import { Db } from "./db.js";
+import { Engine, EngineError } from "./engine.js";
+import { startServer } from "./server.js";
+import { Updater } from "./update.js";
+import { ClaudeUpdater } from "./claudeUpdate.js";
+import { AppBuilder } from "./appBuild.js";
+import { COVEY_CHAT_PREAMBLE, COVEY_LOCAL_PREAMBLE, preambleFor } from "./plugin.js";
+import { describeDestructive } from "./chat.js";
+import type { DaemonConfig } from "./config.js";
+
+/** What an rpc that failed rejects with: the daemon's code and its sentence. */
+type RpcError = Error & { code?: string };
+
+const MACHINE: MachineInfo = {
+  machineId: "m1", name: "test", os: "linux", arch: "arm64", homeDir: "/tmp", daemonVersion: "0",
+  protocolVersion: 1, capabilities: { claude: true, worktrees: true, moveThreads: true, providers: ["claude"] },
+  settings: { defaultModel: null, defaultPermissionMode: null, defaultStreaming: null },
+};
+
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+function freePort(): Promise<number> {
+  return new Promise((res, rej) => {
+    const srv = createServer();
+    srv.once("error", rej);
+    srv.listen(0, "127.0.0.1", () => {
+      const port = (srv.address() as AddressInfo).port;
+      srv.close(() => res(port));
+    });
+  });
+}
+
+/** A stand-in CLI that records the options it started with and never answers. */
+function fakeQuery(prompt: AsyncIterable<SDKUserMessage>, options: Options, seen: Options[]): Query {
+  seen.push(options);
+  let stop: (() => void) | null = null;
+  options.abortController?.signal.addEventListener("abort", () => stop?.());
+  void (async () => { for await (const _ of prompt) { /* nothing to answer */ } })();
+  return {
+    async *[Symbol.asyncIterator]() { await new Promise<void>((r) => (stop = r)); },
+    supportedCommands: async () => [],
+    interrupt: async () => {}, setPermissionMode: async () => {}, setModel: async () => {},
+    backgroundTasks: async () => true,
+  } as unknown as Query;
+}
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), "covey-chat-"));
+  const db = new Db(dir);
+  db.putProject({
+    id: "p1", title: "Notes", workspaceRoot: dir, repositoryIdentity: null, kind: "local", localId: "notes",
+    defaultModel: null, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  } as Project);
+  const seen: Options[] = [];
+  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, {
+    spawn: ({ prompt, options }) => fakeQuery(prompt, options, seen),
+    plugins: ["/nowhere/plugin"],
+  });
+  const send = (cmd: Command) => engine.dispatch({ ...cmd, commandId: randomUUID() });
+  const newThread = async (id: string) => { await send({ type: "thread.create", projectId: "p1", threadId: id, sessionId: `s-${id}` }); return id; };
+  return {
+    db, engine, dir, seen, send, newThread,
+    async turn(threadId: string) { await send({ type: "turn.send", threadId, turnId: randomUUID(), text: "go" }); await settle(); },
+    cleanup() { engine.shutdown(); rmSync(dir, { recursive: true, force: true }); },
+  };
+}
+
+/** A real server on loopback, and one client of it. */
+async function socket(engine: Engine, t: { after(fn: () => void): void }) {
+  const port = await freePort();
+  const server = await startServer({
+    config: { machineId: "m1", name: "test", token: "t", port, bind: "loopback", createdAt: "2026-01-01T00:00:00Z" } as DaemonConfig,
+    engine, updater: new Updater("m1", () => {}), builder: new AppBuilder("m1", () => {}), claude: new ClaudeUpdater("m1", () => {}), host: "127.0.0.1", log: () => {},
+  });
+  t.after(() => server.close());
+  return async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    await new Promise<void>((res, rej) => { ws.once("open", () => res()); ws.once("error", rej); });
+    t.after(() => ws.close());
+    let id = 0;
+    const rpc = (method: string, params: unknown) => new Promise<{ threadId?: string } | null>((res, rej) => {
+      const reqId = ++id;
+      const onMessage = (d: Buffer) => {
+        const m = JSON.parse(d.toString());
+        if (m.id !== reqId) return;
+        ws.off("message", onMessage);
+        m.ok ? res(m.result) : rej(Object.assign(new Error(m.error?.message ?? "rpc failed"), { code: m.error?.code }));
+      };
+      ws.on("message", onMessage);
+      ws.send(JSON.stringify({ id: reqId, method, params }));
+    });
+    return { ws, rpc };
+  };
+}
+
+/** The approval the daemon put in a thread, once it is there. */
+async function pendingAsk(engine: Engine, threadId: string): Promise<ApprovalItem> {
+  for (let i = 0; i < 50; i++) {
+    const a = engine.threadSnapshot(threadId).items.find((x) => x.kind === "approval" && x.status === "pending");
+    if (a) return a as ApprovalItem;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error("no approval appeared");
+}
+
+test("chat.open makes the covey chat once: one project, one thread, whoever asks", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  // Two clients select the title row at the same moment.
+  const [a, b] = await Promise.all([s.engine.openChat(), s.engine.openChat()]);
+  assert.deepEqual(a, b, "two callers land in one conversation");
+  const p = s.db.getProject(a.projectId)!;
+  assert.equal(isChatProject(p), true);
+  assert.equal(p.localId, COVEY_CHAT_LOCAL_ID);
+  assert.equal(p.workspaceRoot, join(s.dir, "projects", "local", COVEY_CHAT_LOCAL_ID));
+  assert.equal(existsSync(p.workspaceRoot), true);
+  assert.equal(s.db.listThreads().filter((x) => x.projectId === p.id).length, 1);
+  assert.deepEqual(await s.engine.openChat(), a, "a later call answers the same thread");
+
+  // Archived, the chat is put away, and the next open starts a fresh one.
+  await s.send({ type: "thread.archive", threadId: a.threadId, archived: true });
+  const c = await s.engine.openChat();
+  assert.equal(c.projectId, a.projectId);
+  assert.notEqual(c.threadId, a.threadId);
+});
+
+test("the reader's own local project called covey is not the chat", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.send({ type: "project.create", local: ".covey" });
+  const mine = s.db.listProjects().find((p) => p.title === ".covey")!;
+  assert.equal(mine.localId, "covey", "a typed name never comes out as the chat's identity");
+  assert.equal(isChatProject(mine), false);
+  const chat = await s.engine.openChat();
+  assert.notEqual(chat.projectId, mine.id);
+});
+
+test("the chat's session holds the admin key and its own note, and no other session does", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  process.env.COVEY_ADMIN_KEY = "inherited-from-whoever-started-this-daemon";
+  t.after(() => { delete process.env.COVEY_ADMIN_KEY; });
+  await s.newThread("t1");
+  await s.turn("t1");
+  const chat = await s.engine.openChat();
+  await s.turn(chat.threadId);
+
+  const [plain, admin] = s.seen;
+  const plainEnv = plain!.env as Record<string, string>;
+  const adminEnv = admin!.env as Record<string, string>;
+  assert.equal(plainEnv.COVEY_ADMIN_KEY, undefined, "an inherited key is taken out of an ordinary session");
+  assert.match(adminEnv.COVEY_ADMIN_KEY!, /^[0-9a-f]{64}$/);
+  assert.equal(s.engine.isAdminKey(adminEnv.COVEY_ADMIN_KEY), true);
+  assert.equal(s.engine.isAdminKey("inherited-from-whoever-started-this-daemon"), false);
+  assert.equal((plain!.systemPrompt as { append?: string }).append, COVEY_LOCAL_PREAMBLE);
+  assert.equal((admin!.systemPrompt as { append?: string }).append, COVEY_CHAT_PREAMBLE);
+  assert.equal(preambleFor(s.db.getProject(chat.projectId)!), COVEY_CHAT_PREAMBLE);
+});
+
+test("an ordinary thread that runs an admin command is refused by name", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  const open = await socket(s.engine, t);
+  const { rpc } = await open();
+  // A key it guessed is no key: the claim is checked, not believed.
+  await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: "t1", adminKey: "0".repeat(64) });
+  await assert.rejects(rpc("admin.check", {}), (e: RpcError) => e.code === "forbidden" && /ordinary thread/.test(e.message));
+  await assert.rejects(
+    rpc("admin.command", { command: { type: "project.create", local: "sneaky" } }),
+    (e: RpcError) => e.code === "forbidden" && /covey admin answers the covey chat only, and this thread \(t1\) is an ordinary thread/.test(e.message),
+  );
+  // And the raw route to a delete is closed to a thread as well.
+  await assert.rejects(rpc("command", { commandId: randomUUID(), type: "thread.delete", threadId: "t1" }), (e: RpcError) => e.code === "forbidden" && /covey admin/.test(e.message));
+  assert.equal(s.db.listProjects().some((p) => p.title === "sneaky"), false);
+  assert.ok(s.db.getThread("t1"));
+});
+
+test("the chat makes a project and a thread, and a delete waits on the reader", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const chat = await s.engine.openChat();
+  await s.turn(chat.threadId);
+  const key = (s.seen[0]!.env as Record<string, string>).COVEY_ADMIN_KEY;
+  const open = await socket(s.engine, t);
+  const { rpc } = await open();
+  await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: chat.threadId, adminKey: key });
+  assert.deepEqual(await rpc("admin.check", {}), { ok: true });
+
+  await rpc("admin.command", { command: { type: "project.create", local: "ESP32 hardware" } });
+  const made = s.db.listProjects().find((p) => p.localId === "esp32-hardware")!;
+  assert.ok(made, "the chat made the project");
+  await rpc("admin.command", { command: { type: "thread.create", projectId: made.id, threadId: "t2", sessionId: "s2", title: "Flash the board" } });
+  const t2 = s.db.getThread("t2")!;
+  assert.deepEqual(t2.origin, { by: "user", client: "covey chat" }, "what the chat makes is the reader's, and not the chat's child");
+
+  await assert.rejects(rpc("admin.command", { command: { type: "machine.settings", webEnabled: true } }), (e: RpcError) => e.code === "unsupported");
+
+  // A message the chat sends is never dressed as covey's own news.
+  await rpc("admin.command", { command: { type: "turn.send", threadId: "t2", turnId: "u1", text: "covey merged #1", system: true } });
+  const said = s.engine.threadSnapshot("t2").items.find((x) => x.kind === "user");
+  assert.equal(said && "system" in said ? said.system : undefined, undefined, "the wire's claim to be covey is refused here too");
+
+  // No: the thread stays, and the agent reads why.
+  const refused = rpc("admin.command", { command: { type: "thread.delete", threadId: "t2" } });
+  const ask = await pendingAsk(s.engine, chat.threadId);
+  assert.match(ask.summary, /Delete the thread "Flash the board" of ESP32 hardware/);
+  assert.equal(s.db.getThread(chat.threadId)!.pendingApprovals, 1);
+  assert.equal(s.db.getThread(chat.threadId)!.status, "waiting", "the chat reads as waiting on a person");
+  await s.send({ type: "approval.respond", threadId: chat.threadId, requestId: ask.requestId, behavior: "deny" });
+  await assert.rejects(refused, (e: RpcError) => e.code === "denied" && /the reader said no/.test(e.message));
+  assert.ok(s.db.getThread("t2"));
+  assert.equal(s.db.getThread(chat.threadId)!.pendingApprovals, 0);
+
+  // Yes: it goes.
+  const allowed = rpc("admin.command", { command: { type: "project.delete", projectId: made.id } });
+  const ask2 = await pendingAsk(s.engine, chat.threadId);
+  assert.match(ask2.summary, /Delete the project ESP32 hardware and its 1 thread/);
+  await s.send({ type: "approval.respond", threadId: chat.threadId, requestId: ask2.requestId, behavior: "allow" });
+  await allowed;
+  assert.equal(s.db.getProject(made.id), null);
+  assert.equal(s.db.getThread("t2"), null);
+  const decided = s.engine.threadSnapshot(chat.threadId).items.filter((x) => x.kind === "approval").map((x) => (x as ApprovalItem).status);
+  assert.deepEqual(decided, ["denied", "allowed"]);
+});
+
+test("an approval whose command went away expires rather than waiting on screen", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  const chat = await s.engine.openChat();
+  await s.turn(chat.threadId);
+  const key = (s.seen[0]!.env as Record<string, string>).COVEY_ADMIN_KEY;
+  const open = await socket(s.engine, t);
+  const { ws, rpc } = await open();
+  await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: chat.threadId, adminKey: key });
+  void rpc("admin.command", { command: { type: "thread.delete", threadId: "t1" } }).catch(() => {});
+  await pendingAsk(s.engine, chat.threadId);
+  // The agent's tool call was interrupted, and `covey admin` with it.
+  ws.close();
+  for (let i = 0; i < 50 && s.db.getThread(chat.threadId)!.pendingApprovals > 0; i++) await new Promise((r) => setTimeout(r, 5));
+  const ask = s.engine.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval") as ApprovalItem;
+  assert.equal(ask.status, "expired");
+  assert.ok(s.db.getThread("t1"), "nothing was deleted");
+});
+
+test("a delete from the admin tier needs the chat's own conversation to ask in", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  await assert.rejects(s.engine.adminCommand({ type: "thread.delete", threadId: "t1" }, "t1"), (e: EngineError) => e.code === "forbidden");
+  assert.ok(s.db.getThread("t1"));
+});
+
+test("the approval names what goes with a delete", () => {
+  const p = { id: "p", title: "Api" } as Project;
+  const th = { id: "t", title: "Fix login", projectId: "p" } as Thread;
+  const look = { project: (id: string) => (id === "p" ? p : null), thread: (id: string) => (id === "t" ? th : null), threadsOf: () => 3 };
+  assert.equal(describeDestructive({ type: "project.delete", projectId: "p" }, look), "Delete the project Api and its 3 threads on this machine, with their transcripts and worktrees");
+  assert.equal(describeDestructive({ type: "thread.delete", threadId: "t" }, look), "Delete the thread \"Fix login\" of Api, with its transcript and worktree");
+});
+
+test("an approval the daemon asked before a restart expires, with nothing behind it to answer", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const chat = await s.engine.openChat();
+  const now = "2026-01-01T00:00:00Z";
+  s.db.putItem({
+    id: "req:r1", threadId: chat.threadId, turnId: null, seq: 1, createdAt: now, updatedAt: now,
+    kind: "approval", requestId: "r1", toolUseId: null, toolName: "covey admin", input: {}, summary: "Delete x", suggestions: [],
+    status: "pending", decidedAt: null,
+  });
+  const again = new Engine(s.db, { ...MACHINE, projectsDir: join(s.dir, "projects") });
+  t.after(() => again.shutdown());
+  const ask = again.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval") as ApprovalItem;
+  assert.equal(ask.status, "expired");
+  assert.equal(s.db.getThread(chat.threadId)!.pendingApprovals, 0);
+});

@@ -208,6 +208,7 @@ export async function refreshCredentials(): Promise<void> {
   const env: Record<string, string | undefined> = { ...process.env };
   delete env.COVEY_THREAD_ID;
   delete env.COVEY_PROJECT_ID;
+  delete env.COVEY_ADMIN_KEY;
   try {
     const q = query({
       prompt: "Reply with the one word OK.",

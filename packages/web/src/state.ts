@@ -13,11 +13,11 @@
  * and a thread on screen is named by its machine and its id.
  */
 import {
-  DEFAULT_LOD, KNOWN_MODELS, modelIsCurrent, modelLabel, modelVersion, threadIsBusy, threadModel, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
+  DEFAULT_LOD, KNOWN_MODELS, isChatProject, modelIsCurrent, modelLabel, modelVersion, threadIsBusy, threadModel, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
-import { cleanFleet, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ConnState, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DEFAULT_FLEET, cleanFleet, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -427,6 +427,9 @@ export function projectRows(s: State, fleet?: string): ProjectRow[] {
     const f = machineFleet(m);
     if (fleet !== undefined && fleetKey(f) !== fleetKey(fleet)) continue;
     for (const p of m.projects.values()) {
+      // The covey chat's project is no project of the reader's: the title is
+      // its way in, and a row for it here would be the chat twice (#247).
+      if (isChatProject(p)) continue;
       // A project the reader put away is not a row here. The page has no
       // archived section and no way to add or remove a project — both are the
       // TUI's — so what it owes a reader is the list the TUI shows them, and
@@ -443,8 +446,9 @@ export function projectRows(s: State, fleet?: string): ProjectRow[] {
       if (t.archivedAt || t.movedTo || threadIsHidden(t, s.showHidden)) continue;
       const p = m.projects.get(t.projectId);
       // The threads of an archived project go with it, or the row would come
-      // back with no machine under it and no way to make a thread in it.
-      if (p?.archivedAt) continue;
+      // back with no machine under it and no way to make a thread in it. The
+      // chat's thread goes with its project, for the same reason.
+      if (p?.archivedAt || isChatProject(p)) continue;
       const r = p ? row(projectKey(m.key, p, f), p.title, f, p.baseBranch ?? null) : row(`orphan:${m.key}:${t.projectId}`, "(project not listed)", f);
       r.threads.push({ machine: m.key, machineName: m.name, thread: t });
     }
@@ -459,6 +463,42 @@ export function projectRows(s: State, fleet?: string): ProjectRow[] {
     r.waiting = r.threads.filter((x) => threadTone(x.thread) === "waiting").length;
   }
   return out;
+}
+
+/** `State.choosing` while the reader picks the machine the covey chat starts on. */
+export const CHAT_CHOOSING = "chat:choose";
+
+/**
+ * The fleet whose covey chat the title opens (#247): the fleet of the machine
+ * that served the page, which is the machine the reader chose to open, else
+ * the first one there is.
+ */
+export function chatFleet(s: State): string {
+  const m = primaryMachine(s) ?? s.machines.values().next().value;
+  return m ? machineFleet(m) : DEFAULT_FLEET;
+}
+
+/** The machines, as `chatTarget` in `@covey/client` reads them. */
+export function chatMachines(s: State): ChatMachine[] {
+  return [...s.machines.values()].map((m) => ({ key: m.key, connected: m.conn === "connected", fleet: machineFleet(m), projects: m.projects.values() }));
+}
+
+/**
+ * The covey chat's live thread and the machine that holds it, once a machine
+ * of the fleet does; else null, and the title asks a machine to make one.
+ * The newest, should there be two: the one the reader spoke to last.
+ */
+export function chatThread(s: State): { machine: string; thread: Thread } | null {
+  const fleet = fleetKey(chatFleet(s));
+  for (const m of s.machines.values()) {
+    if (m.conn !== "connected" || fleetKey(machineFleet(m)) !== fleet) continue;
+    const p = [...m.projects.values()].find(isChatProject);
+    if (!p) continue;
+    const live = [...m.threads.values()].filter((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo);
+    const thread = live.sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
+    if (thread) return { machine: m.key, thread };
+  }
+  return null;
 }
 
 /**

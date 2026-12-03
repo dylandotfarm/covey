@@ -5,10 +5,10 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid } from "@covey/client";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 
@@ -362,6 +362,21 @@ const actions: Actions = {
     clients.get(machine)?.command({ type: "thread.create", projectId, threadId, sessionId: uuid() })
       .then(() => actions.openThread(machine, threadId))
       .catch(fail);
+  },
+  openChat(machine) {
+    state.choosing = null;
+    const held = chatThread(state);
+    if (held && !machine) { actions.openThread(held.machine, held.thread.id); return; }
+    const target = machine ? { kind: "open" as const, key: machine } : chatTarget(chatMachines(state), chatFleet(state));
+    if (target.kind === "none") { fail(new Error(CHAT_OFFLINE)); return; }
+    if (target.kind === "away") { fail(new Error(chatAwayError(state.machines.get(target.key)?.name ?? target.key))); return; }
+    if (target.kind === "choose") { state.choosing = CHAT_CHOOSING; schedule(); return; }
+    const name = state.machines.get(target.key)?.name ?? target.key;
+    const client = clients.get(target.key);
+    if (!client) { fail(new Error(chatOpenError("not connected", name))); return; }
+    client.rpc("chat.open", {})
+      .then(({ threadId }) => actions.openThread(target.key, threadId))
+      .catch((e: Error) => fail(new Error(chatOpenError(e.message, name))));
   },
   chooseMachine(rowKey) { state.choosing = state.choosing === rowKey ? null : rowKey; schedule(); },
   toggleFold(rowKey) {

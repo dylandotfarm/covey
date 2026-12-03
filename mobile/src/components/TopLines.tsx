@@ -1,6 +1,6 @@
 /**
- * The two lines above a list: what went wrong, and a machine that is not
- * answering.
+ * The lines above a list: what went wrong, a machine that is not answering,
+ * and the machines the covey chat may start on while the reader picks one.
  *
  * Its own component because there is more than one list screen now: a
  * reader inside a fleet has to be told that a command was refused exactly as a
@@ -12,6 +12,7 @@ import { connectionSummary } from "@covey/web";
 import { store } from "../store";
 import { SIZE, T } from "../theme";
 import { Notice } from "../ui";
+import { ChatChooser } from "./ChatTitle";
 
 export function TopLines() {
   const conn = connectionSummary(store.state);
@@ -23,6 +24,7 @@ export function TopLines() {
           <Text style={{ color: T.warning, fontSize: SIZE.small }}>{conn.text} — tap to retry</Text>
         </Pressable>
       ) : null}
+      <ChatChooser />
     </>
   );
 }

@@ -16,7 +16,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { Project } from "@covey/protocol";
+import { isChatProject, type Project } from "@covey/protocol";
 
 /** `<root>/plugin`, when the checkout at `root` holds the plugin; else null. */
 export function coveyPlugin(root: string | null): string | null {
@@ -105,9 +105,32 @@ There is no branch, no pull request and no issue here. Do not look for a git rep
 Four commands of the \`covey\` skill (\`covey:covey\`) do work here, and you may load it for any of them: \`covey show <file>\` puts a picture or a video in this conversation, \`covey env\` names the secrets this thread may use, \`covey threads\` lists the other threads of this project, on this machine and on every other machine of the fleet, so you can read what they said and the files they wrote, and \`covey timer 10m --note "…"\` wakes this thread with a turn later — the way to end a turn while work you started is still running, in place of a \`sleep\` or a poll. Use a secret by writing \`$NAME\`, and never print its value.`;
 
 /**
- * The note that goes with the plugin for one project: the loop for a
- * repository, and the directory for a local project.
+ * What the covey chat is told instead (#247).
+ *
+ * The chat is the one thread whose subject is covey itself, so it is the one
+ * thread that gets the admin tier and the one note that names it. Like the
+ * other two, it is a pointer: the verbs and their rules live in the skill's
+ * *The covey chat* section, which costs nothing until the model loads it.
+ *
+ * The approval line is here and not only in the skill, for the reason the
+ * loop's two rules are in its note: a delete is the act nobody takes back.
+ *
+ * Change this, `packages/cli/src/admin.ts` and the skill together.
  */
-export function preambleFor(project: Pick<Project, "kind">): string {
+export const COVEY_CHAT_PREAMBLE = `This session is the **covey chat**: the reader talks to covey here about covey as a whole — the projects, the threads, the machines of the fleet — rather than about one project. It runs in a local project covey made for it, with no repository behind it, and files you keep there are the chat's own.
+
+You hold covey's admin tier, which no other thread has. Load the \`covey\` skill (\`covey:covey\`) and read its *The covey chat* section before the first admin command. \`covey admin\` creates, archives and deletes projects and threads, sends a message to a thread, and sets models and secrets on this machine; \`covey threads --fleet\` reads what every thread of the fleet is doing.
+
+A delete asks the reader first: covey puts an approval in this conversation and the command waits for the answer. Never try to get round that, and never delete what the reader did not name.
+
+\`covey show\`, \`covey env\` and \`covey timer\` work here as they do in any thread. There is no branch, no pull request and no issue in this project.`;
+
+/**
+ * The note that goes with the plugin for one project: the loop for a
+ * repository, the directory for a local project, and the admin tier for the
+ * covey chat.
+ */
+export function preambleFor(project: Pick<Project, "kind" | "localId">): string {
+  if (isChatProject(project)) return COVEY_CHAT_PREAMBLE;
   return project.kind === "local" ? COVEY_LOCAL_PREAMBLE : COVEY_PREAMBLE;
 }

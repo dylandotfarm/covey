@@ -7,6 +7,7 @@ import type { PermissionMode, TimelineItem, ToolCallItem, ToolBackground, Approv
 import { summariseTool } from "./toolSummary.js";
 import { toCommandInfos } from "./slashCommands.js";
 import { attachmentBlocks } from "./attachments.js";
+import { ADMIN_KEY_ENV, withoutAdminKey } from "./chat.js";
 import type { SessionStore } from "@anthropic-ai/claude-agent-sdk";
 
 /**
@@ -68,6 +69,13 @@ export interface SessionParams {
    * covey sets itself can be one of these (`secretKeyError`).
    */
   secrets?: Record<string, string>;
+  /**
+   * The daemon's admin key, for the covey chat's session alone (#247). It goes
+   * into the environment as `COVEY_ADMIN_KEY`, which `covey admin` hands back
+   * at `hello`. Every other session goes without, and a key the daemon itself
+   * inherited is taken out of theirs.
+   */
+  adminKey?: string;
 }
 
 interface Pending {
@@ -251,10 +259,11 @@ export class ClaudeSession {
       // The thread's secrets go in before covey's own names, which no secret
       // may take, so the two can never disagree about what this thread is.
       env: {
-        ...process.env,
+        ...withoutAdminKey(process.env),
         ...this.params.secrets,
         COVEY_THREAD_ID: this.params.threadId,
         COVEY_PROJECT_ID: this.params.projectId,
+        ...(this.params.adminKey ? { [ADMIN_KEY_ENV]: this.params.adminKey } : {}),
       },
       ...(this.params.model ? { model: this.params.model } : {}),
       ...(this.params.additionalDirectories ? { additionalDirectories: this.params.additionalDirectories } : {}),

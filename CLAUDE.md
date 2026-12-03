@@ -663,6 +663,29 @@
   machine and never one fleet; the daemon still answers the old name for an older TUI
   and reads the old `fleet` key out of `daemon.json` once more, so an update does not
   leave a phone dialling one machine.
+- The **covey chat** (#247) is the thread the covey title row opens, on every client: the
+  TUI's sidebar header (row zero of `rows`, painted in the header and never in `cells`), the
+  page's title and the phone's header. Its subject is covey itself. It is an ordinary thread of
+  a local project the daemon makes on `chat.open`, whose `localId` is `COVEY_CHAT_LOCAL_ID`
+  (`.covey`) — a leading dot `localProjectId` strips, so no name a reader types can make it —
+  and `isChatProject` is the one test. No client paints that project as a row. There is one
+  chat per fleet, and `chatTarget` in `@covey/client` says which machine to ask: the one that
+  holds it, else the only one, else the reader picks, because the chat's files and its tier
+  stay where it starts. Three rules. **The admin tier is a key the daemon makes at start**
+  and gives to the chat's session alone (`COVEY_ADMIN_KEY`, `chat.ts`); `covey admin` hands it
+  back at `hello`, and the server accepts it over loopback alone, so it is the daemon's own
+  fact and never the client's word — `callerThread` is self-declared and decides nothing here.
+  Every verb asks `admin.check` first, so an ordinary thread is refused by name even for a
+  verb that only reads. **A delete asks the reader**: `adminCommand` puts an `ApprovalItem`
+  in the chat's conversation and waits (`daemonAsks`), `approval.respond` answers it before
+  any session is asked (`answerAsk`), and a `covey admin` that goes away expires it. A plain
+  `command` that deletes is refused from any connection that named a thread, so the approval
+  is not one socket call from being skipped. **The tier is a gate on covey's verbs and not a
+  sandbox**: an agent is the reader's own user on the reader's own machine. `admin.command`
+  takes the ordinary commands in `ADMIN_COMMANDS` and nothing else, and acts on the chat's
+  own machine; `covey threads --fleet` is how the chat reads the rest of the fleet. Change
+  `packages/cli/src/admin.ts`, `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section
+  together.
 - A **local project** is a project with no repository: one directory under
   `<projectsDir>/local/<name>`, named by the reader, where *every* thread of the project
   works. It is a place to chat, to automate and to keep files, so the second thread sees

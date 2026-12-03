@@ -11,6 +11,7 @@ import { parseEnvArgs, runEnv, ENV_USAGE } from "./env.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
 import { parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
 import { parseTimerArgs, runTimer, TIMER_USAGE } from "./timer.js";
+import { parseAdminArgs, runAdmin, ADMIN_USAGE } from "./admin.js";
 import { childEnv, releaseNodeEnv } from "./nodeEnv.js";
 
 const argv = process.argv.slice(2);
@@ -101,41 +102,31 @@ async function main() {
     case "project": {
       // The loop of #94, from an agent's shell. The daemon does the work; this
       // asks, prints the answer, and exits, so a tool call sees one result.
-      const parsed = parseLoopArgs(argv);
-      if ("error" in parsed) { console.error(`covey: ${parsed.error}\n\n${LOOP_USAGE}`); process.exit(2); }
-      const out = await runLoop(parsed.request, { threadId: flag("--thread") ?? process.env.COVEY_THREAD_ID, port: flag("--port") ? portFlag() : localPort() });
-      (out.ok ? console.log : console.error)(out.lines.join("\n"));
-      process.exit(out.ok ? 0 : 1);
+      return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
     case "threads": {
       // The other threads of this thread's project, wherever in the fleet they
       // run. This one dials the other machines itself, which is what a
       // client does; the local daemon only says which machines there are.
-      const parsed = parseThreadsArgs(argv);
-      if ("error" in parsed) { console.error(`covey: ${parsed.error}\n\n${THREADS_USAGE}`); process.exit(2); }
-      const out = await runThreads(parsed.request, { threadId: flag("--thread") ?? process.env.COVEY_THREAD_ID, port: flag("--port") ? portFlag() : localPort() });
-      (out.ok ? console.log : console.error)(out.lines.join("\n"));
-      process.exit(out.ok ? 0 : 1);
+      return agentCommand(parseThreadsArgs(argv), THREADS_USAGE, (r) => runThreads(r, agentEnv()));
     }
     case "timer": {
       // The turn an agent asks for later. The daemon holds the record
       // and fires it from the thread's row, so a restart loses nothing; this
       // asks, prints the answer, and exits.
-      const parsed = parseTimerArgs(argv);
-      if ("error" in parsed) { console.error(`covey: ${parsed.error}\n\n${TIMER_USAGE}`); process.exit(2); }
-      const out = await runTimer(parsed.request, { threadId: flag("--thread") ?? process.env.COVEY_THREAD_ID, port: flag("--port") ? portFlag() : localPort() });
-      (out.ok ? console.log : console.error)(out.lines.join("\n"));
-      process.exit(out.ok ? 0 : 1);
+      return agentCommand(parseTimerArgs(argv), TIMER_USAGE, (r) => runTimer(r, agentEnv()));
+    }
+    case "admin": {
+      // The admin tier, from the covey chat (#247). The daemon decides who may:
+      // it gave the chat's session a key, and this passes it back. `--thread`
+      // is a scope here, so the thread that speaks is the environment's alone.
+      return agentCommand(parseAdminArgs(argv), ADMIN_USAGE, (r) => runAdmin(r, { ...agentEnv(), threadId: process.env.COVEY_THREAD_ID, adminKey: process.env.COVEY_ADMIN_KEY }));
     }
     case "show": {
       // A picture or a video into the conversation (#160). The daemon copies
       // the file into the thread's own files and writes one note that carries
       // it; nothing here reads the bytes.
-      const parsed = parseShowArgs(argv);
-      if ("error" in parsed) { console.error(`covey: ${parsed.error}\n\n${SHOW_USAGE}`); process.exit(2); }
-      const out = await runShow(parsed.request, { threadId: flag("--thread") ?? process.env.COVEY_THREAD_ID, port: flag("--port") ? portFlag() : localPort() });
-      (out.ok ? console.log : console.error)(out.lines.join("\n"));
-      process.exit(out.ok ? 0 : 1);
+      return agentCommand(parseShowArgs(argv), SHOW_USAGE, (r) => runShow(r, agentEnv()));
     }
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -160,6 +151,23 @@ async function main() {
     case "-h": case "--help": case "help": return usage();
     default: return usage(1);
   }
+}
+
+/** The thread an agent's command speaks for, and the daemon it asks. */
+function agentEnv(): { threadId: string | undefined; port: number } {
+  return { threadId: flag("--thread") ?? process.env.COVEY_THREAD_ID, port: flag("--port") ? portFlag() : localPort() };
+}
+
+/**
+ * One command an agent runs from its shell: read it, ask the daemon, print the
+ * answer, and exit, so a tool call sees one result. A spelling covey cannot
+ * read exits 2 with the usage; a refusal exits 1 with the daemon's sentence.
+ */
+async function agentCommand<R>(parsed: { request: R } | { error: string }, help: string, run: (r: R) => Promise<{ ok: boolean; lines: string[] }>): Promise<never> {
+  if ("error" in parsed) { console.error(`covey: ${parsed.error}\n\n${help}`); process.exit(2); }
+  const out = await run(parsed.request);
+  (out.ok ? console.log : console.error)(out.lines.join("\n"));
+  process.exit(out.ok ? 0 : 1);
 }
 
 function usage(code = 0) {
@@ -187,6 +195,9 @@ ${SHOW_USAGE}
 ${THREADS_USAGE}
 ${TIMER_USAGE}
 ${ENV_USAGE}
+
+In the covey chat — the thread the covey title row opens:
+${ADMIN_USAGE}
 
 One machine, from a fresh clone: \`pnpm run setup\` builds covey and puts this
 command on your PATH. Run it again after you move the checkout.`);
