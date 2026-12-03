@@ -4274,11 +4274,11 @@ export class Engine {
   }
 
   private itemByToolUse(threadId: string, toolUseId: string): ToolCallItem | null {
-for (const [, s] of this.streamTimers) if (s.latest.kind === "tool" && s.latest.toolUseId === toolUseId) return s.latest as ToolCallItem;
-const r: any = this.db.sql.prepare(
-  "SELECT json FROM items WHERE thread_id = ? AND json_extract(json,'$.toolUseId') = ? AND json_extract(json,'$.kind') = 'tool'",
-).get(threadId, toolUseId);
-return r ? (JSON.parse(r.json) as ToolCallItem) : null;
+    for (const [, s] of this.streamTimers) if (s.latest.kind === "tool" && s.latest.toolUseId === toolUseId) return s.latest as ToolCallItem;
+    const r: any = this.db.sql.prepare(
+      "SELECT json FROM items WHERE thread_id = ? AND json_extract(json,'$.toolUseId') = ? AND json_extract(json,'$.kind') = 'tool'",
+    ).get(threadId, toolUseId);
+    return r ? (JSON.parse(r.json) as ToolCallItem) : null;
   }
 
   /** A refusal on the plan's usage limit, from an agent covey can read one from. */
