@@ -95,7 +95,7 @@ test("the key and the thread go to the daemon at hello, and its refusal comes ba
     call: async (method: string, params: Record<string, unknown>) => {
       calls.push([method, params]);
       if (method === "shell.snapshot") return SNAP;
-      if (method === "admin.command") throw new Error("covey admin answers the covey chat only, and this thread (4f21aaaa) is an ordinary thread");
+      if (method === "admin.check") throw new Error("covey admin answers the covey chat only, and this thread (4f21aaaa) is an ordinary thread");
       return {};
     },
     close: () => {},

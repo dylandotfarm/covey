@@ -381,8 +381,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.readThreadFile(p.threadId, String(p.path ?? ""), p.maxBytes === undefined ? undefined : Number(p.maxBytes));
       case "project.git":
         return engine.projectGit(p.projectId);
-      case "chat.open":
-      case "admin.command":
+      case "chat.open": case "admin.check": case "admin.command":
         return chatRpc(engine, req.method, p.command, { admin, callerThread, signal: closed.signal });
       case "secrets.list":
         return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
@@ -582,9 +581,10 @@ async function transcribeRpc(p: { audio?: unknown; codec?: unknown; sampleRate?:
  * chat may *do* is the admin tier, which the connection claimed at `hello`
  * with the key only the chat's session holds.
  */
-async function chatRpc(engine: Engine, method: "chat.open" | "admin.command", command: unknown, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command", command: unknown, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   if (method === "chat.open") return engine.openChat();
   if (!c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
+  if (method === "admin.check") return { ok: true };
   return { seq: await engine.adminCommand(command as Command, c.callerThread, c.signal) };
 }
 

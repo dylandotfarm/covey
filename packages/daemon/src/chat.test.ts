@@ -184,6 +184,7 @@ test("an ordinary thread that runs an admin command is refused by name", async (
   const { rpc } = await open();
   // A key it guessed is no key: the claim is checked, not believed.
   await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: "t1", adminKey: "0".repeat(64) });
+  await assert.rejects(rpc("admin.check", {}), (e: RpcError) => e.code === "forbidden" && /ordinary thread/.test(e.message));
   await assert.rejects(
     rpc("admin.command", { command: { type: "project.create", local: "sneaky" } }),
     (e: RpcError) => e.code === "forbidden" && /covey admin answers the covey chat only, and this thread \(t1\) is an ordinary thread/.test(e.message),
@@ -203,6 +204,7 @@ test("the chat makes a project and a thread, and a delete waits on the reader", 
   const open = await socket(s.engine, t);
   const { rpc } = await open();
   await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: chat.threadId, adminKey: key });
+  assert.deepEqual(await rpc("admin.check", {}), { ok: true });
 
   await rpc("admin.command", { command: { type: "project.create", local: "ESP32 hardware" } });
   const made = s.db.listProjects().find((p) => p.localId === "esp32-hardware")!;

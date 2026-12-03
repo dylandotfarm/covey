@@ -341,6 +341,9 @@ export async function runAdmin(
   }
   try {
     await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: ADMIN_CLIENT, ...(env.threadId ? { threadId: env.threadId } : {}), ...(env.adminKey ? { adminKey: env.adminKey } : {}) });
+    // Asked first, so a verb that only reads is refused in an ordinary thread
+    // as a verb that writes is: the tier is the chat's, whatever the verb.
+    await rpc.call("admin.check", {});
     const snap = (await rpc.call("shell.snapshot", {})) as AdminSnapshot;
     if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
     const steps = adminCommands(request, snap, () => crypto.randomUUID());

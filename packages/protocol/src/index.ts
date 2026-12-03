@@ -3306,6 +3306,12 @@ export interface RpcMethods {
    * reader says no.
    */
   "admin.command": { params: { command: Command }; result: { seq: number } };
+  /**
+   * Whether this connection holds the admin tier, refused with code
+   * `forbidden` when it does not. `covey admin` asks first, so every verb —
+   * the ones that only read as well — is refused by name in an ordinary thread.
+   */
+  "admin.check": { params: Record<string, never>; result: { ok: true } };
   /** Live branch state, asked for when offering where a new thread should run. */
   "project.git": { params: { projectId: ProjectId }; result: ProjectGit };
   /**
