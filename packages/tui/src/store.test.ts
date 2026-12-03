@@ -271,3 +271,23 @@ test("one answer says which pane is in the place the transcript lives", () => {
   // A summary row loses to both panes, as it always has.
   assert.equal(paneOf(diff, true), "diff");
 });
+
+test("a ! command's screen takes the pane when its program needs it, on its own thread only", () => {
+  const shell = (panel: boolean, status = "running") => ({ id: "sh:1", kind: "shell", status, panel }) as unknown as TimelineItem;
+  const view = (item: TimelineItem, threadId = "t1") => ({ machine: "pi", threadId, items: new Map([[item.id, item]]) }) as unknown as ThreadView;
+  const run = (shown: boolean | null) => ({ machine: "pi", threadId: "t1", itemId: "sh:1", shown }) as unknown as AppState["run"];
+  const bare = { overlay: null, terminal: null, diffView: null } as unknown as Pick<AppState, "overlay" | "terminal" | "diffView">;
+  // The daemon says the program needs the panel: a password prompt, a screen.
+  assert.equal(paneOf({ ...bare, run: run(null), view: view(shell(true)) }, false), "run");
+  assert.equal(paneOf({ ...bare, run: run(null), view: view(shell(false)) }, false), "transcript");
+  // The reader's own choice wins either way.
+  assert.equal(paneOf({ ...bare, run: run(false), view: view(shell(true)) }, false), "transcript");
+  assert.equal(paneOf({ ...bare, run: run(true), view: view(shell(false)) }, false), "run");
+  // Over the shell, because a program waiting at a prompt cannot wait for the reader to find it.
+  assert.equal(paneOf({ ...bare, terminal: { open: true }, run: run(null), view: view(shell(true)) } as never, false), "run");
+  // Never on another thread, and never once the command has ended.
+  assert.equal(paneOf({ ...bare, run: run(true), view: view(shell(true), "t2") }, false), "transcript");
+  assert.equal(paneOf({ ...bare, run: run(true), view: view(shell(true, "done")) }, false), "transcript");
+  // An overlay still covers it.
+  assert.equal(paneOf({ ...bare, overlay: { kind: "help" }, run: run(true), view: view(shell(true)) } as never, false), "overlay");
+});

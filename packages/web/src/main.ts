@@ -5,7 +5,7 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, uploadingLabel, uuid } from "@covey/client";
+import { applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
 import { addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
@@ -275,6 +275,9 @@ const actions: Actions = {
       }).catch(fail);
       return;
     }
+    // A `!` command needs a terminal to show the program's screen, and the
+    // page has none yet.
+    if (shellCommand(text) !== null) { fail(new Error(SHELL_REFUSAL)); return; }
     // The tag in the text is the file. Whatever lost its tag does not go.
     const attachments = sendableAttachments(syncAttachments(state, machine, threadId, text));
     state.drafts.delete(composerKey(machine, threadId));

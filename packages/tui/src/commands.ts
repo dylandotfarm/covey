@@ -11,7 +11,7 @@ import type { MenuRow } from "./composerMenu.js";
  * module keeps what is the TUI's own: the commands covey answers itself, and
  * the shape of a row for `Composer`.
  */
-export { acceptCommand, commandMenu, commandToken, coveyCommand } from "@covey/client";
+export { acceptCommand, commandMenu, commandToken, coveyCommand, shellCommand } from "@covey/client";
 
 /**
  * Commands covey answers itself, without the agent (#16).

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { SlashCommandInfo } from "@covey/protocol";
-import { COVEY_COMMANDS, acceptCommand, commandLabel, commandMenu, commandToken, coveyCommand } from "./commands.js";
+import type { ShellRunItem, SlashCommandInfo } from "@covey/protocol";
+import { COVEY_COMMANDS, acceptCommand, commandLabel, commandMenu, commandToken, coveyCommand, shellCommand, shellEnd, shellFailed } from "./commands.js";
 import { uuid } from "./uuid.js";
 
 const sdk = (name: string, description = "", argumentHint = "", aliases?: string[]): SlashCommandInfo => ({
@@ -186,4 +186,30 @@ test("uuid uses getRandomValues when there is no randomUUID", () => {
   } finally {
     Object.defineProperty(globalThis, "crypto", real);
   }
+});
+
+test("a draft that starts with ! is a command for the thread's directory", () => {
+  assert.equal(shellCommand("!ls -la"), "ls -la");
+  assert.equal(shellCommand("! git status "), "git status");
+  // A bare ! is a command not yet typed, which goes nowhere rather than to the agent.
+  assert.equal(shellCommand("!"), "");
+  // Only the very start counts: a sentence that ends in ! is prose.
+  assert.equal(shellCommand("that worked!"), null);
+  assert.equal(shellCommand(" !ls"), null);
+});
+
+test("every client says how a ! command ended in the same words", () => {
+  const base = { kind: "shell", command: "x", cwd: "/", status: "done", exitCode: 0, signal: null, terminalId: null, panel: false, drew: false, output: "" } as unknown as ShellRunItem;
+  assert.equal(shellEnd({ ...base, status: "running" }), null);
+  assert.equal(shellEnd(base), "exit 0");
+  assert.equal(shellEnd({ ...base, exitCode: 2 }), "exit 2");
+  assert.equal(shellEnd({ ...base, exitCode: null, signal: "SIGINT" }), "ended by SIGINT");
+  assert.equal(shellEnd({ ...base, exitCode: null, signal: "SIGHUP" }), "closed");
+  assert.match(shellEnd({ ...base, drew: true })!, /kept none of its screen/);
+  assert.equal(shellEnd({ ...base, status: "error", text: "no such directory" }), "no such directory");
+  assert.equal(shellFailed(base), false);
+  assert.equal(shellFailed({ ...base, exitCode: 1 }), true);
+  assert.equal(shellFailed({ ...base, exitCode: null, signal: "SIGINT" }), true);
+  // Closing a command the reader is done with is not a failure.
+  assert.equal(shellFailed({ ...base, exitCode: null, signal: "SIGHUP" }), false);
 });

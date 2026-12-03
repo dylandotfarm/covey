@@ -1,5 +1,5 @@
-import { questionAnswers, questionAsks, type TimelineItem, type ToolCallItem } from "@covey/protocol";
-import { noteFold, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
+import { questionAnswers, questionAsks, type ShellRunItem, type TimelineItem, type ToolCallItem } from "@covey/protocol";
+import { noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
 import { linkSpans, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
 
@@ -530,9 +530,42 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
       lines.push([]);
       return lines;
     }
-    case "error":
-      return [...wrapSpans([{ text: "  ✗ " + item.text, color: T.danger }], w, o.links), []];
+    case "error": return [...wrapSpans([{ text: "  ✗ " + item.text, color: T.danger }], w, o.links), []];
+    case "shell": return renderShell(item, w);
   }
+}
+
+/** The most lines of a `!` command's output the transcript shows. The agent has the rest. */
+export const SHELL_SHOWN_LINES = 20;
+
+/**
+ * A `!` command, as a block on a darker ground: the command, the tail of
+ * what it printed, and how it ended. The ground spans the pane, so the block
+ * reads as a terminal and not as anybody's message.
+ */
+function renderShell(item: ShellRunItem, w: number): Line[] {
+  const inner = Math.max(10, w - 4);
+  const bg = T.surface;
+  const row = (spans: Span[]): Line => {
+    const used = spans.reduce((a, sp) => a + width(sp.text), 0);
+    return [{ text: "  ", pad: true }, ...spans.map((sp) => ({ ...sp, bg })), { text: " ".repeat(Math.max(0, inner + 2 - used)), bg, pad: true }];
+  };
+  const lines: Line[] = [];
+  for (const l of wrapSpans([{ text: " $ ", color: T.success, bold: true }, { text: item.command, color: T.text, bold: true }], inner)) lines.push(row(l));
+  const out = item.output ? item.output.split("\n") : [];
+  const hidden = out.length - SHELL_SHOWN_LINES;
+  if (hidden > 0 || item.cutLines) lines.push(row([{ text: ` … ${Math.max(0, hidden) + (item.cutLines ?? 0)} earlier lines`, color: T.faint, italic: true }]));
+  for (const text of out.slice(-SHELL_SHOWN_LINES)) {
+    for (const l of wrapSpans([{ text: " " + text, color: T.code }], inner)) lines.push(row(l));
+  }
+  lines.push(row([{ text: " " + shellStatus(item), color: shellFailed(item) ? T.warning : T.subtle, italic: true }]));
+  lines.push([]);
+  return lines;
+}
+
+/** The last row of a `!` block: what the command is doing, or how it ended. */
+export function shellStatus(item: ShellRunItem): string {
+  return shellEnd(item) ?? (item.panel ? "running · ctrl+` shows it" : "running…");
 }
 
 /**

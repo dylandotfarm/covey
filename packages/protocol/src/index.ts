@@ -1696,7 +1696,8 @@ export type TimelineItem =
   | ApprovalItem
   | QuestionItem
   | SystemNoteItem
-  | ErrorItem;
+  | ErrorItem
+  | ShellRunItem;
 
 interface ItemBase {
   id: ItemId;
@@ -1947,6 +1948,63 @@ export interface ErrorItem extends ItemBase {
   kind: "error";
   text: string;
 }
+
+/**
+ * A command the reader ran from the composer with `!`, in the thread's
+ * directory, on the daemon's machine.
+ *
+ * The command runs in a pty, so `sudo`, a `[y/N]` prompt and a full-screen
+ * program such as `claude` all work. The bytes stream to the client that ran
+ * it over the `terminal` push, and this item is the record every client
+ * paints. When the command ends, covey sends its output to the agent as a
+ * turn, and this item stands in that turn's place in the transcript.
+ *
+ * Covey keeps what the program wrote to the screen, and never the keys as
+ * such. What the reader typed is kept only where the terminal showed it: an
+ * answer at a `[y/N]` prompt is on the screen, and a password is not,
+ * because a password prompt switches echo off.
+ */
+export interface ShellRunItem extends ItemBase {
+  kind: "shell";
+  /** The line after the `!`. */
+  command: string;
+  /** The directory the command ran in. */
+  cwd: string;
+  /** `error` is a command that could not start; `text` says why. */
+  status: "running" | "done" | "error";
+  exitCode: number | null;
+  /** The signal that ended the command, such as `SIGINT`. */
+  signal: string | null;
+  /** The stream to attach to while the command runs, and null after. */
+  terminalId: TerminalId | null;
+  /**
+   * The command needs the whole panel: it draws a screen, it asks for a
+   * password, or it waits at a prompt. A client shows the live terminal in
+   * place of the transcript while this is true and the command runs.
+   */
+  panel: boolean;
+  /**
+   * The program drew its own screen: it used the alternate screen, or it put
+   * the terminal in raw mode and read the keys itself. Such a program can
+   * draw what the reader types, so covey keeps none of its output.
+   */
+  drew: boolean;
+  /**
+   * What the command wrote, as plain text, up to `SHELL_OUTPUT_CHARS`. The
+   * tail while it runs, and the whole after. Null when `drew` is true.
+   */
+  output: string | null;
+  /** Lines cut from the head of `output` to keep it under the cap. */
+  cutLines?: number;
+  /** Why the command could not start. */
+  text?: string;
+}
+
+/** The most of a `!` command's output that covey keeps and sends to the agent. */
+export const SHELL_OUTPUT_CHARS = 32 * 1024;
+
+/** The longest command line a reader may run with `!`. */
+export const MAX_SHELL_COMMAND = 8 * 1024;
 
 export interface Attachment {
   /**
@@ -3101,6 +3159,28 @@ export interface RpcMethods {
    * only a reader asking for it does, because a shell is where their work is.
    */
   "terminal.close": { params: { terminalId: TerminalId }; result: null };
+  /**
+   * Run one command from the composer (`!ls`), in a pty, in the thread's
+   * directory. The answer names the `shell` item that records it and the
+   * stream its bytes arrive on, and subscribes this connection to that
+   * stream. `terminal.input`, `terminal.signal`, `terminal.resize` and
+   * `terminal.close` drive it as they drive the thread's shell.
+   *
+   * The socket is the whole gate, as it is for `terminal.open`.
+   */
+  "shell.run": {
+    params: { threadId: ThreadId; command: string; cols?: number; rows?: number };
+    result: { itemId: ItemId; terminalId: TerminalId; subscriptionId: string };
+  };
+  /**
+   * Subscribe to a `!` command that is still running, for a client that
+   * reconnected or that did not start it. The answer carries what the command
+   * has written so far, so the panel paints the screen it has now.
+   */
+  "shell.attach": {
+    params: { terminalId: TerminalId };
+    result: { subscriptionId: string; scrollback: string; cols: number; rows: number };
+  };
   "command": { params: CommandEnvelope; result: CommandAck };
   "thread.export": { params: { threadId: ThreadId }; result: ThreadExport };
   "thread.import": {

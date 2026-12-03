@@ -46,7 +46,7 @@ function mount(opts: { open: boolean; busy?: boolean; draft?: string; output?: s
     view: { machine: "pi", threadId: "t1", thread: { id: "t1", title: "work" }, items: new Map(), seq: 1 } as unknown as ThreadView,
     focus: "composer", sidebarCollapsed: true, showHidden: false, expanded: {}, toggledRows: new Set(),
     lod: "compact", overlay: null, notice: null, scrollFromBottom: 0, scrollAnchor: null,
-    drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0,
+    drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, run: null,
     diffView: opts.diff
       ? { threadId: "t1", loading: false, scroll: 0, diff: { turnId: "t1", additions: 1, deletions: 0, files: [{ path: "a.ts", additions: 1, deletions: 0, status: "M" }], patch: "diff --git a/a.ts b/a.ts\n+one\n" } }
       : null,
@@ -66,6 +66,8 @@ function mount(opts: { open: boolean; busy?: boolean; draft?: string; output?: s
     notify: () => {}, setOverlay: () => {}, isExpanded: () => true, toggleExpanded: () => {}, shutdown: () => {},
     setDiffScroll: (n: number) => { calls.diffScrolls.push(n); },
     toggleTerminal: async () => { calls.toggle++; },
+    // No `!` command runs here, so ctrl+` falls through to the shell.
+    toggleRun: () => false,
     sendTerminal: async () => { calls.sent.push(state.terminal!.draft); },
     interruptTerminal: async () => { calls.interrupt++; },
     endTerminal: async () => { calls.ended++; },

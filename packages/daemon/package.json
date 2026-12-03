@@ -23,6 +23,7 @@
     "@covey/client": "workspace:*",
     "@covey/protocol": "workspace:*",
     "@covey/web": "workspace:*",
+    "@xterm/headless": "6.0.0",
     "ws": "^8.18.0"
   }
 }

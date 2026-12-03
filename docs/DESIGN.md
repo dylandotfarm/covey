@@ -551,6 +551,64 @@ Ink's legacy parser turns a control byte into `String.fromCharCode(b + 96)` — 
 is the backtick. Both routes arrive as `` input === "`" `` with `ctrl`. The one cost is
 that a terminal with no kitty protocol sends the same NUL for ctrl+space.
 
+## A command from the composer: `!ls`
+
+A draft that starts with `!` is a command, not a message. `!ls` runs `ls` in the thread's
+directory, on the daemon's machine, and the agent hears what it printed as a turn of its
+own. The thread's shell above is for a reader who wants to work at a prompt; this is for
+one command in the middle of a conversation, and for the one program the shell cannot
+run: `!claude /login`, which is how a machine gets its Claude Code login without anybody
+opening a terminal on it.
+
+**A `!` command gets a pty.** The shell's pipes cannot run `sudo`, a `[y/N]` prompt that
+checks for a terminal, or anything that draws a screen. Node has no pty and `node-pty` is
+native, so `packages/daemon/pty/covey-pty.py` makes one with the Python standard library:
+no build step, a separate process, and nothing loaded into the daemon. It reports two
+things the daemon cannot see through pipes — how the program ended, and what the program
+does with the keyboard (`cooked`, `noecho`, `raw`) — on a pipe of its own. A machine with
+no `python3` still runs the command, through pipes, as the shell does.
+
+**The daemon keeps a screen, not a log.** `packages/daemon/src/shellRun.ts` feeds the bytes
+to `@xterm/headless`, a terminal emulator in pure JavaScript, so the text covey keeps is
+the text the reader saw: a progress bar rewritten with `\r` is the line it ended as, and a
+tool that redraws is what it drew last. That text goes into a `shell` item four times a
+second while the command runs, so every client paints it live, and the whole of it, up to
+`SHELL_OUTPUT_CHARS`, goes into the item at the end.
+
+**Covey keeps what the program showed, never the keys as such.** What the reader typed is
+kept only where the terminal showed it — an answer at a `[y/N]` prompt is on the screen —
+and three rules keep a secret off it:
+
+- `noecho` is a password prompt. The terminal shows none of the answer, so the screen
+  holds none of it, and the output is kept.
+- `raw` is a program that reads each key and draws its own screen. It can draw what the
+  reader types — a pasted token, a login code — so covey keeps none of its output, and
+  the item says `drew`. The same holds for a program that used the alternate screen,
+  which covey reads at the escape sequence and not after the chunk, because a program can
+  enter that screen and leave it inside one write.
+- What goes to the agent is built from the stored item, which `persistItem` has already
+  redacted.
+
+**The pane is the daemon's call, and the reader's to override.** `panel` goes true when
+the program needs the keyboard: `raw`, `noecho`, the alternate screen, or a cursor that
+has sat after some text for `PROMPT_STALL_MS` — a `[y/N]` prompt reads the keyboard with
+echo on, so the modes cannot tell it from a build that is thinking, and the screen can.
+The terminal client then paints the program's own screen in place of the transcript
+(`TermScreen`, the same emulator), sends every key to it as the bytes an xterm writes,
+and keeps one key for itself: ctrl+\`, which puts the screen away without ending the
+command and brings it back. esc is not that key, because esc is vim's.
+
+**The agent hears of it as a turn, and the item stands where the message would.** covey
+writes no user message for it; the `shell` item is the record, and it carries the turn it
+started. A turn that is running reads it at its next tool boundary, as a message typed
+mid-turn does. A thread that is archived or deleted ends the command and tells the agent
+nothing, because nobody is left to read it. One command runs at a time per thread: a
+second would share the reader's keyboard with the first.
+
+The page and the phone paint the item and do not run a command yet, because only a
+terminal can show a program's screen; the page refuses a `!` draft rather than send it to
+the agent as prose.
+
 ## Secrets: an environment the agent uses and never reads
 
 An agent needs credentials to do real work. Paste one into the composer and it is in the

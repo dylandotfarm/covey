@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent } from "@covey/protocol";
 import { asLod, DEFAULT_LOD, DEFAULT_PORT, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
-import { DEFAULT_FLEET, MachineClient, cleanFleet, coveyCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
+import { DEFAULT_FLEET, MachineClient, cleanFleet, coveyCommand, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
@@ -15,6 +15,7 @@ import { Frames, type FrameOptions } from "./frames.js";
 import type { ScrollAnchor } from "./scroll.js";
 import { DEFAULT_THEME, THEMES, asThemeId, setTheme, themeFor, themeId } from "./theme.js";
 import { AnsiLog } from "./ansi.js";
+import { TermScreen } from "./termScreen.js";
 import { TERMINAL_HISTORY, TERMINAL_ROWS, echoLine } from "./shell.js";
 
 /**
@@ -358,6 +359,27 @@ export interface AppState {
     /** The shell ended, so the panel says so instead of taking a command. */
     ended: boolean;
   } | null;
+
+  /**
+   * The `!` command this client started and that still runs: its live screen.
+   *
+   * The item on the thread is what every client paints; this is the stream
+   * of bytes behind it, which only a terminal can show. `screen` is mutated
+   * and `gen` is what React watches, the rule `terminal.log` follows.
+   * `shown` is the reader's own choice, and `null` follows the daemon's
+   * `panel` — so a password prompt takes the pane by itself, and ctrl+`
+   * puts it away or brings it back.
+   */
+  run: {
+    machine: string;
+    threadId: string;
+    terminalId: string;
+    itemId: string;
+    command: string;
+    screen: TermScreen;
+    gen: number;
+    shown: boolean | null;
+  } | null;
   /** Threads that changed state while not on screen: `${machine}:${threadId}` → reason. */
   attention: Map<string, "approval" | "done" | "error">;
   /** Mouse text selection, scoped to one pane. */
@@ -479,13 +501,34 @@ export { threadIsBusy };
  * still the order, and it puts the shell over the diff because the shell is
  * the pane that takes typing.
  */
-export type Pane = "overlay" | "terminal" | "diff" | "summary" | "transcript";
+export type Pane = "overlay" | "run" | "terminal" | "diff" | "summary" | "transcript";
 
-export function paneOf(state: Pick<AppState, "overlay" | "terminal" | "diffView">, summary: boolean): Pane {
+export function paneOf(state: Pick<AppState, "overlay" | "terminal" | "diffView"> & Partial<Pick<AppState, "run" | "view">>, summary: boolean): Pane {
   if (state.overlay) return "overlay";
+  // Over the shell, because a program waiting at a password prompt is the
+  // one pane that cannot wait for the reader to find it.
+  if (runShown(state)) return "run";
   if (state.terminal?.open) return "terminal";
   if (state.diffView) return "diff";
   return summary ? "summary" : "transcript";
+}
+
+/**
+ * Whether the `!` command's screen holds the pane: the command still runs,
+ * in the thread on screen, and either the reader asked for it or the daemon
+ * says the program needs it.
+ */
+export function runShown(state: Partial<Pick<AppState, "run" | "view">>): boolean {
+  const run = state.run;
+  if (!run || !state.view || state.view.threadId !== run.threadId || state.view.machine !== run.machine) return false;
+  const item = state.view.items.get(run.itemId);
+  if (item && (item.kind !== "shell" || item.status !== "running")) return false;
+  return run.shown ?? (item?.kind === "shell" && item.panel);
+}
+
+/** The screen a `!` command gets: the main pane less its padding and its one header row. */
+export function runPaneSize(mainW: number, transcriptH: number): { cols: number; rows: number } {
+  return { cols: Math.max(20, mainW - 2), rows: Math.max(2, transcriptH - 1) };
 }
 
 export function selectionBounds(s: Selection): { from: { line: number; col: number }; to: { line: number; col: number } } {
@@ -527,6 +570,8 @@ export class Store {
    */
   private termCols = 80;
   private termRows = 24;
+  private runCols = 80;
+  private runRows = 24;
   private config: TuiConfig;
   private noticeTimer: NodeJS.Timeout | null = null;
 
@@ -564,7 +609,7 @@ export class Store {
       showHidden: this.config.prefs.showHidden ?? false,
       expanded: this.config.prefs.expanded ?? {}, toggledRows: new Set(),
       lod: startingLod(this.config.prefs), overlay: null, notice: null,
-      scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, attention: new Map(),
+      scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, run: null, attention: new Map(),
       selection: null, relaunch: null,
       clientBuild: opts.build ?? null, clientStale: false,
     };
@@ -1728,13 +1773,16 @@ export class Store {
     }
   }
 
-  async sendTurn(text: string) {
+  /** `size` is the pane a `!` command's screen would take; see `runPaneSize`. */
+  async sendTurn(text: string, size?: { cols: number; rows: number }) {
     const v = this.state.view;
     const client = v && this.clients.get(v.machine);
     if (!v || !client) return;
     // A covey command is the client's own work and never reaches the agent.
     const own = coveyCommand(text);
     if (own) return this.runCoveyCommand(own.name);
+    const shell = shellCommand(text);
+    if (shell !== null) return this.runShell(shell, size);
     // The tag in the text is the file. Whatever lost its tag does not go.
     const kept = this.syncAttachments(v.threadId, text);
     // A chip for a file that did not attach is text in the draft and nothing
@@ -2004,6 +2052,7 @@ export class Store {
    * reader's keyboard spent on output they cannot read that fast anyway.
    */
   private applyTerminal(terminalId: string, ev: TerminalEvent) {
+    if (this.state.run?.terminalId === terminalId) return this.applyRun(ev);
     const term = this.state.terminal;
     if (!term || term.terminalId !== terminalId) return;
     switch (ev.kind) {
@@ -2020,6 +2069,88 @@ export class Store {
         return;
       }
     }
+  }
+
+  // ---- a `!` command from the composer ---------------------------------------
+
+  /**
+   * Run `!command` in the thread's directory, on the daemon's machine.
+   *
+   * The daemon records it as a `shell` item and streams its bytes here. The
+   * screen is sized to the pane it would take, so a program that draws one
+   * fits it from its first frame.
+   */
+  private async runShell(command: string, size?: { cols: number; rows: number }) {
+    const v = this.state.view;
+    const client = v && this.clients.get(v.machine);
+    if (!v || !client) return;
+    if (!command) { this.notify("write a command after the !", "warning"); return; }
+    if (size) { this.runCols = size.cols; this.runRows = size.rows; }
+    try {
+      const r = await client.rpc("shell.run", { threadId: v.threadId, command, cols: this.runCols, rows: this.runRows });
+      this.set({
+        run: {
+          machine: v.machine, threadId: v.threadId, terminalId: r.terminalId, itemId: r.itemId, command,
+          screen: new TermScreen(this.runCols, this.runRows), gen: 0, shown: null,
+        },
+        scrollFromBottom: 0, scrollAnchor: null,
+      });
+    } catch (e) { this.notify(`!${command}: ${(e as Error).message}`, "error"); }
+  }
+
+  /** One thing the `!` command wrote, or its end. */
+  private applyRun(ev: TerminalEvent) {
+    const run = this.state.run!;
+    if (ev.kind === "output") {
+      run.screen.write(ev.data, () => {
+        const now = this.state.run;
+        if (now?.terminalId === run.terminalId) this.setFromMachine({ run: { ...now, gen: now.gen + 1 } });
+      });
+      return;
+    }
+    // The item says how it ended; the transcript is back the moment it does.
+    if (ev.kind === "exit") this.setFromMachine({ run: null });
+  }
+
+  /**
+   * ctrl+` while a `!` command runs: put its screen away, or bring it back.
+   * Returns false when there is no command here, so the key opens the shell.
+   */
+  toggleRun(): boolean {
+    const run = this.state.run;
+    const v = this.state.view;
+    if (!run || v?.threadId !== run.threadId || v.machine !== run.machine) return false;
+    // The item says it ended, and no exit event will come: the daemon that ran
+    // it restarted. Let go of the screen, and let the key open the shell.
+    const item = v.items.get(run.itemId);
+    if (item && (item.kind !== "shell" || item.status !== "running")) { this.set({ run: null }); return false; }
+    this.set({ run: { ...run, shown: !runShown(this.state) }, ...(this.state.terminal?.open ? { terminal: { ...this.state.terminal, open: false } } : {}) });
+    return true;
+  }
+
+  /** Keys for the program, exactly as a terminal would send them. */
+  runInput(data: string) {
+    const run = this.state.run;
+    const client = run && this.clients.get(run.machine);
+    if (!run || !client || !data) return;
+    client.rpc("terminal.input", { terminalId: run.terminalId, data }).catch((e: Error) => this.notify(`!${run.command}: ${e.message}`, "error"));
+  }
+
+  /**
+   * The size of the pane a `!` command's screen would take. Told on every
+   * layout, and passed on to a running program, which reads it as a
+   * terminal window resized — the kernel sends it SIGWINCH.
+   */
+  setRunSize(cols: number, rows: number) {
+    if (cols === this.runCols && rows === this.runRows) return;
+    this.runCols = cols;
+    this.runRows = rows;
+    const run = this.state.run;
+    const client = run && this.clients.get(run.machine);
+    if (!run || !client) return;
+    run.screen.resize(cols, rows);
+    this.set({ run: { ...run, gen: run.gen + 1 } });
+    client.rpc("terminal.resize", { terminalId: run.terminalId, cols, rows }).catch(() => { /* it ended, and says so itself */ });
   }
 
   async cancelQueued(turnId: string) {
