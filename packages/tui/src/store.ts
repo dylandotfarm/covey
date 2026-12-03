@@ -778,13 +778,9 @@ export class Store {
       },
       machineClaudeInstall: (run) => {
         ms.claudeInstall = run;
-        // The restart step is the drop that follows, so the client has to be
-        // told before it happens — the same reason `machineUpdate` does it.
-        const restarting = run.steps.find((st) => st.name === "restart");
-        if (restarting?.status === "running" || restarting?.status === "ok") { ms.restarting = true; client.expectRestart(); }
         const who = ms.info?.name ?? ms.key;
-        if (run.state === "failed") this.notify(`${who}: ${run.error ?? "could not change Claude Code"}`, "error");
-        else if (run.state === "succeeded") this.notify(`${who}: now runs Claude Code ${run.installed?.claude ?? "as asked"}`, "success");
+        if (run.state === "failed") this.notify(`${who}: ${run.error ?? "claude update failed"}`, "error");
+        else if (run.state === "succeeded") this.notify(`${who}: Claude Code ${run.version ?? "updated"} from the next session on`, "success");
         this.touchFromMachine();
       },
     }, this.clientOpts);
@@ -1736,38 +1732,44 @@ export class Store {
   }
 
   /**
-   * Run a different Claude Code on that machine from now on.
-   *
-   * `version` is `null` for the one that daemon's own lockfile pins,
-   * `CLAUDE_SYSTEM` for the `claude` on its PATH, or an exact Agent SDK
-   * version. The daemon installs, verifies and restarts; progress arrives as
-   * pushes, so this answers as soon as the run has started.
-   *
-   * The budget is the daemon's own: a cold pnpm store makes the install a
-   * 223 MB download, which is minutes and not the default minute.
+   * Run this `claude` on that machine from the next session on: a path, or
+   * `null` for the first one the daemon finds. No restart.
    */
-  async setClaudeVersion(machine: string, version: string | null) {
+  async setClaudePath(machine: string, path: string | null): Promise<ClaudeInstall | null> {
+    const client = this.clients.get(machine);
+    const ms = this.state.machines.get(machine);
+    if (!client || !ms) return null;
+    try {
+      const install = await client.rpc("machine.setClaude", { path });
+      if (ms.info) ms.info = { ...ms.info, claudeInstall: install, ...(install.version ? { claudeCodeVersion: install.version } : {}) };
+      this.touch();
+      return install;
+    } catch (e) { this.notify(this.machineError(machine, e), "error"); return null; }
+  }
+
+  /**
+   * Run `claude update` on that machine. Progress arrives as pushes, so this
+   * answers as soon as the run has started.
+   */
+  async updateClaude(machine: string) {
     const client = this.clients.get(machine);
     const ms = this.state.machines.get(machine);
     if (!client || !ms) return;
     try {
-      ms.claudeInstall = await client.rpc("machine.setClaude", { version }, 10 * 60_000);
-      this.touch();
-    } catch (e: any) { this.notify(this.machineError(machine, e), "error"); }
+      ms.claudeInstall = await client.rpc("machine.updateClaude", {});
+      this.setOverlay({ kind: "update", machine, claude: true });
+    } catch (e) { this.notify(this.machineError(machine, e), "error"); }
   }
 
   /**
-   * What Claude Code versions that machine could run.
-   *
-   * Asked when the picker opens and never on a timer: a machine whose control
-   * panel nobody opens must not poll npm. The daemon caches the answer, so
-   * opening the row twice costs one read.
+   * Every `claude` on that machine, with its version. Asked when the picker
+   * opens, because each version is a process the daemon runs.
    */
-  async claudeVersions(machine: string, refresh = false): Promise<ClaudeInstall | null> {
+  async claudeVersions(machine: string): Promise<ClaudeInstall | null> {
     const client = this.clients.get(machine);
     if (!client) return null;
-    try { return await client.rpc("machine.claudeVersions", refresh ? { refresh: true } : {}); }
-    catch (e: any) { this.notify(this.machineError(machine, e), "error"); return null; }
+    try { return await client.rpc("machine.claudeVersions", {}); }
+    catch (e) { this.notify(this.machineError(machine, e), "error"); return null; }
   }
 
   /** Restart the daemon without updating. The client reconnects on its own. */

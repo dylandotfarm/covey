@@ -252,8 +252,8 @@ Claude Code to, in `auth.ts` and the engine.
    one starts a new process instead.
 
    The window is `EXPIRY_MARGIN_MS`, and it is not a number covey chose. Claude Code refreshes
-   the store when, and only when, `Date.now() + 300000 >= expiresAt` — read out of the Claude
-   Code the SDK ships, 2.1.280. Ask earlier and the process answers without rotating anything;
+   the store when, and only when, `Date.now() + 300000 >= expiresAt` — read out of Claude
+   Code 2.1.280. Ask earlier and the process answers without rotating anything;
    ask later and the token is already dead. So five minutes is both the soonest a refresh can
    be had and the least life worth giving a session that cannot refresh, and it moves only
    when that number in Claude Code moves.
@@ -264,17 +264,10 @@ Claude Code to, in `auth.ts` and the engine.
    tools, no transcript, one word from the cheapest model. That process holds the refresh
    token, refreshes the pair, and saves it where every later session reads it, exactly as
    under `claude -p`. Ten threads that fail at once wait on one refresh.
-4. **It refreshes ahead of the expiry, when that costs nobody anything.** A refresh takes a
-   process and a second or two, and left to rule 3 that wait lands on whoever types first
-   after the token runs out. So the sweep does it instead (`refreshAhead`), on one condition:
-   the daemon holds **no live session at all**. A refresh is a rotation and a rotation revokes
-   what every live session holds, which covers the two cases covey must never break — a busy
-   session, whose turn the rotation would end, and a session covey started fresh, which reads
-   the real store and refreshes for itself and would be revoked for nothing. By then the
-   resumed sessions are already gone: rule 2 ran first, and the window that makes a refresh
-   due is the window that makes their copy spent. A refresh ahead of the expiry that fails is
-   a line in the log and is not tried again for half an hour, because a dead refresh token
-   fails every time and must not become a process every thirty seconds.
+4. **It does not refresh ahead of the expiry.** Covey recovers from an expired token after
+   a failure; it does not manage the token's life. A refresh is a rotation, and a rotation
+   revokes what every live session holds, so a refresh nobody asked for is one more way to
+   end a turn (#245).
 5. **It stops the processes that hold the dead token.** The thread that failed loses its
    session at once. Every session that owes nobody an answer goes with it, because they hold
    the same token. A busy session stays: to kill a turn in flight costs more than the failure
@@ -1572,16 +1565,15 @@ from last week and another runs today's. So the daemon asks the Claude Code it r
 the CLI, answers `supportedModels()` from the handshake, and aborts. It runs no turn and
 spends no tokens, and it takes about a third of a second.
 
-**Which Claude Code that is.** Not the `claude` on the PATH. The Agent SDK ships its own
-binary and spawns it unless a caller sets `pathToClaudeCodeExecutable`, and covey never
-does, so the Claude Code covey runs is the one inside `@anthropic-ai/claude-agent-sdk`:
-SDK `0.3.N` carries Claude Code `2.1.N`. That is the version `MachineInfo.claudeCodeVersion`
-reports, and it is the point of reading the list from it rather than from a constant — the
-picker offers exactly what a session on that machine can run, and a machine whose daemon
-runs an older build says so. A new model therefore reaches covey through the SDK
-dependency, which is why that package is the one exception to the seven-day age rule
+**Which Claude Code that is.** The `claude` the user installed (#245). Covey sets
+`pathToClaudeCodeExecutable` on every query (`sdk.ts`) and installs none of the SDK's
+platform binaries, so the version `MachineInfo.claudeCodeVersion` reports is the user's,
+and `claude update` reaches covey at the next session. That is the point of reading the
+list from it rather than from a constant: the picker offers exactly what a session on that
+machine can run. The SDK is still the one exception to the seven-day age rule
 (`minimumReleaseAgeExclude` in pnpm-workspace.yaml, and the matching `EXEMPT` in
-`scripts/pkg-age.mjs`).
+`scripts/pkg-age.mjs`), because an SDK a week behind the CLI it drives is the likeliest
+to meet a message it does not know.
 
 The answer is Claude Code's own list, the account's plan already accounted for. It reaches
 clients on `MachineInfo.models`, so both of them have it without asking, and the read
@@ -1599,9 +1591,8 @@ Three rules make it hold up:
   covers is shown as itself: it is what the thread really runs.
 - **Read the list again when a session reports a Claude Code that is not the one the
   machine knows** (`onSessionInit`). It is the one signal that costs nothing. This is why
-  `detectClaudeVersion` reads the SDK's manifest and not `claude --version`: a start-up
-  version from the PATH disagrees with the one every session reports, and the re-read then
-  fires once per daemon start for nothing.
+  the version is read again there: `claude update` moves it under a running daemon, and
+  the warning for a version outside the range the SDK was tested with moves with it.
 
 `KNOWN_MODELS` in the protocol is the fallback, for a daemon too old to send a list and for
 the moment before the first read answers. It is aliases for the same reason.

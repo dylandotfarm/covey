@@ -874,11 +874,10 @@
   `EXPIRY_MARGIN_MS` is five minutes because Claude Code refreshes inside
   `Date.now() + 300000 >= expiresAt` and nowhere else: ask earlier and it rotates nothing, so
   never widen that window to win more life. covey reads those last five minutes as gone — it
-  releases a resumed session there rather than hand a reader the end of a token — and the
-  sweep refreshes there *ahead* of a reader (`refreshAhead`), on the one condition that the
-  daemon holds no live session at all. That condition is the whole safety of it: a rotation
-  revokes every live token, so a busy turn would end and a fresh session, which refreshes for
-  itself, would be revoked for nothing. Every refresh covey makes is a rotation, so
+  releases a resumed session there rather than hand a reader the end of a token. Covey
+  recovers from an expired token after a failure and does **not** manage the token's life:
+  nothing refreshes on a timer, because a rotation revokes every live token, and a refresh
+  nobody asked for is one more way to end a turn (#245). Every refresh covey makes is a rotation, so
   `refreshStore` records the stamp it leaves, inside the promise the callers share, and
   `watchRotation` stands aside while one runs. Read that stamp anywhere else and the watch
   cycles the sessions holding the *new* token (#151). And a process that writes is a process
@@ -897,60 +896,39 @@
   tree read after the agent started would be a diff that is not one. And the tail of an
   interrupted turn opens nothing (`ClaudeSession.interrupted`), or esc would leave the
   thread running.
-- **Which Claude Code a machine runs is the reader's to choose**, from its control
-  panel. Covey never runs the `claude` on the PATH: the SDK spawns its own bundled
-  binary, so the version every session reports is the one `pnpm-lock.yaml` pins, and
-  `claude update` in a terminal moves nothing — which a reader met as a 400, with a
-  model their own Claude Code knew and every thread refusing it. The bump cannot be a
-  checkout edit: a machine update is `git pull --ff-only`, so a dependency covey wrote
-  in place would break the button above it with `the checkout has uncommitted changes`.
-  So a chosen version is a **pnpm project of its own under the daemon's data directory**
-  (`claudeInstall.ts`), as `mobile/` is a workspace of its own, and it carries its own
-  `pnpm-workspace.yaml` because pnpm *writes* a `minimumReleaseAgeExclude` entry to the
-  nearest one and the nearest one must never be the checkout's. `minimum-release-age=0`
-  there is the same excuse this package already has in `pnpm-workspace.yaml` and
-  `scripts/pkg-age.mjs`: a model ships with a Claude Code, and a week-old pin cannot run
-  it. Three sources (`ClaudeSource`) and the first is the floor — `lockfile` is on every
-  machine, needs no network, and is what covey falls back to; `managed` is a version a
-  reader picked; `system` is `pathToClaudeCodeExecutable` pointed at the PATH's own
-  `claude`, which is covey's SDK JavaScript with somebody else's binary, so it is
-  offered and labelled rather than recommended. `sdk.ts` is the one place that loads the
-  SDK and so the one place that decides, with a **top-level await** — that is what keeps
-  `import { query }` ordinary in the other six modules and makes the executable override
-  impossible to forget. It never throws: an install that will not load falls back and
-  records why, because a reader must never be able to pick a Claude Code that leaves a
-  machine unable to start a session. The setting is written **between verify and
-  restart** and never before, or a `claudeVersion` naming a version that failed is a
-  machine that falls back on every start with a reason nobody clears. Verifying is
-  loading it and reading its models, and **a version already on disk goes through the
-  same load** (`loadInstalled`): `entryFor` tests that `sdk.mjs` exists and nothing
-  more, so an interrupted install would otherwise be written down as the machine's
-  Claude Code and fall back on every start, with a step record saying it was verified.
-  Never a look for the platform package by path, which lives beside the *real* package
-  inside `.pnpm` and not in the top-level link, so a path check reads a working install
-  as a broken one. Each install is about 223 MB, so
-  `pruneInstalls` keeps the one in force and runs at start, when nothing holds any of
-  them. The registry is read **on demand** (`machine.claudeVersions`), never on a timer:
-  a control panel nobody opens must not make a machine poll npm. The picker's words are
-  `client/src/claudeVersions.ts`, pure and node-tested, so a terminal and a phone say the
-  same thing; a fallback names the version that went missing *and* the one running,
-  which is #132 again. `ClaudeInstall.system` is three states and not two — `undefined`
-  is "covey has not looked", which is every start, because only the picker's own
-  `machine.claudeVersions` probes the PATH, and `null` is "covey looked and there is
-  none"; paint the first as the second and the row claims what covey has not earned.
-  The TUI picker opens on what the machine already said and repaints when the registry
-  answers, so its guard is the **overlay's own identity** and never `kind === "pick"`:
-  the confirmation it raises is a pick too, and 15 seconds is long enough for a reader
-  to have pressed one of the two rows that need no registry at all. That repaint is
-  `setOverlay` and not `openPick`, which resets the cursor and the filter under them.
+- **Covey runs the `claude` the user installed**, and ships none of its own (#245). The
+  Agent SDK is the protocol covey speaks; `sdk.ts` sets `pathToClaudeCodeExecutable` on
+  every query, so no call site can forget it, and the SDK's eight platform binaries are
+  not installed at all (`ignoredOptionalDependencies` in pnpm-workspace.yaml) — so
+  `pnpm install` downloads no Claude Code and there is nothing to fall back to. Two
+  things follow and both are the point: `claude update` reaches covey at the next
+  session, so a model the user's own Claude Code knows is a model every thread knows;
+  and the work is done by the Claude Code the user installed and signed in to.
+  `claudeBinary.ts` finds it **again for every query**, by walking the PATH and then the
+  installers' places (`~/.local/bin` first, because a service manager's PATH does not
+  hold it) with `stat` and no process, so a pick, an update and a `claude` installed
+  after the daemon started all reach the next session with no restart. A machine with no
+  `claude` runs nothing and says `NO_CLAUDE`, which names the installer and
+  `!claude /login`; the query it gets fails when it is *read* and never at the call,
+  because a session reports a failure from its stream and a throw at the call would
+  leave the turn running. The control panel row is two things, `client/src/claudeVersions.ts`
+  pure and node-tested: which `claude` covey runs, when a machine has more than one
+  (`MachineSettings.claudePath`, an absolute path, `null` for the first one found — and
+  `machine.setClaude` accepts only a path covey found, so a client cannot point every
+  session at a file of its choosing), and a row that runs `claude update`
+  (`claudeUpdate.ts`, `AppBuilder`'s record, broadcast as `machine.claudeInstall`). The
+  SDK records the Claude Code it was tested with (`claudeCodeVersion` in its
+  `package.json`), and a version outside that minor line, or older than it, is a
+  warning on the row and in the log — read at start and again from every session's
+  `onSessionInit`, because `claude update` moves it under a running daemon.
 - The model picker is read from the Claude Code covey runs, not from a list covey ships:
   the daemon asks it (`packages/daemon/src/models.ts`, a query whose prompt never yields —
   no turn, no tokens, about 300 ms) and the answer rides on `MachineInfo.models`. The
-  Claude Code covey runs is the one the Agent SDK ships, *not* the `claude` on the PATH:
-  the SDK spawns its own binary unless `pathToClaudeCodeExecutable` is set and covey never
-  sets it, and SDK `0.3.N` carries Claude Code `2.1.N`. So a new model reaches covey by
-  bumping `@anthropic-ai/claude-agent-sdk` — which is the one package excused from the
-  seven-day age rule, in pnpm-workspace.yaml and in `scripts/pkg-age.mjs` both. Never add a
+  Claude Code covey runs is the user's own, so a new model reaches covey through
+  `claude update`. `@anthropic-ai/claude-agent-sdk` is still the one package excused from
+  the seven-day age rule, in pnpm-workspace.yaml and in `scripts/pkg-age.mjs` both,
+  because an SDK a week behind the CLI it drives is the likeliest to meet a message it
+  does not know. Never add a
   model to `KNOWN_MODELS`; that list is only the fallback for a daemon too old to send one.
   Store the id Claude Code gives, usually an alias (`sonnet`, `opus[1m]`), so a pinned
   thread follows the SDK; match a stored id on `resolved` too, because covey stored wire

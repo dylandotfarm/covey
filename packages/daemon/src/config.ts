@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, hostname, platform, arch, totalmem } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { DEFAULT_FLEET, cleanFleet, isDefaultFleet } from "@covey/client";
 import type { MachineSettings, PeerMachine, PermissionMode } from "@covey/protocol";
@@ -76,8 +76,8 @@ export interface DaemonConfig {
   archiveOnMerge?: boolean | null;
   /** Which fleet this machine belongs to; null = the default fleet. */
   fleet?: string | null;
-  /** Which Claude Code the sessions run; null = the one the lockfile pins. */
-  claudeVersion?: string | null;
+  /** Which `claude` the sessions run; null = the first one covey finds. */
+  claudePath?: string | null;
   /** The machines the web client dials besides this one. The TUI sets it. */
   peers?: PeerMachine[];
 }
@@ -167,7 +167,7 @@ function readConfigFile(): Record<string, unknown> {
 }
 
 /** Settings written before these fields existed simply read as "no opinion". */
-export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" | "defaultPermissionMode" | "defaultStreaming" | "sessionIdleMinutes" | "maxLiveSessions" | "webEnabled" | "archiveOnMerge" | "fleet" | "claudeVersion" | "bind">>): MachineSettings {
+export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" | "defaultPermissionMode" | "defaultStreaming" | "sessionIdleMinutes" | "maxLiveSessions" | "webEnabled" | "archiveOnMerge" | "fleet" | "claudePath" | "bind">>): MachineSettings {
   return {
     defaultModel: cfg.defaultModel ?? null,
     defaultPermissionMode: cfg.defaultPermissionMode ?? null,
@@ -196,30 +196,28 @@ export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" |
     // moved back, however many times a reader pressed the row that says it
     // moved. A fleet is set from the machine's control panel, like its name.
     fleet: fleetSetting(cfg.fleet),
-    // `null` is "the version the lockfile pins". A machine that has never had
-    // the row pressed holds no key at all; one put *back* on the lockfile's
-    // records an explicit `null`, because that is a choice the reader made and
-    // not an absence, and the two read the same way here.
-    claudeVersion: typeof cfg.claudeVersion === "string" && cfg.claudeVersion ? cfg.claudeVersion : null,
+    // `null` is "the first `claude` covey finds". Only an absolute path is a
+    // choice: a bare name would be a second PATH lookup with other rules.
+    claudePath: claudePathOf(cfg.claudePath),
     ...(cfg.bind ? { bind: cfg.bind } : {}),
   };
 }
 
 /**
- * Which Claude Code this machine runs, read straight off the file.
+ * Which `claude` this machine runs, read straight off the file.
  *
- * Its own reader because `sdk.ts` needs the answer *synchronously*, before it
- * imports the SDK, and before anything has built a `DaemonConfig`.
+ * Its own reader because `sdk.ts` asks on every query, so a pick on the
+ * control panel reaches the next session with no restart.
  *
- * No environment escape, unlike the session limits beside it, and for
- * `fleet`'s reason: `null` is a real value here — it is how "the version the
- * lockfile pins" is written — so `cfg.x ?? process.env.X` would mean a machine
- * started with one named in its environment could never be put back on the
- * lockfile's, however many times a reader pressed the row that says it moved.
+ * No environment escape, for `fleet`'s reason: `null` is a real value here,
+ * and `cfg.x ?? process.env.X` would make it one a reader could not set.
  */
-export function claudeVersionSetting(): string | null {
-  const v = readConfigFile()["claudeVersion"];
-  return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+export function claudePathSetting(): string | null {
+  try { return claudePathOf(readConfigFile()["claudePath"]); } catch { return null; }
+}
+
+function claudePathOf(v: unknown): string | null {
+  return typeof v === "string" && isAbsolute(v.trim()) ? v.trim() : null;
 }
 
 /** A whole number from the environment, or null when it is absent or not one. */

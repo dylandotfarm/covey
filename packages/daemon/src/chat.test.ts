@@ -21,7 +21,7 @@ import { Db } from "./db.js";
 import { Engine, EngineError } from "./engine.js";
 import { startServer } from "./server.js";
 import { Updater } from "./update.js";
-import { ClaudeSwitcher } from "./claudeSwitch.js";
+import { ClaudeUpdater } from "./claudeUpdate.js";
 import { AppBuilder } from "./appBuild.js";
 import { COVEY_CHAT_PREAMBLE, COVEY_LOCAL_PREAMBLE, preambleFor } from "./plugin.js";
 import { describeDestructive } from "./chat.js";
@@ -89,7 +89,7 @@ async function socket(engine: Engine, t: { after(fn: () => void): void }) {
   const port = await freePort();
   const server = await startServer({
     config: { machineId: "m1", name: "test", token: "t", port, bind: "loopback", createdAt: "2026-01-01T00:00:00Z" } as DaemonConfig,
-    engine, updater: new Updater("m1", () => {}), builder: new AppBuilder("m1", () => {}), claude: new ClaudeSwitcher("m1", () => {}), host: "127.0.0.1", log: () => {},
+    engine, updater: new Updater("m1", () => {}), builder: new AppBuilder("m1", () => {}), claude: new ClaudeUpdater("m1", () => {}), host: "127.0.0.1", log: () => {},
   });
   t.after(() => server.close());
   return async () => {

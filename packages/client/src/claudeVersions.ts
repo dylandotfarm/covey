@@ -1,45 +1,24 @@
-import { CLAUDE_SYSTEM, type ClaudeInstall, type ClaudeRelease } from "@covey/protocol";
+import type { ClaudeInstall } from "@covey/protocol";
 
 /**
- * Which Claude Code a machine runs, said in a way a reader can act on.
+ * Which `claude` a machine runs, said in a way a reader can act on.
  *
- * A covey session never runs the `claude` on the machine's PATH: the Agent SDK
- * spawns its own bundled binary, and SDK `0.3.N` carries Claude Code `2.1.N`.
- * So the version every thread reports is the one the daemon's own dependency
- * pins, and a reader who ran `claude update` in a terminal changed nothing —
- * which they found out as a 400 from the API, with a model their own Claude
- * Code knew and every covey thread refused.
+ * Covey runs the Claude Code the user installed. So the picker is two things:
+ * which `claude` covey runs, when a machine has more than one, and a row that
+ * runs `claude update` with the one in force.
  *
- * This is the list that fixes it. Three kinds of choice, and they are not
- * interchangeable:
- *
- * - **the one the lockfile pins**, which every machine has, needs no network,
- *   and is what covey falls back to. It is first because it is the way back:
- *   a reader who picked badly has one row to press, and it always works.
- * - **a version covey installs**, under the daemon's own data directory, so
- *   nothing touches the checkout and the machine's own update still works.
- * - **this machine's `claude`**, which pairs covey's SDK with somebody else's
- *   binary. Offered because a reader asked for it, and labelled rather than
- *   recommended: the two ship as a pair, and `claude update` then moves what
- *   every thread on the machine runs without covey hearing about it.
- *
- * Pure, and every client reads it: the TUI's machine control panel, the web
- * client's machine sheet and the phone's settings all offer one list, so the
- * same setting has the same words in a terminal and on a phone. Three copies
- * is what `hiddenPanel` was before it moved here, and they had drifted.
+ * Pure, and every client reads it, so the same setting has the same words in
+ * a terminal and on a phone.
  */
 
 /**
- * One row of the picker. `id` is what goes to `machine.setClaude`, with `""`
- * for the lockfile's version — the empty id every covey picker uses for "the
- * default" — so a client maps one choice to one command and reads nothing.
+ * One row of the picker. `id` is `""` for "the first `claude` covey finds",
+ * `CLAUDE_UPDATE` for the update row, and otherwise the path that goes to
+ * `machine.setClaude`.
  *
- * `hint` stays a description of the choice even when the choice is the one in
- * force; each client writes "current" its own way, as the session-limit
- * pickers do. `pickable` is false for a row that cannot be chosen, which is
- * only ever the system row on a machine with no `claude`: it is shown rather
- * than hidden, because a reader looking for that row needs to be told it is
- * not there instead of wondering where it went.
+ * `pickable` is false for a row that cannot be chosen: the update row on a
+ * machine with no `claude`. It is shown rather than hidden, so a reader is
+ * told why it does nothing.
  */
 export interface ClaudeChoice {
   id: string;
@@ -49,145 +28,81 @@ export interface ClaudeChoice {
   pickable: boolean;
 }
 
-/** The id `machine.setClaude` wants for a row: `null` for the lockfile's. */
+/** The id of the row that runs `claude update`. A path always starts with `/`. */
+export const CLAUDE_UPDATE = "update";
+
+/** The path `machine.setClaude` wants for a row: `null` for the first one found. */
 export function claudeValue(id: string): string | null {
   return id === "" ? null : id;
 }
 
-/** `2.1.325`, or the SDK version when covey cannot name the Claude Code. */
-export function releaseLabel(r: ClaudeRelease): string {
-  return r.exact || r.claude !== r.sdk ? r.claude : `sdk ${r.sdk}`;
-}
-
-/** `today`, `yesterday`, `5 days ago`. Absent dates say nothing at all. */
-export function ageLabel(iso: string | undefined, now = Date.now()): string {
-  if (!iso) return "";
-  const days = Math.floor((now - Date.parse(iso)) / 86_400_000);
-  if (!Number.isFinite(days) || days < 0) return "";
-  if (days === 0) return "today";
-  if (days === 1) return "yesterday";
-  return `${days} days ago`;
-}
-
 /**
- * What the control panel's own row says now.
- *
- * The source is named every time, because the number alone is what misled a
- * reader in the first place: `2.1.280` looks like a fact about the machine and
- * is really a fact about one dependency.
+ * What the control panel's own row says now: the version and where it is,
+ * or that there is none.
  */
 export function claudeValueLabel(install?: ClaudeInstall): string {
   if (!install) return "unknown";
-  const v = install.version ?? "unknown";
-  const where = install.source === "lockfile" ? "covey's own" : install.source === "system" ? "this machine's" : "installed by covey";
-  return `${v} (${where})`;
+  if (!install.path) return "none on this machine";
+  return `${install.version ?? "version unknown"} (${install.path})`;
 }
 
 /**
- * The warning a fallback deserves, or null.
- *
- * `requested` is only set when the setting asked for something covey is not
- * running, and the reader has to be told *which* version went missing as well
- * as which one they got — one word for two facts is what made a screenshot
- * read as "unreadable" for weeks (#132).
+ * The warning the panel row carries, or null: no `claude`, a pick that is
+ * gone, or a version outside the range covey was tested with. Each says what
+ * to do, because the reader cannot fix what the row does not name (#132).
  */
 export function claudeNotice(install?: ClaudeInstall): string | null {
-  if (!install?.requested) return null;
-  const asked = install.requested === CLAUDE_SYSTEM ? "this machine's own claude" : `sdk ${install.requested}`;
-  return `${asked}: ${install.reason ?? "not available"} — running ${install.version ?? "the built-in Claude Code"} instead`;
+  if (!install) return null;
+  return install.reason ?? install.warning ?? null;
 }
 
 /**
  * The picker.
  *
- * The order is the reader's: the way back first, then the newest, then their
- * own, then the recent few. A version that would appear twice appears once —
- * the newest release is also the first of the recent list, and two rows that
- * do the same thing is a reader wondering what the difference is.
+ * The default first, then every other `claude` on the machine, then the
+ * update. The first one found is not offered twice: as the default it already
+ * has its row.
  */
-export function claudeChoices(install?: ClaudeInstall, now = Date.now()): ClaudeChoice[] {
+export function claudeChoices(install?: ClaudeInstall): ClaudeChoice[] {
   if (!install) return [];
   const rows: ClaudeChoice[] = [];
-  const seen = new Set<string>();
+  // `found` is absent until a client asks; the `claude` in force is then the
+  // first one found only when nobody picked it.
+  const found = install.found ?? [];
+  const first = found[0] ?? (!install.chosen && install.path ? { path: install.path, version: install.version } : undefined);
+  const withVersion = (b: { path: string; version: string | null }) => `${b.path}${b.version ? ` (${b.version})` : ""}`;
+  const unread = install.found === undefined;
 
-  // 1. The lockfile's. Always offered, always works, and marked when in force.
   rows.push({
     id: "",
-    label: install.lockfile ? `Covey's own (${releaseLabel(install.lockfile)})` : "Covey's own",
-    hint: "the version this covey was built with",
-    current: install.source === "lockfile",
-    pickable: true,
+    label: first ? `First found: ${withVersion(first)}` : unread ? "The first `claude` covey finds" : "First found: none",
+    hint: first || unread ? "the PATH, then the installer's places" : "no `claude` on this machine",
+    // A pick that is also the first one found runs the same file, so this
+    // row stands for it rather than a second row with the same path.
+    current: !!install.path && (!install.chosen || install.path === first?.path),
+    pickable: !!first || unread,
   });
-
-  // 2. The newest the registry offers. Absent until covey has read it, and the
-  //    caller shows `availableError` rather than an empty list.
-  const latest = install.available?.[0];
-  if (latest) {
-    seen.add(latest.sdk);
+  for (const b of found) {
+    if (b.path === first?.path) continue;
     rows.push({
-      id: latest.sdk,
-      label: `Latest (${releaseLabel(latest)})`,
-      hint: [ageLabel(latest.publishedAt, now), latest.installed ? "already here" : ""].filter(Boolean).join(" · ") || "the newest Claude Code published",
-      current: install.source === "managed" && install.sdk === latest.sdk,
+      id: b.path,
+      label: withVersion(b),
+      hint: b.version ? "" : "it would not say its version",
+      current: install.chosen && install.path === b.path,
       pickable: true,
     });
   }
-
-  // 3. This machine's own. Shown even when there is none, so the reader is
-  //    told rather than left looking for it.
-  //
-  //    Three states and not two. `undefined` is "covey has not looked" — the
-  //    machine does not probe the PATH at start, so this is what the first
-  //    paint holds while the registry read is still in flight — and painting
-  //    that as "no claude here" is a claim covey has not earned. It stays
-  //    pickable, because the daemon probes again and refuses by name when
-  //    there is really none. `null` is "covey looked and there is none".
-  const sys = install.system;
+  // A pick the list does not hold — a list not read yet — keeps a row, or
+  // nothing would be marked as current.
+  if (install.chosen && install.path && install.path !== first?.path && !rows.some((r) => r.id === install.path)) {
+    rows.push({ id: install.path, label: withVersion({ path: install.path, version: install.version }), hint: "", current: true, pickable: true });
+  }
   rows.push({
-    id: CLAUDE_SYSTEM,
-    label: sys ? `This machine's claude (${releaseLabel(sys)})` : "This machine's claude",
-    hint: sys ? "moves when you run `claude update`" : sys === null ? "no `claude` on this machine's PATH" : "",
-    current: install.source === "system",
-    pickable: sys !== null,
+    id: CLAUDE_UPDATE,
+    label: "Update Claude Code",
+    hint: install.path ? "runs `claude update`" : "no `claude` to update",
+    current: false,
+    pickable: !!install.path,
   });
-
-  // 4. The recent few, newest first, minus whatever is already above.
-  for (const r of install.available ?? []) {
-    if (seen.has(r.sdk)) continue;
-    seen.add(r.sdk);
-    rows.push({
-      id: r.sdk,
-      label: releaseLabel(r),
-      hint: [ageLabel(r.publishedAt, now), r.installed ? "already here" : ""].filter(Boolean).join(" · "),
-      current: install.source === "managed" && install.sdk === r.sdk,
-      pickable: true,
-    });
-  }
-
-  // A version the reader is running that the registry no longer lists — an
-  // older pick, or a read that failed — would otherwise vanish from its own
-  // picker, and nothing would be marked as current.
-  if (install.source === "managed" && install.sdk && !seen.has(install.sdk)) {
-    rows.push({
-      id: install.sdk,
-      label: releaseLabel({ sdk: install.sdk, claude: install.version ?? install.sdk, exact: !!install.version }),
-      hint: "already here",
-      current: true,
-      pickable: true,
-    });
-  }
   return rows;
-}
-
-/**
- * What the picker says about the registry, under the rows.
- *
- * A read that failed says so. An empty list with nothing above it reads as
- * "npm has published nothing", which is never what happened.
- */
-export function claudeListNote(install?: ClaudeInstall): string | null {
-  if (!install) return null;
-  if (install.availableError) return install.availableError;
-  if (!install.available?.length) return "covey has not read the list of versions yet";
-  return null;
 }

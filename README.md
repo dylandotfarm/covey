@@ -39,6 +39,10 @@ worktree, so they never collide, and `d` shows what a turn changed.*
 
 ## Quick start
 
+Covey runs the Claude Code you installed, so install it first and sign in once
+(`curl -fsSL https://claude.ai/install.sh | bash`, then `claude`). Your `claude update`
+reaches every covey thread at its next session.
+
 One machine, from a fresh clone:
 
 ```bash
