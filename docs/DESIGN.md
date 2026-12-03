@@ -102,7 +102,18 @@ not by the SDK's default cwd-derived key, so the key is identical on every machi
 
 ## Driving Claude
 
-`packages/daemon/src/claude.ts`. One `query()` per thread with a streaming input iterable,
+The engine talks to an agent through one interface, `AgentSession` in
+`packages/daemon/src/agentSession.ts` (#246). The session reports back through a
+`SessionSink`. A backend (`AgentBackend`) makes sessions and states what the agent can do in
+`AgentCapabilities`: resume from a transcript, report usage, take a plugin and a system
+prompt, report its models, run background tasks, and the credential and usage-limit rules.
+The engine reads each flag and takes the simpler path when it is false. For example, a backend
+that cannot resume starts each session fresh, and a refusal from a backend with no
+usage-limit rule is an ordinary failure. `engine.ts` imports the Claude backend in one place,
+`claudeBackend.ts`, to build it when it is handed no other backend. Nothing else in the
+engine names a Claude type.
+
+The Claude backend is `packages/daemon/src/claude.ts`. One `query()` per thread with a streaming input iterable,
 so successive turns reuse the subprocess. Options that matter:
 
 - `includePartialMessages`: **always true**, because the SDK takes it at start time only.
@@ -2411,8 +2422,8 @@ streaming, queueing, and diff capture.
 
 - **Windows**: paths, config dirs and the Tailscale binary lookup are in place; `git worktree`,
   signal handling and the alternate-screen escape are untested there.
-- **Other providers**: `Thread.provider` and `MachineCapabilities.providers` exist; the
-  engine currently instantiates only `ClaudeSession`.
+- **Other providers**: `Thread.provider` and `MachineCapabilities.providers` exist, and the
+  engine drives a session through `AgentSession`; Claude Code is the only backend so far.
 - **Attachments**: drag-and-drop attaches a file of any type, and `ctrl+v` attaches what the
   clipboard holds — a copied file, image bytes of any type the model takes, or text, which
   goes back through the drop parser so a copied path becomes the file it names. With shift it

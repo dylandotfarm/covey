@@ -44,8 +44,8 @@ test("an answer from Claude Code becomes the picker's rows, and its Default row 
   assert.equal(read.models[2]!.description, "Sonnet 5 · Efficient for routine tasks");
   assert.equal(read.models[2]!.resolved, "claude-sonnet-5");
   // Claude Code's "Default" is covey's "no model set", not a fifth model.
-  assert.equal(read.claudeDefault?.id, "");
-  assert.equal(read.claudeDefault?.description, "Opus 5 with 1M context · Best for everyday, complex tasks");
+  assert.equal(read.defaultModel?.id, "");
+  assert.equal(read.defaultModel?.description, "Opus 5 with 1M context · Best for everyday, complex tasks");
   assert.ok(!read.models.some((m) => m.id === ""), "and it is not offered twice");
 });
 
