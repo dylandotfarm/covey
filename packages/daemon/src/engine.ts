@@ -3019,9 +3019,13 @@ export class Engine {
    * Record a `!` command as closed, for a daemon that stopped under it. Its
    * process went with that daemon, so it reads as a hang-up, which is what it
    * was. The agent is not told: the turn would arrive with no reader behind it.
+   *
+   * Through `persistItem` and never `db.putItem`: the event log is what a
+   * client that reconnects replays, and a row changed outside it is a block
+   * every open client goes on painting as running.
    */
   private endShellItem(item: ShellRunItem) {
-    this.db.putItem({ ...item, status: "done", exitCode: null, signal: "SIGHUP", terminalId: null, updatedAt: new Date().toISOString() });
+    this.persistItem({ ...item, status: "done", exitCode: null, signal: "SIGHUP", terminalId: null, updatedAt: new Date().toISOString() });
   }
 
   /** What a `!` command has written so far, for a client that attaches late. */

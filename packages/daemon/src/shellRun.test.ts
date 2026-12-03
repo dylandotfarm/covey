@@ -244,10 +244,14 @@ test("a daemon that stops under a ! command writes it as closed, and tells the a
   const s = setup();
   t.after(s.cleanup);
   s.engine.shellRun({ threadId: "t1", command: "sleep 30" });
+  const before = s.db.threadSeq("t1");
   s.restart();
   await settle();
   const item = s.shells()[0]!;
   assert.equal(item.status, "done");
+  // What a client that reconnects is sent: the log, not the row.
+  const told = s.db.threadEventsAfter("t1", before)!.find((e) => e.kind === "item.upserted" && e.item.id === item.id);
+  assert.ok(told && told.kind === "item.upserted" && told.item.kind === "shell" && told.item.status === "done");
   assert.equal(item.signal, "SIGHUP");
   assert.equal(item.terminalId, null);
   assert.equal(s.cli.sent.length, 0);
@@ -262,8 +266,11 @@ test("a daemon that starts finds a ! command still recorded as running, and clos
     kind: "shell", command: "claude", cwd: "/", status: "running", exitCode: null, signal: null,
     terminalId: "gone", panel: true, drew: true, output: null,
   } as ShellRunItem);
+  const before = s.db.threadSeq("t1");
   s.restart();
   const item = s.shells().find((i) => i.id === "sh:lost")!;
+  const told = s.db.threadEventsAfter("t1", before)!.find((e) => e.kind === "item.upserted" && e.item.id === "sh:lost");
+  assert.ok(told && told.kind === "item.upserted" && told.item.kind === "shell" && told.item.status === "done");
   assert.equal(item.status, "done");
   assert.equal(item.terminalId, null);
   assert.equal(item.signal, "SIGHUP");
