@@ -15,15 +15,33 @@
  * A delete waits on the reader: the daemon puts an approval in the chat's
  * conversation and answers when the reader does.
  *
- * Everything here acts on this machine, the one the chat runs on. Another
- * machine's daemon holds its own key and has never heard of this one.
+ * A verb acts on the machine the chat runs on, or with `--on <machine>` on
+ * another machine of the chat's fleet. The chat is one per fleet, so its
+ * admin work must not stop at the machine it happens to run on. No daemon
+ * dials another for this: the CLI is a client, as it is for `covey threads`,
+ * so it asks its own daemon for the fleet (`machine.access`) and dials the
+ * machine it was told to. Two rules hold that route:
+ *
+ *  - **The tier is still asked here first.** `admin.check` on this machine
+ *    decides whether the command runs at all, so an ordinary thread is refused
+ *    by name for `--on` as it is without it. The other machine sees an
+ *    ordinary client with the fleet's token — which may already send every
+ *    command there, so the key would gate nothing that it does not.
+ *  - **A delete is asked here.** The reader is in this conversation, so the
+ *    approval goes in it (`admin.ask`), and the delete goes to the other
+ *    machine only once the reader says yes.
  *
  * `parseAdminArgs` and `adminCommands` are pure, so a test proves what each
  * spelling sends without a daemon.
  */
 import { readFileSync } from "node:fs";
-import { PROTOCOL_VERSION, isChatProject, secretKeyError, type Command, type Project, type Thread } from "@covey/protocol";
+import { describeDestructive, fleetKey, fleetOf } from "@covey/client";
+import {
+  ADMIN_DESTRUCTIVE, PROTOCOL_VERSION, isChatProject, secretKeyError,
+  type Command, type MachineInfo, type PeerMachine, type Project, type Thread,
+} from "@covey/protocol";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
+import { PEER_BUDGET_MS, withToken } from "./threads.js";
 
 /** The name this command gives at `hello`. The daemon records it on what the chat makes. */
 export const ADMIN_CLIENT = "covey chat";
@@ -32,8 +50,15 @@ export const ADMIN_CLIENT = "covey chat";
 export type AdminScope = { project: string } | { thread: string } | { machine: true };
 
 /** What one `covey admin …` asks for. Projects and threads are named as the agent typed them. */
-export type AdminRequest =
+export type AdminRequest = AdminVerb & {
+  /** Another machine of the fleet to act on, by its name. Absent for this machine. */
+  on?: string;
+};
+
+/** One verb of `covey admin`, wherever it acts. */
+export type AdminVerb =
   | { kind: "projects" }
+  | { kind: "machines" }
   | { kind: "project.create"; local?: string; url?: string; base?: string; title?: string }
   | { kind: "project.archive"; project: string; archived: boolean }
   | { kind: "project.rename"; project: string; title: string }
@@ -46,10 +71,12 @@ export type AdminRequest =
   | { kind: "model"; model: string | null; scope: AdminScope }
   | { kind: "secret"; key: string; value: string | null; scope: { project: string } | { thread: string } };
 
-export const ADMIN_USAGE = `From the covey chat only. Each acts on this machine; a project or a thread is named
-by as much of its id as names one, or a project by its title.
+export const ADMIN_USAGE = `From the covey chat only. Each acts on this machine, or with --on <machine> on another
+machine of the fleet. A project or a thread is named by as much of its id as names one,
+or a project by its title.
 
-  covey admin projects       every project on this machine, with its id
+  covey admin machines       every machine of the fleet, and whether it answers
+  covey admin projects       every project on the machine, with its id
   covey admin project create --local <name> [--title T]
   covey admin project create --url <url> [--base <branch>] [--title T]
                              a local project, or a clone of a repository
@@ -71,10 +98,11 @@ by as much of its id as names one, or a project by its title.
                              the value comes from a variable or from stdin, and never from
                              the command line, which the transcript keeps
 
+Put --on <machine> on any of these to act on that machine: covey admin --on box projects.
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--port"]);
+const VALUE_FLAGS = new Set(["--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--port", "--on"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -128,9 +156,22 @@ export function parseAdminArgs(
 ): { request: AdminRequest } | { error: string } {
   const read = readWords(argv);
   if ("error" in read) return read;
-  const { words, flags } = read;
+  const verb = parseVerb(read.words, read.flags, io);
+  if ("error" in verb) return verb;
+  const on = str(read.flags, "--on");
+  if (on === undefined) return verb;
+  if (verb.request.kind === "machines") return { error: "covey admin machines lists every machine of the fleet, so it takes no --on" };
+  return { request: { ...verb.request, on } };
+}
+
+/** The verb, before `--on` says where it goes. */
+function parseVerb(
+  words: string[], flags: Map<string, string | true>,
+  io: { readFile?: (f: string) => string; stdin?: () => string; env?: NodeJS.ProcessEnv },
+): { request: AdminVerb } | { error: string } {
   const [noun, verb, a, b] = words;
   if (noun === "projects" && words.length === 1) return { request: { kind: "projects" } };
+  if (noun === "machines" && words.length === 1) return { request: { kind: "machines" } };
   if (noun === "project") return parseProject(verb, a, b, flags);
   if (noun === "thread") return parseThread(verb, a, b, flags, io.readFile ?? ((f) => readFileSync(f, "utf8")));
   if (noun === "model") return parseModel(verb, flags);
@@ -138,7 +179,7 @@ export function parseAdminArgs(
   return { error: noun ? `covey admin does not know ${noun}` : "covey admin needs a command" };
 }
 
-function parseProject(verb: string | undefined, a: string | undefined, b: string | undefined, flags: Map<string, string | true>): { request: AdminRequest } | { error: string } {
+function parseProject(verb: string | undefined, a: string | undefined, b: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
   if (verb === "create") {
     const local = str(flags, "--local");
     const url = str(flags, "--url");
@@ -158,7 +199,7 @@ function parseProject(verb: string | undefined, a: string | undefined, b: string
 function parseThread(
   verb: string | undefined, a: string | undefined, b: string | undefined,
   flags: Map<string, string | true>, readFile: (f: string) => string,
-): { request: AdminRequest } | { error: string } {
+): { request: AdminVerb } | { error: string } {
   if (!a) return { error: `covey admin thread ${verb ?? ""} needs ${verb === "create" ? "a project" : "a thread"}`.replace("  ", " ") };
   const text = textOf(flags, readFile);
   if (typeof text === "object") return text;
@@ -185,7 +226,7 @@ function scopeOf(flags: Map<string, string | true>, machine: boolean): AdminScop
   return project ? { project } : thread ? { thread } : { machine: true };
 }
 
-function parseModel(model: string | undefined, flags: Map<string, string | true>): { request: AdminRequest } | { error: string } {
+function parseModel(model: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
   if (!model) return { error: "covey admin model needs a model, or default" };
   const scope = scopeOf(flags, true);
   if ("error" in scope) return scope;
@@ -195,7 +236,7 @@ function parseModel(model: string | undefined, flags: Map<string, string | true>
 function parseSecret(
   verb: string | undefined, key: string | undefined, flags: Map<string, string | true>,
   io: { stdin?: () => string; env?: NodeJS.ProcessEnv },
-): { request: AdminRequest } | { error: string } {
+): { request: AdminVerb } | { error: string } {
   if (verb !== "set" && verb !== "unset") return { error: "covey admin secret takes set or unset" };
   if (!key) return { error: `covey admin secret ${verb} needs a name` };
   const bad = secretKeyError(key);
@@ -216,6 +257,13 @@ function parseSecret(
 export interface AdminSnapshot {
   projects: Project[];
   threads: Thread[];
+  /** The machine that holds them, when it is not the one the chat runs on. */
+  machine?: string;
+}
+
+/** Where a snapshot is, in words: "this machine", or the other machine's name. */
+function placeOf(snap: AdminSnapshot): string {
+  return snap.machine ?? "this machine";
 }
 
 /** The project a word names: an exact id, a title or a local name, or an id prefix that names one. */
@@ -226,7 +274,7 @@ export function findProject(snap: AdminSnapshot, word: string): Project | { erro
   if (!Array.isArray(exact)) return exact;
   const hits = exact.length ? exact : mine.filter((p) => p.id.startsWith(want));
   if (hits.length === 1) return hits[0]!;
-  if (hits.length === 0) return { error: `no project on this machine is called ${word}. Run \`covey admin projects\` for the list` };
+  if (hits.length === 0) return { error: `no project on ${placeOf(snap)} is called ${word}. Run \`covey admin${snap.machine ? ` --on ${snap.machine}` : ""} projects\` for the list` };
   return { error: `${word} names ${hits.length} projects — ${hits.map((p) => `${p.title} (${p.id.slice(0, 8)})`).join(", ")}. Give more of the id` };
 }
 
@@ -237,7 +285,7 @@ export function findThread(snap: AdminSnapshot, word: string): Thread | { error:
   if (exact) return exact;
   const hits = snap.threads.filter((t) => t.id.startsWith(want) && !t.movedTo);
   if (hits.length === 1) return hits[0]!;
-  if (hits.length === 0) return { error: `no thread on this machine starts with ${word}. \`covey threads --fleet\` lists them` };
+  if (hits.length === 0) return { error: `no thread on ${placeOf(snap)} starts with ${word}. \`covey threads --fleet\` lists them, with the machine of each` };
   return { error: `${word} names ${hits.length} threads. Give more of the id` };
 }
 
@@ -251,7 +299,7 @@ export interface AdminStep {
  * The commands one request sends, in order, or why it cannot. Pure: `newId`
  * makes the ids a new thread and its first turn need.
  */
-export function adminCommands(req: Exclude<AdminRequest, { kind: "projects" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
+export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "machines" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
   const project = (w: string) => findProject(snap, w);
   const thread = (w: string) => findThread(snap, w);
   switch (req.kind) {
@@ -286,7 +334,7 @@ export function adminCommands(req: Exclude<AdminRequest, { kind: "projects" }>, 
 
 /** The rest of `adminCommands`: a thread, a model or a secret. */
 function threadCommands(
-  req: Exclude<AdminRequest, { kind: "projects" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
+  req: Exclude<AdminVerb, { kind: "projects" | "machines" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
   _snap: AdminSnapshot, newId: () => string,
   project: (w: string) => Project | { error: string }, thread: (w: string) => Thread | { error: string },
 ): AdminStep[] | { error: string } {
@@ -301,7 +349,7 @@ function threadCommands(
         : [{ command: { type: "project.setSecrets", projectId: target!.id, secrets: write }, done: `${said} on ${(target as Project).title}` }];
     }
     const name = req.model ?? "the default";
-    if (!target) return [{ command: { type: "model.apply", scope: "machine", model: req.model }, done: `put ${name} on this machine` }];
+    if (!target) return [{ command: { type: "model.apply", scope: "machine", model: req.model }, done: `put ${name} on ${placeOf(_snap)}` }];
     if ("projectId" in target) return [{ command: { type: "thread.setModel", threadId: target.id, model: req.model }, done: `put ${name} on the thread ${target.id.slice(0, 8)}` }];
     return [{ command: { type: "model.apply", scope: "project", projectId: target.id, model: req.model }, done: `put ${name} on ${target.title}` }];
   }
@@ -319,7 +367,7 @@ function threadCommands(
 /** The projects of this machine, as the agent reads them. */
 export function renderProjects(snap: AdminSnapshot): string[] {
   const mine = snap.projects.filter((p) => !isChatProject(p));
-  if (mine.length === 0) return ["no projects on this machine. Make one with `covey admin project create`"];
+  if (mine.length === 0) return [`no projects on ${placeOf(snap)}. Make one with \`covey admin${snap.machine ? ` --on ${snap.machine}` : ""} project create\``];
   return mine.map((p) => {
     const live = snap.threads.filter((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo).length;
     const what = p.kind === "local" ? "local" : (p.repositoryIdentity ?? p.workspaceRoot);
@@ -327,11 +375,22 @@ export function renderProjects(snap: AdminSnapshot): string[] {
   });
 }
 
-/** Ask the local daemon. Every failure is a sentence. */
+/** The covey chat's environment, as `runAdmin` reads it. */
+export interface AdminEnv {
+  threadId: string | undefined;
+  port: number;
+  adminKey: string | undefined;
+}
+
+/**
+ * Ask the local daemon, and with `--on` the machine it names. Every failure is
+ * a sentence.
+ */
 export async function runAdmin(
   request: AdminRequest,
-  env: { threadId: string | undefined; port: number; adminKey: string | undefined },
+  env: AdminEnv,
   connect: (url: string) => Promise<Rpc> = openRpc,
+  budgetMs = PEER_BUDGET_MS,
 ): Promise<LoopOutcome> {
   let rpc: Rpc;
   try {
@@ -339,24 +398,155 @@ export async function runAdmin(
   } catch (e) {
     return { ok: false, lines: [`no covey daemon answers on port ${env.port}: ${said(e)}`] };
   }
+  const opened: Rpc[] = [];
   try {
-    await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: ADMIN_CLIENT, ...(env.threadId ? { threadId: env.threadId } : {}), ...(env.adminKey ? { adminKey: env.adminKey } : {}) });
-    // Asked first, so a verb that only reads is refused in an ordinary thread
-    // as a verb that writes is: the tier is the chat's, whatever the verb.
+    const info = (await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: ADMIN_CLIENT, ...(env.threadId ? { threadId: env.threadId } : {}), ...(env.adminKey ? { adminKey: env.adminKey } : {}) })) as MachineInfo;
+    // Asked first, and asked here, so a verb that only reads is refused in an
+    // ordinary thread as a verb that writes is, and `--on` is refused with it:
+    // the tier is the chat's, whatever the verb and wherever it goes.
     await rpc.call("admin.check", {});
-    const snap = (await rpc.call("shell.snapshot", {})) as AdminSnapshot;
-    if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
-    const steps = adminCommands(request, snap, () => crypto.randomUUID());
-    if ("error" in steps) return { ok: false, lines: [steps.error] };
-    const said: string[] = [];
-    for (const step of steps) {
-      await rpc.call("admin.command", { command: step.command });
-      said.push(step.done);
-    }
-    return { ok: true, lines: [said.join(", ")] };
+    if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened)) };
+    const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
+    if (target && "error" in target) return { ok: false, lines: [target.error] };
+    return await act(request, rpc, target);
   } catch (e) {
     return { ok: false, lines: [said(e)] };
   } finally {
     rpc.close();
+    for (const o of opened) o.close();
   }
+}
+
+/** One verb, on this machine (`there` null) or on the machine `there` names. */
+async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promise<LoopOutcome> {
+  const on = there?.rpc ?? here;
+  const snap = (await on.call("shell.snapshot", {})) as AdminSnapshot;
+  if (there) snap.machine = there.name;
+  if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
+  if (request.kind === "machines") return { ok: false, lines: ["covey admin machines takes no --on"] };
+  const steps = adminCommands(request, snap, () => crypto.randomUUID());
+  if ("error" in steps) return { ok: false, lines: [steps.error] };
+  const done: string[] = [];
+  for (const step of steps) {
+    if (there) await sendThere(here, there, snap, step.command);
+    else await here.call("admin.command", { command: step.command });
+    done.push(step.done);
+  }
+  return { ok: true, lines: [`${done.join(", ")}${there ? ` on ${there.name}` : ""}`] };
+}
+
+/**
+ * One command to another machine of the fleet. A delete asks the reader here
+ * first, in words that name the machine, and goes only once they say yes.
+ * What the chat makes there is filed as the chat's, as `admin.command` files
+ * it on this machine.
+ */
+async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command: Command): Promise<void> {
+  if ((ADMIN_DESTRUCTIVE as readonly string[]).includes(command.type)) {
+    const summary = describeDestructive(command, {
+      project: (id) => snap.projects.find((p) => p.id === id) ?? null,
+      thread: (id) => snap.threads.find((t) => t.id === id) ?? null,
+      threadsOf: (id) => snap.threads.filter((t) => t.projectId === id).length,
+    }, there.name);
+    await here.call("admin.ask", { summary, command });
+  }
+  const sent: Command = command.type === "thread.create" ? { ...command, origin: { by: "user", client: ADMIN_CLIENT } } : command;
+  await there.rpc.call("command", { ...sent, commandId: crypto.randomUUID() });
+}
+
+/** A machine of the fleet, dialled and answering. */
+export interface Reached {
+  name: string;
+  rpc: Rpc;
+  info: MachineInfo;
+}
+
+/** A machine of the fleet that did not answer, and why. */
+export interface Unreached {
+  name: string;
+  why: string;
+}
+
+/**
+ * Dial every machine this one knows of, and keep the ones of this fleet.
+ *
+ * Each dial is bounded (`budgetMs`) up to its `hello`, and no further: a
+ * machine asleep on the tailnet would otherwise hang the command until TCP
+ * gives up, but a clone that `project create` starts there may take minutes
+ * and must not be cut off. A machine of another fleet is left out and not
+ * reported, because the reader drew that line on purpose; the same machine
+ * under two addresses is kept once.
+ */
+export async function reachFleet(
+  here: Rpc, info: MachineInfo, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[],
+): Promise<{ reached: Reached[]; missed: Unreached[] }> {
+  const access = (await here.call("machine.access", {})) as { peers?: PeerMachine[]; fleet?: PeerMachine[] };
+  const peers = access.peers ?? access.fleet ?? [];
+  const fleet = fleetKey(fleetOf(info.settings?.fleet));
+  const answers = await Promise.all(peers.map((p) => dialPeer(p, connect, budgetMs, opened)));
+  const seen = new Set([info.machineId]);
+  const reached: Reached[] = [];
+  const missed: Unreached[] = [];
+  for (const a of answers) {
+    if ("why" in a) { missed.push(a); continue; }
+    if (seen.has(a.info.machineId) || fleetKey(fleetOf(a.info.settings?.fleet)) !== fleet) continue;
+    seen.add(a.info.machineId);
+    reached.push(a);
+  }
+  return { reached, missed };
+}
+
+/** Dial one machine and say `hello`, inside the budget. */
+async function dialPeer(peer: PeerMachine, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[]): Promise<Reached | Unreached> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = { over: false };
+  const budget = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { late.over = true; reject(new Error(`no answer in ${budgetMs / 1000}s`)); }, budgetMs);
+    timer.unref?.();
+  });
+  const exchange = (async () => {
+    const rpc = await connect(withToken(peer.url, peer.token));
+    // Kept for the `finally` of `runAdmin`, even when it answers too late.
+    opened.push(rpc);
+    if (late.over) throw new Error("gave up");
+    const info = (await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: ADMIN_CLIENT })) as MachineInfo;
+    return { name: info.name || peer.name, rpc, info };
+  })();
+  exchange.catch(() => {});
+  try {
+    return await Promise.race([exchange, budget]);
+  } catch (e) {
+    return { name: peer.name, why: said(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The machine `--on` names, by the name the reader's client gave it or the
+ * name the machine gives itself, whichever case. This machine's own name is
+ * `null`: there is nothing to dial.
+ */
+async function reachMachine(
+  here: Rpc, info: MachineInfo, name: string, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[],
+): Promise<Reached | null | { error: string }> {
+  const want = name.toLowerCase();
+  if (info.name.toLowerCase() === want) return null;
+  const { reached, missed } = await reachFleet(here, info, connect, budgetMs, opened);
+  const hit = reached.find((r) => r.name.toLowerCase() === want);
+  if (hit) return hit;
+  const away = missed.find((m) => m.name.toLowerCase() === want);
+  if (away) return { error: `${away.name} did not answer: ${away.why}. Nothing was changed there` };
+  const names = [info.name, ...reached.map((r) => r.name)];
+  return { error: `no machine of this fleet is called ${name}. The fleet is ${names.join(", ")}${missed.length ? `, and ${missed.map((m) => m.name).join(", ")} did not answer` : ""}` };
+}
+
+/** `covey admin machines`: this machine, then the rest of the fleet. */
+export function renderMachines(info: MachineInfo, fleet: { reached: Reached[]; missed: Unreached[] }): string[] {
+  const lines = [`  ${info.name}  (this machine, where the chat runs)`];
+  for (const r of fleet.reached) lines.push(`  ${r.name}`);
+  for (const m of fleet.missed) lines.push(`  ${m.name}  did not answer: ${m.why}`);
+  if (fleet.reached.length === 0 && fleet.missed.length === 0) lines.push("this machine knows of no other machine. The covey TUI tells it the fleet when it connects");
+  else lines.push("act on one with covey admin --on <machine> …");
+  return lines;
 }

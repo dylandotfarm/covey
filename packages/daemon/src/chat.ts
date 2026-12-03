@@ -23,7 +23,9 @@
  * sets out to get round covey can do what the reader's shell can do.
  */
 import { timingSafeEqual } from "node:crypto";
-import { ADMIN_COMMANDS, ADMIN_DESTRUCTIVE, type Command, type Project, type Thread } from "@covey/protocol";
+import { ADMIN_COMMANDS, ADMIN_DESTRUCTIVE } from "@covey/protocol";
+
+export { describeDestructive } from "@covey/client";
 
 /** The environment name of the admin key, in the chat session and nowhere else. */
 export const ADMIN_KEY_ENV = "COVEY_ADMIN_KEY";
@@ -64,25 +66,4 @@ export function adminCommandError(type: string): string | null {
 /** True for a command that waits on the reader's approval first. */
 export function adminIsDestructive(type: string): boolean {
   return (ADMIN_DESTRUCTIVE as readonly string[]).includes(type);
-}
-
-/**
- * The line the approval shows. It names what goes and how much goes with it,
- * because "delete project" over a project of forty threads is not the question
- * the reader thinks they are answering.
- */
-export function describeDestructive(cmd: Command, look: { project(id: string): Project | null; thread(id: string): Thread | null; threadsOf(projectId: string): number }): string {
-  if (cmd.type === "project.delete") {
-    const p = look.project(cmd.projectId);
-    if (!p) return `Delete the project ${cmd.projectId}, which this machine does not hold`;
-    const n = look.threadsOf(p.id);
-    return `Delete the project ${p.title} and its ${n} thread${n === 1 ? "" : "s"} on this machine, with their transcripts and worktrees`;
-  }
-  if (cmd.type === "thread.delete") {
-    const t = look.thread(cmd.threadId);
-    if (!t) return `Delete the thread ${cmd.threadId}, which this machine does not hold`;
-    const p = look.project(t.projectId);
-    return `Delete the thread "${t.title}"${p ? ` of ${p.title}` : ""}, with its transcript and worktree`;
-  }
-  return cmd.type;
 }

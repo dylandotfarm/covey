@@ -383,7 +383,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.readThreadFile(p.threadId, String(p.path ?? ""), p.maxBytes === undefined ? undefined : Number(p.maxBytes));
       case "project.git":
         return engine.projectGit(p.projectId);
-      case "chat.open": case "admin.check": case "admin.command":
+      case "chat.open": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list":
         return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
@@ -583,10 +583,14 @@ async function machineRead(method: "machine.source" | "machine.claudeVersions" |
   return { rows: await setupChecklist() };
 }
 
-async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command", p: { command?: unknown; setup?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command" | "admin.ask", p: { command?: unknown; setup?: unknown; summary?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   if (method === "chat.open") return engine.openChat({ setup: p.setup === true });
   if (!c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
   if (method === "admin.check") return { ok: true };
+  if (method === "admin.ask") {
+    await engine.adminAsk(c.callerThread, String(p.summary ?? ""), p.command, c.signal);
+    return { ok: true };
+  }
   return { seq: await engine.adminCommand(p.command as Command, c.callerThread, c.signal) };
 }
 

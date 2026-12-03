@@ -8,8 +8,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Project, Thread } from "@covey/protocol";
-import { adminCommands, findProject, parseAdminArgs, renderProjects, runAdmin, type AdminRequest, type AdminSnapshot } from "./admin.js";
+import type { Command, Project, Thread } from "@covey/protocol";
+import { adminCommands, findProject, parseAdminArgs, renderProjects, runAdmin, type AdminRequest, type AdminSnapshot, type AdminVerb } from "./admin.js";
 import type { Rpc } from "./loop.js";
 
 const parse = (line: string, io = {}) => parseAdminArgs(line.split(" "), io);
@@ -31,7 +31,7 @@ const SNAP: AdminSnapshot = {
 let n = 0;
 const ids = () => `id-${++n}`;
 const commands = (line: string, io = {}) => {
-  const steps = adminCommands(request(line, io) as Exclude<AdminRequest, { kind: "projects" }>, SNAP, ids);
+  const steps = adminCommands(request(line, io) as Exclude<AdminVerb, { kind: "projects" | "machines" }>, SNAP, ids);
   assert.ok(Array.isArray(steps), JSON.stringify(steps));
   return steps.map((s) => s.command);
 };
@@ -113,4 +113,106 @@ test("the key and the thread go to the daemon at hello, and its refusal comes ba
   assert.equal(ok.ok, true);
   assert.equal(calls[0]![1]!.adminKey, "k");
   assert.deepEqual(ok.lines, ["archived the project Notes"]);
+});
+
+/**
+ * A fleet of fakes: this machine (`here`, the chat's) and the peers it knows of.
+ * Each records what it was asked, so a test reads which machine did what.
+ */
+function fakeFleet(peers: { name: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean }[], o: { deny?: boolean } = {}) {
+  const calls: [string, string, unknown][] = [];
+  const rpcFor = (who: string, answer: (m: string, p: unknown) => unknown): Rpc => ({
+    call: async (m: string, p: unknown) => { calls.push([who, m, p]); return answer(m, p); },
+    close: () => {},
+  }) as unknown as Rpc;
+  const here = rpcFor("here", (m) => {
+    if (m === "hello") return { name: "desk", machineId: "m-desk", settings: { fleet: null } };
+    if (m === "machine.access") return { peers: peers.map((p) => ({ name: p.name, url: `ws://${p.name}:3790`, token: "tok" })) };
+    if (m === "shell.snapshot") return SNAP;
+    if (m === "admin.ask" && o.deny) throw new Error("the reader said no");
+    return { ok: true };
+  });
+  const connect = async (url: string): Promise<Rpc> => {
+    if (url.startsWith("ws://127.0.0.1")) return here;
+    const peer = peers.find((p) => url.startsWith(`ws://${p.name}:`))!;
+    assert.match(url, /token=tok/);
+    if (peer.asleep) return new Promise(() => {});
+    return rpcFor(peer.name, (m) => {
+      if (m === "hello") return { name: peer.name, machineId: peer.machineId ?? `m-${peer.name}`, settings: { fleet: peer.fleet ?? null } };
+      if (m === "shell.snapshot") return peer.snap ?? SNAP;
+      return { ok: true };
+    });
+  };
+  return { calls, connect };
+}
+
+const CHAT_ENV = { threadId: "c", port: 3790, adminKey: "k" };
+
+test("--on is read off any verb but the machine list", () => {
+  assert.deepEqual(request("admin --on box projects"), { kind: "projects", on: "box" });
+  assert.deepEqual(request("admin thread archive 4f22 --on box"), { kind: "thread.archive", thread: "4f22", archived: true, on: "box" });
+  assert.deepEqual(request("admin machines"), { kind: "machines" });
+  assert.match(error("admin machines --on box"), /takes no --on/);
+  assert.match(error("admin projects --on"), /--on needs a value/);
+});
+
+test("--on sends the command to that machine, after the tier is asked here", async () => {
+  const f = fakeFleet([{ name: "box" }]);
+  n = 0;
+  const out = await runAdmin({ kind: "thread.create", project: "notes", text: "hi", on: "box" }, CHAT_ENV, f.connect);
+  assert.equal(out.ok, true, out.lines.join("\n"));
+  assert.match(out.lines[0]!, /made the thread .* in Notes, and sent it its first message on box/);
+  const order = f.calls.map(([who, m]) => `${who}:${m}`);
+  assert.ok(order.indexOf("here:admin.check") < order.indexOf("box:hello"), order.join(" "));
+  const sent = f.calls.filter(([who, m]) => who === "box" && m === "command").map(([, , p]) => p as Command & { commandId: string });
+  assert.deepEqual(sent.map((c) => c.type), ["thread.create", "turn.send"]);
+  assert.deepEqual((sent[0] as { origin?: unknown }).origin, { by: "user", client: "covey chat" });
+  assert.ok(sent.every((c) => typeof c.commandId === "string"));
+  assert.ok(!f.calls.some(([who, m]) => who === "here" && m === "admin.command"), "nothing ran on the chat's machine");
+});
+
+test("a delete on another machine is asked here, in words that name it, and goes only on a yes", async () => {
+  const f = fakeFleet([{ name: "box" }]);
+  const out = await runAdmin({ kind: "thread.delete", thread: "4f21", on: "box" }, CHAT_ENV, f.connect);
+  assert.equal(out.ok, true, out.lines.join("\n"));
+  const ask = f.calls.find(([who, m]) => who === "here" && m === "admin.ask")!;
+  assert.equal((ask[2] as { summary: string }).summary, "Delete the thread \"shopping\" of Notes on box, with its transcript and worktree");
+  const order = f.calls.map(([who, m]) => `${who}:${m}`);
+  assert.ok(order.indexOf("here:admin.ask") < order.indexOf("box:command"));
+
+  const no = fakeFleet([{ name: "box" }], { deny: true });
+  const refused = await runAdmin({ kind: "thread.delete", thread: "4f21", on: "box" }, CHAT_ENV, no.connect);
+  assert.equal(refused.ok, false);
+  assert.match(refused.lines[0]!, /said no/);
+  assert.ok(!no.calls.some(([who, m]) => who === "box" && m === "command"), "nothing was deleted on box");
+});
+
+test("--on reaches only this fleet, and names what it could not reach", async () => {
+  const f = fakeFleet([{ name: "box" }, { name: "work", fleet: "work" }, { name: "pi", asleep: true }]);
+  const other = await runAdmin({ kind: "projects", on: "work" }, CHAT_ENV, f.connect, 50);
+  assert.equal(other.ok, false);
+  assert.match(other.lines[0]!, /no machine of this fleet is called work. The fleet is desk, box, and pi did not answer/);
+  const asleep = await runAdmin({ kind: "projects", on: "PI" }, CHAT_ENV, f.connect, 50);
+  assert.match(asleep.lines[0]!, /^pi did not answer: no answer in 0.05s. Nothing was changed there/);
+  const self = await runAdmin({ kind: "projects", on: "desk" }, CHAT_ENV, f.connect, 50);
+  assert.equal(self.ok, true);
+
+  const list = await runAdmin({ kind: "machines" }, CHAT_ENV, f.connect, 50);
+  assert.deepEqual(list.lines, [
+    "  desk  (this machine, where the chat runs)",
+    "  box",
+    "  pi  did not answer: no answer in 0.05s",
+    "act on one with covey admin --on <machine> …",
+  ]);
+});
+
+test("an ordinary thread is refused before --on dials anything", async () => {
+  const f = fakeFleet([{ name: "box" }]);
+  const connect = async (url: string) => {
+    const rpc = await f.connect(url);
+    return { call: async (m: string, p: unknown) => { if (m === "admin.check") throw new Error("this thread (4f21aaaa) is an ordinary thread"); return rpc.call(m, p); }, close: () => {} } as unknown as Rpc;
+  };
+  const out = await runAdmin({ kind: "thread.archive", thread: "4f21", archived: true, on: "box" }, { threadId: "4f21aaaa", port: 3790, adminKey: undefined }, connect);
+  assert.equal(out.ok, false);
+  assert.ok(!f.calls.some(([who]) => who === "box"));
 });

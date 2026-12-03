@@ -406,8 +406,7 @@ async function askMachine<T>(
     timer.unref?.();
   });
   const exchange = (async () => {
-    const full = token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url;
-    const rpc = await connect(full);
+    const rpc = await connect(withToken(url, token));
     if (held.over) { rpc.close(); throw new Error("gave up"); }
     held.rpc = rpc;
     const info = (await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: LOOP_CLIENT })) as MachineInfo;
@@ -423,6 +422,11 @@ async function askMachine<T>(
     held.over = true;
     held.rpc?.close();
   }
+}
+
+/** A machine's address with its token on it, as the daemon reads one off a socket's URL. */
+export function withToken(url: string, token: string | undefined): string {
+  return token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url;
 }
 
 /**
