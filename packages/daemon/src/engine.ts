@@ -8,13 +8,14 @@ import type {
 } from "@covey/protocol";
 import { COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem } from "@covey/protocol";
-import type { ClaudeInstall, ModelChoice } from "@covey/protocol";
+import type { ClaudeInstall, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
 import type { AgentBackend, AgentModels, AgentSession, SessionSink } from "./agentSession.js";
 // The one Claude import: the backend the engine builds when it is handed none.
 import { claudeBackend, type QueryFactory } from "./claudeBackend.js";
 import { preambleFor } from "./plugin.js";
+import { setupChecklist } from "./setup.js";
 import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
 import { keepFilePaths, redactDeep, redactor, unredactor } from "./redact.js";
@@ -45,7 +46,7 @@ import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, 
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
-import { limitLeftLabel, timerLabel } from "@covey/client";
+import { SETUP_TURN, claudeReady, limitLeftLabel, setupNote, timerLabel } from "@covey/client";
 
 export class EngineError extends Error {
   constructor(public code: string, message: string) { super(message); }
@@ -115,6 +116,9 @@ export interface EngineOptions {
    *  and the item view. A test hands in a fake, so nothing reaches a forge
    *  and nothing opens a pull request. */
   forge?: (kind: ForgeKind, options: ForgeOptions) => Forge;
+  /** How the first-run chat reads the setup checklist (#252). A test hands in
+   *  rows, so nothing runs `claude auth status` on the machine under test. */
+  setupChecklist?: () => Promise<SetupRow[]>;
   /** Plugin directories every session gets: the covey plugin with the `/covey`
    *  skill. `main.ts` finds it in the checkout; a test passes none. A session
    *  that gets the plugin also gets `COVEY_PREAMBLE`, the note that tells it to
@@ -267,7 +271,7 @@ export class Engine {
    */
   private daemonAsks = new Map<string, { item: ApprovalItem; settle: (status: "allowed" | "denied" | "expired") => void }>();
   /** The `chat.open` in flight, so two clients that ask at once get one thread. */
-  private chatOpening: Promise<{ projectId: string; threadId: string }> | null = null;
+  private chatOpening: Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> | null = null;
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
@@ -684,16 +688,37 @@ export class Engine {
     return adminKeyMatches(this.adminKey, key);
   }
 
-  /** The covey chat's project and its live thread, made on the first call. */
-  openChat(): Promise<{ projectId: string; threadId: string }> {
+  /**
+   * The covey chat's project and its live thread, made on the first call.
+   *
+   * `setup` is the first run (#252): a chat made by this call starts with the
+   * setup checklist as a note, and with a turn that asks the reader what to
+   * set up — but only when Claude Code is ready, because a turn with no
+   * login behind it is a red row for a reader who has done nothing wrong. The
+   * note then names `!claude /login`, and the turn that login's output makes
+   * is where the chat starts. A chat that already exists is left alone: the
+   * reader has been here before.
+   */
+  openChat(o: { setup?: boolean } = {}): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
     // One at a time: two clients that select the title row together must land
     // in one conversation, and the second would otherwise make a second thread.
-    const run = (this.chatOpening ?? Promise.resolve()).catch(() => {}).then(() => this.openChatNow());
+    const run = (this.chatOpening ?? Promise.resolve()).catch(() => {}).then(() => this.openChatNow(o.setup === true));
     this.chatOpening = run;
     return run;
   }
 
-  private async openChatNow(): Promise<{ projectId: string; threadId: string }> {
+  /** Write the checklist into a new chat, and start its first turn when Claude Code can answer. */
+  private async startSetup(threadId: string): Promise<SetupRow[] | undefined> {
+    let rows: SetupRow[];
+    try { rows = await (this.opts.setupChecklist ?? setupChecklist)(); }
+    catch (e) { this.opts.log?.(`setup checklist failed: ${e instanceof Error ? e.message : String(e)}`); return undefined; }
+    const now = new Date().toISOString();
+    this.persistItem({ id: `note:${randomUUID()}`, threadId, turnId: null, seq: 0, createdAt: now, updatedAt: now, kind: "note", tone: claudeReady(rows) ? "info" : "warning", text: setupNote(rows, this.machine.name) });
+    if (claudeReady(rows)) await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId, turnId: randomUUID(), text: SETUP_TURN, system: true });
+    return rows;
+  }
+
+  private async openChatNow(setup: boolean): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
     let p = this.db.listProjects().find(isChatProject);
     if (!p) {
       const root = join(this.projectsDir, "local", COVEY_CHAT_LOCAL_ID);
@@ -713,7 +738,8 @@ export class Engine {
     if (held) return { projectId: p.id, threadId: held.id };
     const threadId = randomUUID();
     await this.apply({ type: "thread.create", projectId: p.id, threadId, sessionId: randomUUID(), title: "covey chat", origin: { by: "user", client: CHAT_CLIENT } });
-    return { projectId: p.id, threadId };
+    const rows = setup ? await this.startSetup(threadId) : undefined;
+    return { projectId: p.id, threadId, ...(rows ? { setup: rows } : {}) };
   }
 
   /**

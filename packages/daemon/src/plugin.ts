@@ -123,6 +123,8 @@ You hold covey's admin tier, which no other thread has. Load the \`covey\` skill
 
 A delete asks the reader first: covey puts an approval in this conversation and the command waits for the answer. Never try to get round that, and never delete what the reader did not name.
 
+\`covey setup\` prints this machine's setup checklist: Claude Code, \`gh\`, Tailscale, \`glab\` and the Android SDK, each with what is wrong and the \`!\` command that mends it. When the reader asks to set covey up, read it and work through it with them. A login is the reader's to do, through the tool's own flow: give them the \`!\` command to type here, and never ask for a token, a password or a code.
+
 \`covey show\`, \`covey env\` and \`covey timer\` work here as they do in any thread. There is no branch, no pull request and no issue in this project.`;
 
 /**

@@ -15,6 +15,7 @@ import { projectSecrets } from "./secrets.js";
 import { startRun } from "./runs.js";
 import { lodPick, machinePanel, settingsPanel, updateClient } from "./settings.js";
 import { askMachine, fleetPanel, newFleet, pickFleet } from "./fleets.js";
+import { setupMachine } from "./setup.js";
 
 type PaletteThread = NonNullable<AppCtx["state"]["view"]>["thread"] | undefined;
 type PaletteSubject = ReturnType<typeof modelSubject>;
@@ -58,6 +59,12 @@ function paletteOptions(app: AppCtx, t: PaletteThread, modelRow: PickOption | nu
   });
   opts.push({ id: "run", label: "Start a run — one task each, across machines", hint: contextProject ? "this project" : "select a project first" });
   opts.push({ id: "usage", label: "Usage — tokens and estimated cost, per period", hint: "every machine" });
+  opts.push({
+    id: "setup",
+    label: "Set up this machine — Claude Code, gh, Tailscale: what is missing, and the ! command for each",
+    hint: "a checklist",
+    keywords: ["setup", "onboarding", "login", "log in", "sign in", "install", "checklist", "first run"],
+  });
   opts.push({ id: "machine", label: "Machine control panel — update, restart, defaults, session memory", hint: "enter on a machine" });
   // Only offered when there is something to retry, so the list does not grow
   // a row that does nothing when every machine is up.
@@ -129,6 +136,7 @@ function runPaletteCommand(app: AppCtx, id: string, t: PaletteThread, ms: Palett
     case "run": return startRun(app);
     case "usage": return void store.loadUsage(0, "thread");
     case "machine": return machinePanel(app);
+    case "setup": { const m = setupMachine(app); return m ? void store.openSetup(m) : store.notify("no machine is connected, so there is nothing to set up", "warning"); }
     case "retry": { for (const k of offline) store.retryMachine(k); return; }
     case "updateclient": return updateClient(app);
     // The fleet first, because a machine joins one at the moment it is
