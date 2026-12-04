@@ -8,7 +8,7 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellEnd, shellFailed, spliceTags, tagSpanAt } from "@covey/client";
+import { chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
@@ -86,6 +86,8 @@ export interface Actions {
   /** Read transcripts at this level of detail from now on (#149). */
   setLod(lod: Lod): void;
   setShowHidden(on: boolean): void;
+  /** Show the screen of a running `!` command again, after the reader put it away (#253). */
+  showRun(terminalId: string): void;
 }
 
 /** How far a row slides to show the button under it, in CSS pixels. Matches `.swipe .archive` in app.css. */
@@ -102,9 +104,13 @@ const coarse = () => globalThis.matchMedia?.("(pointer: coarse)").matches ?? fal
 
 export class Renderer {
   private list: HTMLElement;
-  private threadScreen: HTMLElement;
+  /** The thread screen; it carries `running` while a `!` command's screen holds it. */
+  readonly threadScreen: HTMLElement;
+  /** Where `RunPanel` puts the screen of a `!` command, in place of the transcript (#253). */
+  readonly runSlot: HTMLElement;
   private header: HTMLElement;
-  private timeline: HTMLElement;
+  /** The transcript; a `!` command started here is sized to it. */
+  readonly timeline: HTMLElement;
   private composer: HTMLTextAreaElement;
   private sendBtn: HTMLButtonElement;
   private stopBtn: HTMLButtonElement;
@@ -188,7 +194,7 @@ export class Renderer {
     this.fileInput = h("input", { type: "file", multiple: true, class: "file-input", "aria-hidden": "true", tabindex: "-1" });
     const attachBtn = h("button", { class: "attach", type: "button", "aria-label": "Attach a file", onclick: () => this.fileInput.click() }, "+");
     this.attachStrip = h("div", { class: "attach-strip hidden" });
-    this.threadScreen = h("main", { class: "thread hidden" }, this.header, this.timeline,
+    this.threadScreen = h("main", { class: "thread hidden" }, this.header, this.timeline, this.runSlot = h("section", { class: "run-panel hidden" }),
       h("div", { class: "composer-bar" }, this.menuEl, this.attachStrip,
         h("div", { class: "composer-row" }, attachBtn, this.composer, this.stopBtn, this.sendBtn), this.fileInput));
     this.itemHeader = h("header", { class: "thread-header" });
@@ -1170,21 +1176,23 @@ function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: str
     case "error":
       return h("div", { class: "note error" }, item.text);
     case "shell":
-      return shellBlock(item);
+      return shellBlock(item, a);
   }
 }
 
 /**
- * A `!` command the reader ran from the terminal client, as a block on the
- * darker ground a terminal has. The page shows what it printed; the program's
- * own screen is for a terminal, so a command waiting at one says where to go.
+ * A `!` command, as a block on the darker ground a terminal has. The page
+ * shows what it printed. A command that takes the panel shows its screen in
+ * place of the transcript (`RunPanel`), so its block here is what a reader
+ * who put that screen away taps to bring it back.
  */
-function shellBlock(item: ShellRunItem): HTMLElement {
-  const end = shellEnd(item) ?? (item.panel ? "running · waiting for an answer in the terminal client" : "running…");
+function shellBlock(item: ShellRunItem, a: Actions): HTMLElement {
   const lead = item.cutLines ? `… ${item.cutLines} earlier lines\n` : "";
+  const live = item.status === "running" && item.panel && item.terminalId;
   return h("div", { class: "shell-run" },
     h("pre", {}, h("span", { class: "cmd" }, `$ ${item.command}`), item.output ? `\n${lead}${item.output}` : ""),
-    h("div", { class: `shell-end${shellFailed(item) ? " bad" : ""}` }, end));
+    h("div", { class: `shell-end${shellFailed(item) ? " bad" : ""}` }, shellStatus(item),
+      live ? h("button", { type: "button", class: "shell-open", onclick: () => a.showRun(item.terminalId!) }, "Show the screen") : null));
 }
 
 /**

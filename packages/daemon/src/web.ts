@@ -9,6 +9,8 @@
  *   /lib/<pkg>/* → packages/<pkg>/dist/*        `protocol` and `client`, which the
  *                                                page imports by their package names
  *                                                through the import map in index.html
+ *   /lib/xterm/* → @xterm/xterm/*               the terminal a `!` command's screen
+ *                                                needs, named in the import map too
  *
  * No bundler: every file the browser asks for is a file `tsc -b` wrote, and
  * the import map is what turns `@covey/protocol` into a URL. The files carry
@@ -37,7 +39,10 @@ export function findWebRoots(): WebRoots | null {
     const web = dirname(here.resolve("@covey/web/package.json"));
     const fromWeb = createRequire(join(web, "package.json"));
     const pkg = (name: string) => join(dirname(fromWeb.resolve(`@covey/${name}/package.json`)), "dist");
-    return { static: join(web, "static"), app: join(web, "dist"), lib: { protocol: pkg("protocol"), client: pkg("client") } };
+    // xterm.js, for the screen of a `!` command (#253). Its own package root,
+    // because the module is under `lib/` and its style sheet under `css/`.
+    const xterm = dirname(fromWeb.resolve("@xterm/xterm/package.json"));
+    return { static: join(web, "static"), app: join(web, "dist"), lib: { protocol: pkg("protocol"), client: pkg("client"), xterm } };
   } catch {
     return null;
   }
@@ -46,6 +51,7 @@ export function findWebRoots(): WebRoots | null {
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".map": "application/json; charset=utf-8",

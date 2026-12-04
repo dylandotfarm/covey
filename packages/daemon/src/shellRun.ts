@@ -357,9 +357,12 @@ export class ShellRun {
     if (this.stallTimer) clearTimeout(this.stallTimer);
   }
 
+  /** Resize the pty, and tell every client that shows it. A size it already has changes nothing. */
   resize(cols: number, rows: number) {
+    if (cols === this.proc.cols && rows === this.proc.rows) return;
     this.proc.resize(cols, rows);
     this.screen.resize(cols, rows);
+    this.host.emit(this.terminalId, this.item.threadId, { kind: "resize", cols, rows });
   }
 
   private output(data: string) {

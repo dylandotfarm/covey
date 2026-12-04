@@ -13,7 +13,7 @@
     "mobile/src/screens/ListScreen.tsx :: ListScreen": 88,
     "mobile/src/screens/SettingsScreen.tsx :: SettingsScreen": 288,
     "mobile/src/screens/SheetScreen.tsx :: SheetScreen": 162,
-    "mobile/src/screens/ThreadScreen.tsx :: ThreadScreen": 171,
+    "mobile/src/screens/ThreadScreen.tsx :: ThreadScreen": 159,
     "packages/cli/src/loop.ts :: parseLoopArgs": 122,
     "packages/cli/src/loop.ts :: runLoop": 104,
     "packages/cli/src/main.ts :: main": 104,

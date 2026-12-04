@@ -1,6 +1,7 @@
 export { MachineClient, TRIES, type ClientEvents, type ClientOptions, type ConnState, type SocketLike, type Dial } from "./client.js";
 export { uuid } from "./uuid.js";
-export { COVEY_COMMANDS, acceptCommand, commandLabel, commandMenu, commandToken, coveyCommand, shellCommand, shellEnd, shellFailed, SHELL_REFUSAL } from "./commands.js";
+export { COVEY_COMMANDS, acceptCommand, commandLabel, commandMenu, commandToken, coveyCommand, shellCommand, shellEnd, shellFailed } from "./commands.js";
+export { LINK_STREAM_CHARS, MAX_RUN_LINKS, RUN_KEYS, RunAttach, RunSizing, liveShellRun, pasteData, shellStatus, terminalLinks, type RunKey, type RunSize } from "./shellPanel.js";
 export { projectPool } from "./projects.js";
 export {
   DEFAULT_FLEET, MAX_FLEET_NAME, cleanFleet, fleetKey, fleetNameError, fleetOf, fleetScope,

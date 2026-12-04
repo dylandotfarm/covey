@@ -341,3 +341,20 @@ details.tool.live .glyph { color: var(--working); }
 .shell-run .cmd { color: var(--text); font-weight: 600; }
 .shell-end { font-size: 12px; color: var(--subtle); font-style: italic; padding: 2px 10px; }
 .shell-end.bad { color: var(--warning); }
+
+/* ---- the screen of a `!` command (#253) ---- */
+.thread.running .timeline, .thread.running .composer-bar, .thread.running .activity { display: none; }
+.run-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 6px 8px calc(8px + var(--sab)); background: var(--bg); }
+.run-head { display: flex; align-items: center; gap: 8px; }
+.run-title { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-head button { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+/* `auto`: a pty another client sized larger than this panel scrolls rather than clips. */
+.run-screen { flex: 1; min-height: 0; overflow: auto; background: #1b1b1b; border-radius: 8px; padding: 4px; }
+.run-links { display: flex; flex-direction: column; gap: 4px; }
+.run-links:empty { display: none; }
+.run-link { display: block; padding: 8px 10px; background: var(--surface); border: 1px solid var(--accent-dim); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; text-decoration: none; }
+.run-keys { display: flex; gap: 6px; overflow-x: auto; }
+.run-keys button { flex: none; min-height: 36px; padding: 4px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
+.run-input { display: flex; gap: 6px; }
+.run-line { flex: 1; min-width: 0; font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+.shell-open { margin-left: 8px; min-height: 28px; padding: 2px 10px; font-size: 12px; font-style: normal; }

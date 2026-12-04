@@ -41,4 +41,18 @@ config.resolver.extraNodeModules = {
 };
 config.resolver.unstable_enablePackageExports = true;
 
+/**
+ * `@xterm/headless` (the screen of a `!` command, #253) names `lib/xterm.mjs`
+ * as its `module`, and the package does not ship that file. Metro reads
+ * `module` for the web platform and then cannot resolve the package at all,
+ * so the name goes straight to the CommonJS build the package does ship,
+ * on every platform alike.
+ */
+const headless = path.join(app, "node_modules", "@xterm", "headless", "lib-headless", "xterm-headless.js");
+const resolveNext = config.resolver.resolveRequest;
+config.resolver.resolveRequest = (context, name, platform) => {
+  if (name === "@xterm/headless") return { type: "sourceFile", filePath: headless };
+  return (resolveNext ?? context.resolveRequest)(context, name, platform);
+};
+
 module.exports = config;

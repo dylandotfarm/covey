@@ -212,6 +212,22 @@ test("one ! command at a time per thread", async (t) => {
   assert.equal(s.shells()[0]!.signal, "SIGHUP");
 });
 
+test("a resize of a ! command is told to every client, and a size it has is not", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const seen: unknown[] = [];
+  const off = s.engine.onTerminal((_id, ev) => { if (ev.kind === "resize") seen.push(ev); });
+  t.after(off);
+  const { terminalId } = s.engine.shellRun({ threadId: "t1", command: "sleep 30", cols: 40, rows: 20 });
+  s.engine.terminalResize(terminalId, 40, 20);
+  assert.deepEqual(seen, [], "the size it already has changes nothing");
+  s.engine.terminalResize(terminalId, 100, 30);
+  assert.deepEqual(seen, [{ kind: "resize", cols: 100, rows: 30 }]);
+  assert.equal(s.engine.shellAttach(terminalId).cols, 100, "an attach reads the size the pty has");
+  s.engine.terminalClose(terminalId);
+  await until(() => s.shells()[0]!.status === "done");
+});
+
 test("an empty command is refused", (t) => {
   const s = setup();
   t.after(s.cleanup);

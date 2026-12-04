@@ -26,7 +26,7 @@
  * goes.
  */
 import { Alert, AppState } from "react-native";
-import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, SHELL_REFUSAL, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
 import {
   APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type GitHubAction, type Lod, type MachineInfo,
   type PeerMachine, type QuestionItem, type Thread,
@@ -45,6 +45,7 @@ import { sheetCommand } from "./sheet";
 import { noteFor, noteId } from "./notes";
 import { askNotes, dismissNote, notesAvailable, notesGranted, postNote, startNotes } from "./notify";
 import { holdLinkService, releaseLinkService } from "../modules/covey-link";
+import { RunHolder } from "./run";
 
 /** How long a notice stays on screen before it goes, in milliseconds. */
 const NOTICE_MS = 4000;
@@ -94,6 +95,8 @@ class Store {
   private readonly listeners = new Set<() => void>();
   /** Bumped once per frame that changed something. `useSyncExternalStore` reads it. */
   private version = 0;
+  /** The screen of a `!` command that holds the open conversation (#253). */
+  readonly run = new RunHolder((machine) => this.clients.get(machine), () => this.schedule(), (e) => this.fail(e));
   private frame: ReturnType<typeof requestAnimationFrame> | null = null;
   /** The machines a person added, so the settings screen can list and forget them. */
   saved: SavedMachine[] = [];
@@ -164,6 +167,7 @@ class Store {
     if (this.frame !== null) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = null;
+      this.run.sync(this.state.view);
       this.version++;
       for (const fn of this.listeners) fn();
     });
@@ -255,6 +259,8 @@ class Store {
         // A conversation opened before this machine answered — the tap that
         // launched the app, or the device's pick — is still waiting for it.
         if (s === "connected") this.watchView();
+        // A `!` command outlives the socket; its screen comes back with it.
+        if (s === "connected") this.run.reconnected(slot.key);
         // And a machine that has stopped trying owes it a sentence. `watchView`
         // waits for `connected`, so without this the view keeps the spinner it
         // opened with and says nothing at all: a client that runs out of its
@@ -284,6 +290,7 @@ class Store {
       shellSynchronized: () => this.schedule(),
       threadEvent: (threadId, ev) => { if (applyThreadEvent(this.state, slot.key, threadId, ev)) this.schedule(); },
       threadSynchronized: () => this.schedule(),
+      terminalEvent: (terminalId, ev) => this.run.event(terminalId, ev),
       machineUpdate: (update) => {
         slot.update = update;
         // The drop that follows is the update working: give the client the long
@@ -616,6 +623,16 @@ class Store {
   attachments = (machine: string, threadId: string): TaggedAttachment[] =>
     pendingAttachments(this.state, machine, threadId);
 
+  private runShell(machine: string, threadId: string, client: MachineClient, command: string): void {
+    if (!command) { this.fail(new Error("write a command after the !")); return; }
+    this.state.drafts.delete(composerKey(machine, threadId));
+    this.schedule();
+    const size = { ...this.run.size };
+    this.whenMade(machine, threadId, () => client.rpc("shell.run", { threadId, command, ...size }))
+      .then((r) => this.run.started(r.terminalId, size))
+      .catch((e: Error) => this.fail(new Error(`!${command}: ${e.message}`)));
+  }
+
   send = (text: string): void => {
     const v = this.state.view;
     if (!v) return;
@@ -626,9 +643,10 @@ class Store {
     if (!client) return;
     // A covey command is the app's own work and never reaches the agent (#16).
     // There is no `/` menu on this screen yet, so the command is typed whole.
-    // A `!` command needs a terminal to show the program's screen, which the
-    // app does not have; the page refuses it in the same words.
-    if (shellCommand(text) !== null) { this.fail(new Error(SHELL_REFUSAL)); return; }
+    // A `!` command runs on the daemon's machine, in a pty (#253). What it
+    // prints comes back in its `shell` item; a screen it draws, `RunView` shows.
+    const command = shellCommand(text);
+    if (command !== null) { this.runShell(machine, threadId, client, command); return; }
     const own = coveyCommand(text);
     if (own) {
       if (own.name !== "clear") { this.fail(new Error(`/${own.name} is not a command covey answers`)); return; }

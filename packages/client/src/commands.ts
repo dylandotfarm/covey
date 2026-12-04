@@ -133,8 +133,7 @@ export function shellCommand(text: string): string | null {
 
 /**
  * How a `!` command ended, in the words every client paints under it, or
- * `null` while it runs. What a running command says is each client's own,
- * because only the terminal client can show the program's screen.
+ * `null` while it runs. `shellStatus` adds the words for a command that runs.
  */
 export function shellEnd(item: ShellRunItem): string | null {
   if (item.status === "running") return null;
@@ -147,11 +146,3 @@ export function shellEnd(item: ShellRunItem): string | null {
 export function shellFailed(item: ShellRunItem): boolean {
   return item.status === "error" || (item.exitCode ?? 0) !== 0 || (!!item.signal && item.signal !== "SIGHUP");
 }
-
-/**
- * What a client that cannot run a `!` command says instead of sending the
- * line on. Sent as prose it would reach the agent as a request, which is not
- * what the reader typed it for. One sentence, because the page and the phone
- * both refuse.
- */
-export const SHELL_REFUSAL = "! runs a command from covey's terminal client; this client cannot run one yet";

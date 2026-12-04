@@ -673,9 +673,49 @@ mid-turn does. A thread that is archived or deleted ends the command and tells t
 nothing, because nobody is left to read it. One command runs at a time per thread: a
 second would share the reader's keyboard with the first.
 
-The page and the phone paint the item and do not run a command yet, because only a
-terminal can show a program's screen; the page refuses a `!` draft rather than send it to
-the agent as prose.
+**The page and the phone run a command too (#253).** A command that only prints needs no
+emulator: its text arrives in the item, and every client paints the item. A command that
+takes the panel shows its screen in place of the transcript — xterm.js on the page, loaded
+through the import map the first time a command needs it, and `@xterm/headless` on the
+phone, painted as one `<Text>` per row (`mobile/src/termScreen.ts`). Under the screen are
+the three things a phone has no other way to do: a bar of the keys it has no key for, a
+line to type or paste into, and the web addresses on the screen as buttons. Those three are
+the whole of a login: a menu walked with the arrows, an address to open, and a code to
+paste back. The rules the clients share are `client/src/shellPanel.ts`:
+
+- `terminalLinks` joins an address across rows. Claude Code is built on Ink, and Ink breaks
+  a long address with a cursor move rather than with the terminal's own wrap, so no
+  emulator can join the rows. A row that an address fills to the right edge continues on
+  the next row. The OSC 8 hyperlinks in the stream count as well.
+- `pasteData` puts the line inside the paste markers when the program asked for them, and
+  the enter goes in a second write. A program that reads text and enter in one chunk can
+  take the enter as part of the paste.
+- `RunAttach` drops every byte until `shell.attach` answers. The answer holds everything the
+  command wrote up to the subscription, and a socket keeps its order. So a push that comes
+  before the answer is already in the scrollback, and painting it would draw it twice.
+
+**Every client attaches the same way, whoever started the command.** The client calls
+`shell.attach` and builds the screen new from the scrollback. A command started from the
+phone therefore shows in the terminal client, and a page opened while a login waits shows
+the login. A socket that comes back holds no subscription to the stream, so each client
+attaches again on reconnect. Without that, the screen froze where the old socket stopped,
+while the program went on. The terminal client attaches in `reattachRun` and `adoptRun`.
+
+**One client sets the size of the pty, and every client paints at that size.** A command
+has one pty and any number of clients. When every client sent its own size on attach,
+the last one won, and every other client painted output drawn for another width. The
+daemon now sends a `resize` event on the stream when the pty changes size, and each
+client resizes its screen to it. `RunSizing` says which client sends a size: the client
+that started the command, or the client the reader last typed into, because that is the
+screen they use. Attaching, reconnecting and a window that changes size send nothing
+from any other client. A screen smaller than the pty clips it in the terminal client and
+scrolls it on the page and the phone.
+
+The phone paints every space of a row as a non-breaking space. A row is one line that must
+not wrap, and react-native-web sets `white-space: nowrap` on such a line, which collapses
+ordinary spaces: the indent a program drew went, and a blank row took no height. The
+package `@xterm/headless` names a `module` file that it does not ship, so `metro.config.js`
+sends the name to the CommonJS build that it does ship.
 
 ## Secrets: an environment the agent uses and never reads
 
