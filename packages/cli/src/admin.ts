@@ -63,7 +63,7 @@ export type AdminVerb =
   | { kind: "project.archive"; project: string; archived: boolean }
   | { kind: "project.rename"; project: string; title: string }
   | { kind: "project.delete"; project: string }
-  | { kind: "thread.create"; project: string; title?: string; text?: string; model?: string }
+  | { kind: "thread.create"; project: string; title?: string; text?: string; model?: string; agent?: string }
   | { kind: "thread.send"; thread: string; text: string }
   | { kind: "thread.rename"; thread: string; title: string }
   | { kind: "thread.archive"; thread: string; archived: boolean }
@@ -84,7 +84,7 @@ or a project by its title.
   covey admin project archive|unarchive <project>
   covey admin project delete <project>
                              asks the reader first, in this conversation
-  covey admin thread create <project> [--title T] [--model M] [--text "…" | --text-file F]
+  covey admin thread create <project> [--title T] [--model M] [--agent A] [--text "…" | --text-file F]
                              a new thread; --text sends it its first message
   covey admin thread send <thread> --text "…" | --text-file F
   covey admin thread rename <thread> <title>
@@ -102,7 +102,7 @@ Put --on <machine> on any of these to act on that machine: covey admin --on box 
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--port", "--on"]);
+const VALUE_FLAGS = new Set(["--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--port", "--on", "--agent"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -206,7 +206,8 @@ function parseThread(
   if (verb === "create") {
     const title = str(flags, "--title");
     const model = str(flags, "--model");
-    return { request: { kind: "thread.create", project: a, ...(title ? { title } : {}), ...(text ? { text } : {}), ...(model ? { model } : {}) } };
+    const agent = str(flags, "--agent");
+    return { request: { kind: "thread.create", project: a, ...(title ? { title } : {}), ...(text ? { text } : {}), ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
   }
   if (verb === "send") return text ? { request: { kind: "thread.send", thread: a, text } } : { error: "covey admin thread send needs --text \"…\" or --text-file F" };
   if (verb === "rename") return b ? { request: { kind: "thread.rename", thread: a, title: b } } : { error: "covey admin thread rename needs the new title after the thread" };
@@ -321,8 +322,8 @@ export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "mach
       if ("error" in p) return p;
       const threadId = newId();
       const steps: AdminStep[] = [{
-        command: { type: "thread.create", projectId: p.id, threadId, sessionId: newId(), ...(req.title ? { title: req.title } : {}), ...(req.model ? { model: req.model } : {}) },
-        done: `made the thread ${threadId.slice(0, 8)} in ${p.title}`,
+        command: { type: "thread.create", projectId: p.id, threadId, sessionId: newId(), ...(req.title ? { title: req.title } : {}), ...(req.model ? { model: req.model } : {}), ...(req.agent ? { agent: req.agent } : {}) },
+        done: `made the thread ${threadId.slice(0, 8)} in ${p.title}${req.agent ? ` on ${req.agent}` : ""}`,
       }];
       if (req.text) steps.push({ command: { type: "turn.send", threadId, turnId: newId(), text: req.text }, done: "and sent it its first message" });
       return steps;

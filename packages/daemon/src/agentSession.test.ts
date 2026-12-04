@@ -109,7 +109,7 @@ test("a backend that can resume and takes a plugin is given both", async (t) => 
   assert.deepEqual(s.sessions[0]!.params.redact({ a: 1 }), { a: 1 });
 });
 
-test("a backend that cannot resume or take a plugin starts fresh, with neither", async (t) => {
+test("a backend that cannot resume or take a plugin starts fresh, and is told where the skill is", async (t) => {
   const s = setup(NOTHING);
   t.after(s.cleanup);
   await s.send();
@@ -117,7 +117,10 @@ test("a backend that cannot resume or take a plugin starts fresh, with neither",
   const params = s.sessions[0]!.params;
   assert.equal(params.resume, false);
   assert.equal(params.plugins, undefined);
-  assert.equal(params.systemPromptAppend, undefined);
+  // The preamble still goes, with the skill's file in place of the skill's
+  // name, because an agent with no plugin cannot load a skill by name (#250).
+  assert.match(params.systemPromptAppend ?? "", /covey thread/);
+  assert.match(params.systemPromptAppend ?? "", /\/srv\/covey\/plugin\/skills\/covey\/SKILL\.md/);
 });
 
 test("a backend with no background tasks is refused by name, and never asked", async (t) => {

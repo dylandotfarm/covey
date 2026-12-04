@@ -20,6 +20,7 @@ import { sourceRoot } from "./update.js";
 import { coveyPlugin } from "./plugin.js";
 import { credentialExpiry, refreshCredentials } from "./auth.js";
 import { transcribeUrl } from "./transcribe.js";
+import { acpAgentInfos } from "./acpAgents.js";
 
 export interface RunDaemonOptions {
   port?: number;
@@ -73,12 +74,7 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
     claudeCodeVersion: claudeInstall.version ?? undefined,
     claudeInstall,
     tailnetName: ts?.dnsName, tailnetIps: ts?.ips,
-    // `transcribes` is read here and not per call: a client that knows this
-    // machine has no service set up never uploads an utterance to it (#180).
-    capabilities: {
-      claude: true, worktrees: true, moveThreads: true,
-      transcribes: transcribeUrl() !== null, providers: ["claude"],
-    },
+    capabilities: daemonCapabilities(),
     settings: machineSettings(config),
     projectsDir: projectsDir(),
     ...(app ? { appBuild: app } : {}),
@@ -232,4 +228,20 @@ function removeOldClaudeInstalls(log: (m: string) => void) {
   if (!existsSync(dir)) return;
   try { rmSync(dir, { recursive: true, force: true }); log(`removed the Claude Code installs in ${dir}`); }
   catch (e) { log(`could not remove ${dir}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+/**
+ * What this daemon can run. `transcribes` is read here and not per call: a
+ * client that knows this machine has no service set up never uploads an
+ * utterance to it (#180). The ACP agents (#250) are read once at start like
+ * the rest of this record; a session looks for its agent's binary again when
+ * it starts, so an agent installed later still runs.
+ */
+function daemonCapabilities(): MachineInfo["capabilities"] {
+  const agents = acpAgentInfos();
+  return {
+    claude: true, worktrees: true, moveThreads: true,
+    transcribes: transcribeUrl() !== null,
+    providers: agents.some((a) => a.installed) ? ["claude", "acp"] : ["claude"], agents,
+  };
 }

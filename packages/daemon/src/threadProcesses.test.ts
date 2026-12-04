@@ -60,6 +60,22 @@ test("only a tool call of this thread is on the list", () => {
   assert.deepEqual(processLabels(ps), ["npm run dev", "python3 -m http.server 8000"]);
 });
 
+test("an ACP agent's tool call is on the list, and the agent itself is not (#250)", () => {
+  const mark = "COVEY_THREAD_ID=t1";
+  const root = fakeProc([
+    { pid: 10, ppid: 1, env: ["HOME=/h"], argv: ["node", "main.js"] },
+    // The agent carries covey's mark, as everything it starts does.
+    { pid: 20, ppid: 10, env: [mark, "COVEY_AGENT=opencode"], argv: ["opencode", "acp"] },
+    // A server one of its tool calls left running, outside the tree.
+    { pid: 30, ppid: 1, env: [mark, "COVEY_AGENT=opencode"], argv: ["python3", "-m", "http.server"] },
+    // The same agent on another thread.
+    { pid: 40, ppid: 1, env: ["COVEY_THREAD_ID=t2", "COVEY_AGENT=opencode"], argv: ["sleep", "100"] },
+  ]);
+  assert.deepEqual(findThreadProcesses("t1", { procRoot: root, self: 10, exclude: [20] }).map((p) => p.pid), [30]);
+  // Without the exclusion the agent would be on its own list.
+  assert.deepEqual(findThreadProcesses("t1", { procRoot: root, self: 10 }).map((p) => p.pid), [20, 30]);
+});
+
 test("a label is the command the agent wrote", () => {
   assert.equal(commandLabel(WRAP("cd web && pnpm dev --port 'a b'")), "cd web && pnpm dev --port 'a b'");
   assert.equal(commandLabel("node   server.js\n"), "node server.js");

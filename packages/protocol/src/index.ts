@@ -273,11 +273,33 @@ export interface MachineCapabilities {
    * rather than trusting this.
    */
   transcribes?: boolean;
-  /** Future: "codex", "acp" ... */
+  /** The kinds of agent this daemon can drive. `acp` is listed when at
+   *  least one agent in `agents` is installed. */
   providers: ProviderName[];
+  /**
+   * The agents this machine can drive over the Agent Client Protocol (#250),
+   * besides Claude Code. Each row is an agent covey knows how to start, with
+   * whether its binary is on this machine. Absent on a daemon built before
+   * ACP.
+   */
+  agents?: AcpAgentInfo[];
 }
 
-export type ProviderName = "claude";
+/**
+ * `claude` is Claude Code through its SDK. `acp` is any agent that speaks the
+ * Agent Client Protocol; `Thread.agent` says which one.
+ */
+export type ProviderName = "claude" | "acp";
+
+/** One agent a machine can drive over ACP (#250). */
+export interface AcpAgentInfo {
+  /** The id a thread stores in `Thread.agent`: `opencode`, `goose`, … */
+  id: string;
+  /** The name to show: `OpenCode`, `Goose`, … */
+  name: string;
+  /** The binary covey starts is on this machine's PATH. */
+  installed: boolean;
+}
 
 /**
  * What a machine is made of, and what the daemon can run on it.
@@ -934,6 +956,12 @@ export interface Thread {
    */
   origin?: ThreadOrigin;
   provider: ProviderName;
+  /**
+   * The ACP agent this thread runs (#250), an `AcpAgentInfo.id`, when
+   * `provider` is `acp`. Absent on every Claude thread. It is fixed when the
+   * thread is made: a conversation cannot move from one agent to another.
+   */
+  agent?: string;
   /** SDK session id — minted client-side before the first turn. */
   sessionId: string;
   /**
@@ -2792,6 +2820,12 @@ export type Command =
       origin?: ThreadOrigin;
       /** The issue this thread takes, recorded as `thread.takeIssue` would. */
       issue?: number;
+      /**
+       * Run this thread on an ACP agent (#250), by `AcpAgentInfo.id`, rather
+       * than on Claude Code. Refused, with code `unsupported`, when this
+       * machine does not know the agent.
+       */
+      agent?: string;
     }
   | { type: "thread.rename"; threadId: ThreadId; title: string }
   /**
