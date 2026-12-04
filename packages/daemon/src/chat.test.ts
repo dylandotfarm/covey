@@ -271,12 +271,43 @@ test("a delete from the admin tier needs the chat's own conversation to ask in",
   assert.ok(s.db.getThread("t1"));
 });
 
+test("admin.ask asks the reader in the chat for a delete on another machine, and runs nothing", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  const chat = await s.engine.openChat();
+  await s.turn(chat.threadId);
+  const key = (s.seen[0]!.env as Record<string, string>).COVEY_ADMIN_KEY;
+  const open = await socket(s.engine, t);
+
+  // An ordinary thread may not ask.
+  const plain = await open();
+  await plain.rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: "t1" });
+  await assert.rejects(plain.rpc("admin.ask", { summary: "Delete the thread x on box", command: { type: "thread.delete", threadId: "x" } }), (e: RpcError) => e.code === "forbidden");
+
+  const { rpc } = await open();
+  await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: chat.threadId, adminKey: key });
+  const no = rpc("admin.ask", { summary: "Delete the thread \"x\" of Api on box, with its transcript and worktree", command: { type: "thread.delete", threadId: "t1" } });
+  const ask = await pendingAsk(s.engine, chat.threadId);
+  assert.equal(ask.summary, "Delete the thread \"x\" of Api on box, with its transcript and worktree");
+  await s.send({ type: "approval.respond", threadId: chat.threadId, requestId: ask.requestId, behavior: "deny" });
+  await assert.rejects(no, (e: RpcError) => e.code === "denied");
+
+  const yes = rpc("admin.ask", { summary: "Delete the thread \"x\" of Api on box, with its transcript and worktree", command: { type: "thread.delete", threadId: "t1" } });
+  const ask2 = await pendingAsk(s.engine, chat.threadId);
+  await s.send({ type: "approval.respond", threadId: chat.threadId, requestId: ask2.requestId, behavior: "allow" });
+  assert.deepEqual(await yes, { ok: true });
+  assert.ok(s.db.getThread("t1"), "the answer is the whole of it: nothing here was deleted");
+});
+
 test("the approval names what goes with a delete", () => {
   const p = { id: "p", title: "Api" } as Project;
   const th = { id: "t", title: "Fix login", projectId: "p" } as Thread;
   const look = { project: (id: string) => (id === "p" ? p : null), thread: (id: string) => (id === "t" ? th : null), threadsOf: () => 3 };
   assert.equal(describeDestructive({ type: "project.delete", projectId: "p" }, look), "Delete the project Api and its 3 threads on this machine, with their transcripts and worktrees");
   assert.equal(describeDestructive({ type: "thread.delete", threadId: "t" }, look), "Delete the thread \"Fix login\" of Api, with its transcript and worktree");
+  assert.equal(describeDestructive({ type: "project.delete", projectId: "p" }, look, "box"), "Delete the project Api and its 3 threads on box, with their transcripts and worktrees");
+  assert.equal(describeDestructive({ type: "thread.delete", threadId: "gone" }, look, "box"), "Delete the thread gone, which box does not hold");
 });
 
 test("an approval the daemon asked before a restart expires, with nothing behind it to answer", async (t) => {

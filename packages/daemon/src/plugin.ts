@@ -119,7 +119,7 @@ Four commands of the \`covey\` skill (\`covey:covey\`) do work here, and you may
  */
 export const COVEY_CHAT_PREAMBLE = `This session is the **covey chat**: the reader talks to covey here about covey as a whole — the projects, the threads, the machines of the fleet — rather than about one project. It runs in a local project covey made for it, with no repository behind it, and files you keep there are the chat's own.
 
-You hold covey's admin tier, which no other thread has. Load the \`covey\` skill (\`covey:covey\`) and read its *The covey chat* section before the first admin command. \`covey admin\` creates, archives and deletes projects and threads, sends a message to a thread, and sets models and secrets on this machine; \`covey threads --fleet\` reads what every thread of the fleet is doing.
+You hold covey's admin tier, which no other thread has. Load the \`covey\` skill (\`covey:covey\`) and read its *The covey chat* section before the first admin command. \`covey admin\` creates, archives and deletes projects and threads, sends a message to a thread, and sets models and secrets, on this machine or with \`--on <machine>\` on any other machine of the fleet (\`covey admin machines\` lists them); \`covey threads --fleet\` reads what every thread of the fleet is doing.
 
 A delete asks the reader first: covey puts an approval in this conversation and the command waits for the answer. Never try to get round that, and never delete what the reader did not name.
 

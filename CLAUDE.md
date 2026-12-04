@@ -683,7 +683,15 @@
   is not one socket call from being skipped. **The tier is a gate on covey's verbs and not a
   sandbox**: an agent is the reader's own user on the reader's own machine. `admin.command`
   takes the ordinary commands in `ADMIN_COMMANDS` and nothing else, and acts on the chat's
-  own machine; `covey threads --fleet` is how the chat reads the rest of the fleet. Change
+  own machine. **`covey admin --on <machine>` acts on another machine of the chat's fleet**,
+  because the chat is one per fleet and its admin work must not stop at the box it runs on.
+  No daemon dials a daemon for it: the CLI asks its own daemon `admin.check` first, then
+  `machine.access`, and dials that machine with the fleet's token, as `covey threads` does —
+  so the other machine sees an ordinary client, which may already send every command there,
+  and its key would gate nothing. A delete there is asked *here* (`admin.ask`, which raises
+  the approval in the chat and runs nothing), in `describeDestructive`'s words naming the
+  machine, and is sent only on a yes. Only the `hello` is bounded, never the work, because a
+  `project create --url` clones. `covey threads --fleet` is how the chat reads the fleet. Change
   `packages/cli/src/admin.ts`, `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section
   together.
 - The **first run** (#252) sets a machine up with the reader. `machine.setup` answers a

@@ -3342,6 +3342,14 @@ export interface RpcMethods {
    * the ones that only read as well — is refused by name in an ordinary thread.
    */
   "admin.check": { params: Record<string, never>; result: { ok: true } };
+  /**
+   * Ask the reader before a delete on *another* machine of the fleet, in the
+   * chat's own conversation, and answer when they do. Nothing is run here:
+   * `covey admin --on` sends the delete to that machine itself once this
+   * resolves. Admin tier only, like `admin.command`, and refused with code
+   * `denied` when the reader says no or nobody answers.
+   */
+  "admin.ask": { params: { summary: string; command: Command }; result: { ok: true } };
   /** Live branch state, asked for when offering where a new thread should run. */
   "project.git": { params: { projectId: ProjectId }; result: ProjectGit };
   /**
