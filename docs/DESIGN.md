@@ -2128,11 +2128,32 @@ work. It carries the message text and nothing else — `tools: []`, `settingSour
 leaves no transcript on disk or in the db. It is bounded by a 20s abort and never throws:
 a failure just leaves the derived title in place.
 
-`Thread.titleAuto` records whose title it is. `thread.rename` clears it, and the generator
-re-checks it before writing, so a title the user typed is never overwritten — including when
-they rename the thread while the model is still thinking. Only the first message titles a
-thread; later turns leave it alone. Threads from before the flag existed are read through
-the sentinel it replaced (`title === "New thread"`).
+`Thread.titleSource` records who named the thread, and so who may name it again (#51):
+
+- `user`: a person typed the title with `thread.rename`. Nothing in covey renames it.
+- `auto`: covey took the title from the first message.
+- `creator`: a program supplied the title, at `thread.create` or through an issue the
+  thread took. Nobody typed it, so it carries no promise.
+
+Two events name a thread, and a turn is neither of them:
+
+1. The first message names an `auto` thread. A `creator` title stands, because a program
+   chose it on purpose.
+2. An issue the thread takes names the thread `#N <issue title>`, unless a person typed the
+   title. This is the redirect: an agent that moves to other work runs `covey issue take`,
+   and the row stops naming work the thread no longer does. The same number taken again
+   names nothing. An issue named in the same `thread.create` as a title leaves that title.
+
+covey does not re-derive a title when the conversation drifts. A title that changes while
+the reader is not looking is a row the reader can no longer find, which is worse than a
+stale one. An issue is a fact the thread states about its own work, and it happens a few
+times in the life of a thread, not once per turn.
+
+The generator checks the source again before it writes, so a title the user typed is never
+overwritten, including a rename made while the model is still thinking. `titleAuto` is still
+written beside the source, for a daemon too old to read it. A thread from before
+`titleSource` is read through `titleAuto`, and a thread from before that through the
+sentinel it replaced (`title === "New thread"`).
 
 ## Turn checkpoints and diffs
 

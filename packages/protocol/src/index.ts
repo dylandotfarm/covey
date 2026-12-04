@@ -923,6 +923,8 @@ export interface ThreadOrigin {
   parentThreadId?: ThreadId;
 }
 
+export type TitleSource = "user" | "auto" | "creator";
+
 export interface Thread {
   id: ThreadId;
   projectId: ProjectId;
@@ -934,6 +936,19 @@ export interface Thread {
    * Absent on threads created before auto-titling existed.
    */
   titleAuto?: boolean;
+  /**
+   * Who named the thread, which decides who may name it again (#51):
+   *
+   * - `user`: a person typed it with `thread.rename`. Nothing renames it.
+   * - `auto`: the daemon took it from the first message.
+   * - `creator`: a program supplied it — at `thread.create`, or the daemon
+   *   from the issue the thread took. Nobody typed it, so a later issue
+   *   replaces it, but the first message does not.
+   *
+   * Absent on a thread created before this existed; `titleSourceOf` in the
+   * daemon reads `titleAuto` then, so such a thread keeps the rules it had.
+   */
+  titleSource?: TitleSource;
   /**
    * Who asked for this thread. Absent on every thread created before this
    * existed, and on a thread whose creator named no client — the same rule
