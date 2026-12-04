@@ -14,7 +14,7 @@
  * Pure, and the TUI, the page and the phone all read it, so the three clients
  * open the same conversation.
  */
-import { isChatProject, type Project } from "@covey/protocol";
+import { isChatProject, type Command, type Project, type Thread } from "@covey/protocol";
 import { fleetKey } from "./fleets.js";
 
 /** One machine, as this rule needs to see it. */
@@ -74,4 +74,35 @@ export function chatOpenError(message: string, machine: string): string {
   return /unknown method chat\.open/.test(message)
     ? `${machine} runs a covey from before the covey chat: update it, then open the chat again`
     : `could not open the covey chat on ${machine}: ${message}`;
+}
+
+/**
+ * The line the approval for an admin delete shows (#247). It names what goes
+ * and how much goes with it, because "delete project" over a project of forty
+ * threads is not the question the reader thinks they are answering.
+ *
+ * `machine` names another machine of the fleet, when the delete is to happen
+ * there: the approval is always in the chat's own conversation, so it has to
+ * say where the thing it deletes is. The daemon and `covey admin --on` both
+ * read this, so a delete here and a delete there ask in the same words.
+ */
+export function describeDestructive(
+  cmd: Command,
+  look: { project(id: string): Project | null; thread(id: string): Thread | null; threadsOf(projectId: string): number },
+  machine?: string,
+): string {
+  const where = machine ? `on ${machine}` : "on this machine";
+  if (cmd.type === "project.delete") {
+    const p = look.project(cmd.projectId);
+    if (!p) return `Delete the project ${cmd.projectId}, which ${machine ?? "this machine"} does not hold`;
+    const n = look.threadsOf(p.id);
+    return `Delete the project ${p.title} and its ${n} thread${n === 1 ? "" : "s"} ${where}, with their transcripts and worktrees`;
+  }
+  if (cmd.type === "thread.delete") {
+    const t = look.thread(cmd.threadId);
+    if (!t) return `Delete the thread ${cmd.threadId}, which ${machine ?? "this machine"} does not hold`;
+    const p = look.project(t.projectId);
+    return `Delete the thread "${t.title}"${p ? ` of ${p.title}` : ""}${machine ? ` ${where}` : ""}, with its transcript and worktree`;
+  }
+  return cmd.type;
 }
