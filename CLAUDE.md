@@ -944,6 +944,19 @@
   `package.json`), and a version outside that minor line, or older than it, is a
   warning on the row and in the log — read at start and again from every session's
   `onSessionInit`, because `claude update` moves it under a running daemon.
+- A thread can run **another agent over ACP** (#250): `acpBackend.ts` is the second
+  `AgentSession`, and `Thread.provider: "acp"` with `Thread.agent` picks it (`backendFor` in
+  the engine). Covey starts the agent the user installed and holds none of its credentials.
+  Three rules hold it. The project's and the machine's models are Claude's, so an ACP thread
+  runs its own model or the agent's default (`sessionModel`). The machine-wide Claude work —
+  the models query, the credential watch and refresh — stays on the Claude backend, and a
+  rotation cycles only sessions whose backend has `credentials`. And the preamble names the
+  skill's *file* (`preambleWithoutPlugin`), because an agent with no plugin cannot load a
+  skill by name. Two more follow from the first: `model.apply` leaves an ACP thread's own
+  model in place, because nothing would replace it; and an archive finds an ACP agent's tool
+  calls by covey's own `COVEY_AGENT` mark, because the agent sets no `CLAUDECODE`, and leaves
+  the agent's own pid (`AgentSession.pid`) to the session's stop.
+  `docs/DESIGN.md` → *Driving another agent over ACP* holds the rest.
 - The model picker is read from the Claude Code covey runs, not from a list covey ships:
   the daemon asks it (`packages/daemon/src/models.ts`, a query whose prompt never yields —
   no turn, no tokens, about 300 ms) and the answer rides on `MachineInfo.models`. The

@@ -152,6 +152,70 @@ so successive turns reuse the subprocess. Options that matter:
 - Tool results arrive as `user` messages with `tool_result` blocks and are joined to the tool
   item by `tool_use_id`.
 
+## Driving another agent over ACP (#250)
+
+The second backend is `acpBackend.ts`. It drives any agent that speaks the Agent Client
+Protocol (ACP): JSON-RPC 2.0 on the agent's stdio, one message on each line. OpenCode, Goose,
+Gemini CLI and Qwen Code speak it, and Codex speaks it through the `codex-acp` adapter.
+`acpAgents.ts` holds the list: an id, the binary, and the arguments that start ACP. A thread
+names its agent at `thread.create` with `agent`, and the daemon stores it as
+`Thread.provider: "acp"` and `Thread.agent`. A thread keeps its agent for good.
+
+The rules:
+
+- **Covey starts the agent the user installed**, as it does with Claude Code (#245). It looks
+  for the binary again at each session start, on the PATH and then in the places installers
+  use. Covey ships no agent and holds no agent's credentials. Each agent logs in with its own
+  flow. When an agent answers `session/new` with the code for "log in first", the error names
+  the agent and its login methods.
+- **The engine picks the backend for each thread** (`backendFor`) and reads the capability
+  flags of that backend. The machine-wide work stays with Claude Code: the models query, the
+  credential watch, and the token refresh. A credential rotation cycles only the sessions of
+  a backend with `credentials`.
+- **Model defaults belong to Claude.** The project and machine defaults are Claude model
+  names, so a backend without `models` gets only the thread's own model. The ACP session puts
+  that model on the agent through the agent's model config option. Goose reads its model from
+  the environment, so `openrouter/qwen/qwen3-coder` becomes `GOOSE_PROVIDER` and
+  `GOOSE_MODEL` at the start. A key for a model service, such as `OPENROUTER_API_KEY`, is an
+  ordinary covey secret. It reaches the agent in the environment, as it reaches Claude Code.
+- **The preamble reaches every agent.** An ACP agent takes no plugin, so it cannot load the
+  `/covey` skill by name. The engine sends it the preamble with the path of `SKILL.md` in it
+  (`preambleWithoutPlugin`). The session sends the preamble as the system prompt when the
+  agent offers `sessionCapabilities.systemPrompt`. Otherwise the preamble goes in front of the
+  first message of a new session. The `covey` command works for any agent with a shell,
+  because it reads `COVEY_THREAD_ID` from the environment.
+- **A released session comes back.** Covey writes the agent's own session id into the
+  thread's `transcripts` row, so the engine's resume test finds it. The next session asks the
+  agent for `session/load` and ignores the history that the agent replays. An agent that
+  cannot load a session starts a new one, and a note says that the earlier conversation is
+  gone.
+- **Approvals.** `session/request_permission` becomes an `approval` item. "Always" is offered
+  only when the agent offers `allow_always`. A deny picks the agent's `reject_once`. When an
+  agent has a mode that matches covey's permission mode (`plan`, `yolo`, `autoEdit`), covey
+  sets that mode with `session/set_mode`. When it has none, covey answers for the agent:
+  `bypassPermissions` allows each request, `acceptEdits` allows file changes, and `plan`
+  refuses every change.
+- **What ACP does not give.** ACP v1 reports no token counts, so a turn has no figures. There
+  are no background tasks, so `turn.background` is refused with the agent's name. ACP takes
+  no message into a prompt that runs, so a folded message goes as the next prompt of the
+  same covey turn. After esc, the next message waits for the agent to answer the cancel,
+  for `CANCEL_GRACE_MS` at most. An agent that ignores `session/cancel` would otherwise hold
+  the thread busy until the session is released.
+- **An archive stops what an ACP agent left running.** The archive rule finds a tool call by
+  `CLAUDECODE=1`, which only Claude Code sets. So the ACP session puts `COVEY_AGENT` in the
+  agent's environment, and every tool call inherits it. The agent itself carries the mark
+  too, so the engine leaves its pid off the list (`AgentSession.pid`); the session's stop
+  ends it. A helper that the agent starts for itself, such as a language server, is on the
+  list and is stopped. It would outlive the agent otherwise.
+- **The model defaults do not take an ACP thread's own model.** A project or machine model
+  clears the model of each Claude thread inside it, so that thread follows the new default.
+  An ACP thread does not follow those defaults, so `model.apply` leaves its model in place.
+- **The plan** (`plan` updates) is one tool row for each plan, rewritten as the agent ticks it
+  off. The agent's `/` commands go into the thread's menu.
+
+`packages/daemon/test/fakeAcpAgent.mjs` is a small agent that speaks the protocol, and
+`acp.test.ts` drives the engine against it through a real pipe.
+
 ## Session lifetime
 
 A live session is a CLI subprocess that costs 270-390 MB of resident memory (measured on
@@ -2443,8 +2507,10 @@ streaming, queueing, and diff capture.
 
 - **Windows**: paths, config dirs and the Tailscale binary lookup are in place; `git worktree`,
   signal handling and the alternate-screen escape are untested there.
-- **Other providers**: `Thread.provider` and `MachineCapabilities.providers` exist, and the
-  engine drives a session through `AgentSession`; Claude Code is the only backend so far.
+- **Other agents**: the daemon drives ACP agents (#250), and `covey admin thread create
+  --agent` makes a thread on one. No client offers the agent in its pickers yet, and a
+  thread's agent is not painted on its row. `MachineCapabilities.agents` says which agents a
+  machine has, for the picker to read.
 - **Attachments**: drag-and-drop attaches a file of any type, and `ctrl+v` attaches what the
   clipboard holds — a copied file, image bytes of any type the model takes, or text, which
   goes back through the drop parser so a copied path becomes the file it names. With shift it
