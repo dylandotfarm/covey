@@ -754,16 +754,12 @@ export class Engine {
     const bad = adminCommandError(String((cmd as { type?: unknown })?.type));
     if (bad) throw new EngineError("unsupported", bad);
     if (adminIsDestructive(cmd.type)) {
-      const chat = this.db.getThread(caller);
-      const p = chat ? this.db.getProject(chat.projectId) : null;
-      if (!chat || !isChatProject(p)) throw new EngineError("forbidden", "a delete asks the reader first, in the covey chat's conversation, and this connection named no covey chat thread");
       const summary = describeDestructive(cmd, {
         project: (id) => this.db.getProject(id),
         thread: (id) => this.db.getThread(id),
         threadsOf: (id) => this.db.listThreads().filter((t) => t.projectId === id).length,
       });
-      const answer = await this.askReader(chat.id, summary, cmd, signal);
-      if (answer !== "allowed") throw new EngineError("denied", answer === "denied" ? `the reader said no: ${summary}` : `nobody answered: ${summary}`);
+      await this.adminAsk(caller, summary, cmd, signal);
     }
     // What the chat makes is the reader's: they asked the chat for it. And it
     // is not the chat's child, because it lives in another project, where a
@@ -775,6 +771,25 @@ export class Engine {
     const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT } }
       : cmd.type === "turn.send" ? { ...cmd, system: undefined } : cmd;
     return this.dispatch({ ...sent, commandId: randomUUID() }, CHAT_CLIENT, "");
+  }
+
+  /**
+   * Ask the reader, in the covey chat's conversation, before a delete. Resolves
+   * when they allow it, and throws `denied` when they do not or nobody answers.
+   *
+   * `adminCommand` asks here before a delete on this machine. `covey admin
+   * --on` asks here before a delete on *another* machine of the fleet, which it
+   * then sends there itself: the reader is in this conversation, so this is
+   * where the question goes, whichever machine holds the thing. Nothing is run
+   * here — the answer is the whole of it.
+   */
+  async adminAsk(caller: string, summary: string, input: unknown, signal?: AbortSignal): Promise<void> {
+    const chat = this.db.getThread(caller);
+    const p = chat ? this.db.getProject(chat.projectId) : null;
+    if (!chat || !isChatProject(p)) throw new EngineError("forbidden", "a delete asks the reader first, in the covey chat's conversation, and this connection named no covey chat thread");
+    if (typeof summary !== "string" || summary.trim() === "") throw new EngineError("bad_body", "admin.ask needs the sentence the approval shows");
+    const answer = await this.askReader(chat.id, summary, input, signal);
+    if (answer !== "allowed") throw new EngineError("denied", answer === "denied" ? `the reader said no: ${summary}` : `nobody answered: ${summary}`);
   }
 
   /**

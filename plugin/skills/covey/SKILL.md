@@ -500,6 +500,7 @@ this session alone a key, and `covey admin` hands it back. Every other thread
 runs the same command and is refused by name.
 
 ```
+covey admin machines                     every machine of the fleet, and whether it answers
 covey admin projects                     every project on this machine, with its id
 covey admin project create --local <name> | --url <url> [--base <branch>] [--title T]
 covey admin project rename <project> <title>
@@ -517,6 +518,10 @@ covey threads --fleet [--all]            what every thread of every project is d
 covey threads --fleet read <id>          what one of them said
 covey setup                              this machine's setup checklist
 ```
+
+Put `--on <machine>` on any verb but `machines` to act on another machine of
+the fleet: `covey admin --on box projects`, or `covey admin --on box thread
+create covey --text "…"`.
 
 **Set the machine up with the reader.** On a reader's first run, covey writes
 the setup checklist into this conversation and sends a turn that starts
@@ -555,9 +560,18 @@ The rules:
   as the reader would: what to do, and where to stop.
 - **A secret's value never goes on the command line**, which the transcript
   keeps. Put it in a variable the reader set, or pipe it in with `--stdin`.
-- **This machine only.** `covey admin` acts on the machine the chat runs on.
-  `covey threads --fleet` reads every machine of the fleet, but changes
-  nothing on them; to act on another machine, tell the reader.
+- **Say the machine when the reader does.** `covey admin` acts on the machine
+  the chat runs on, and `--on <machine>` acts on another machine of this
+  fleet. When the reader says "on box", pass `--on box`. When they name no
+  machine and the fleet has more than one, ask which one before you make a
+  project or a thread, because its files and its worktree stay where it
+  starts. A project and a thread are named against the machine they are on,
+  so read `covey admin --on box projects` or `covey threads --fleet` first.
+- **A machine that does not answer changes nothing.** The command says which
+  machine and why. Tell the reader, and do not do the work on another
+  machine in its place.
+- **One fleet.** `--on` does not reach a machine of another fleet. That fleet
+  has a covey chat of its own.
 
 ## Secrets: use them by name, never print one
 
