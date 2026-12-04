@@ -105,6 +105,16 @@ export function fallbackTitle(text: string): string {
   return first ? truncate(first) : "New thread";
 }
 
+/**
+ * The title a thread gets when it takes an issue: the number, then the
+ * issue's own title, as a reader would name it. With no title to read,
+ * the number alone still says which work the thread does.
+ */
+export function issueTitle(issue: number, title: string | null): string {
+  const t = title?.replace(/\s+/g, " ").trim();
+  return t ? truncate(`#${issue} ${t}`) : `Issue #${issue}`;
+}
+
 function truncate(s: string): string {
   return s.length > MAX_TITLE ? s.slice(0, MAX_TITLE - 1) + "…" : s;
 }
