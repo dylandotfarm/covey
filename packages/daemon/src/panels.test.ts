@@ -219,13 +219,8 @@ test("a changed file suspends the panel; it keeps its last answer and says why",
   assert.equal(readFileSync(join(s.dir, "extensions", "files", "panel.sh"), "utf8").endsWith("# edited\n"), true);
 });
 
-test("a rule may refresh only a panel its own extension holds", async (t) => {
+test("a rule may refresh only a panel its own extension holds; save refuses it by name", (t) => {
   const s = setup({ rules: [{ id: "bad", on: "files.new", do: [{ refresh: "nope" }] }] });
   t.after(s.cleanup);
-  const info = s.engine.extensions.list().find((e) => e.name === "files");
-  assert.equal(info, undefined, "nothing is saved yet");
-  s.save();
-  const bad = s.engine.extensions.list().find((e) => e.name === "files")!;
-  assert.equal(bad.state, "invalid");
-  assert.match(bad.reason!, /the rule bad refreshes the panel nope, and this extension has the panels files/);
+  assert.throws(() => s.save(), /the rule bad refreshes the panel nope, and this extension has the panels files/);
 });
