@@ -1029,6 +1029,27 @@
   coloured `T.code`, which is a code span, a fenced block and a tool's detail (a path there
   still links, as before). A dot that a letter, digit, `_` or `-` follows does not end a token. The action links of #277 (`covey:run/<id>`) are the next slices
   and are not read yet. Change `referenceConfig.ts`, the finder and the skill together.
+- **Action links** (#277, slice 2: the daemon and the TUI; the page and the phone are slice 3).
+  An action is a command in an extension's manifest (`id`, `label`, `run`, `timeout`;
+  `actionConfig.ts`, and an `args` field is refused by name until a later version), and an agent's
+  reply offers it as `[label](covey:run/<id>)`. Five rules, each a way a reply could run what a
+  reader did not mean. **A link never runs on its own**: the TUI runs one on alt+click or
+  ctrl+click, the gesture a link already has, and then asks (`actionPrompt`, `clickAction`); a
+  plain click selects and says the gesture. **The reply names the id and nothing else**: the
+  command is the manifest's, `Extensions.findAction` finds it among the approved extensions that
+  reach the thread's project, and an id two extensions define is refused by name, so a click
+  never picks between them. **Only the agent's own reply is live** (`agentOnlyActions` in
+  `lines.ts`): a note, a tool result and the reader's message get a `LinkContext` with no
+  `actions`, so a page the agent read cannot put a live link on the screen. **The route is the
+  reader's** (`action.run`, `actionRpc`): a connection that names a thread is refused, as a
+  delete is, so an agent cannot click for the reader. It is the same gate as every verb here:
+  the agent is the reader's own user, so this is a gate and not a sandbox. **The run is a `run`
+  action's** (`Engine.runActionLink`): the copy of the approved bytes, an argument list, a time
+  limit, the manifest's secrets and no others, the output through the redactor, one click at a
+  time for one thread and action. The click is `action.clicked` in the journal before the command
+  starts, and the result is a note. The span carries `Span.action` and never `Span.link`: a link
+  goes to the terminal as OSC 8, and the terminal would hand `covey:run/…` to the operating
+  system. `covey actions` and typed arguments are later steps.
 - **The forge is a preset of verbs** (#251, step 2), and `githubForge` is gone. A forge is
   one command for each verb covey owns (`integrate/verbs.ts`), and each command prints JSON.
   GitHub is the built-in preset, an extension that lives in covey's own install at

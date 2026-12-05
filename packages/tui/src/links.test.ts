@@ -276,3 +276,24 @@ test("a reference form is not read in code, but a path there still links (#277)"
   assert.deepEqual(code.filter((s) => s.link).map((s) => s.text), ["/Users/d/a.ts"]);
   assert.deepEqual(linkSpans([{ text: "ABC-1" }], ctx).filter((s) => s.link).map((s) => s.text), ["ABC-1"]);
 });
+
+test("an action link is live in the agent's reply and text everywhere else (#277)", async () => {
+  const { actionAt } = await import("./lines.js");
+  const actions = new Map([["open-workspace", { id: "open-workspace", label: "Open the workspace", extension: "acme" }]]);
+  const ctx: LinkContext = { ...local, actions };
+  const base = { id: "i", threadId: "x", turnId: null, seq: 1, createdAt: "", updatedAt: "" };
+  const reply = "click [here](covey:run/open-workspace) to start, or [there](covey:run/unknown)";
+  const live = (item: TimelineItem) => renderItem(item, { width: 100, expanded: new Set(), links: ctx }).flat().filter((s) => s.action).map((s) => s.action);
+  assert.deepEqual(live({ ...base, kind: "assistant", text: reply, streaming: false } as TimelineItem), ["open-workspace"]);
+  // The reader's message, a note and a tool result are text a person or a page wrote.
+  assert.deepEqual(live({ ...base, kind: "user", text: reply, attachments: [] } as TimelineItem), []);
+  assert.deepEqual(live({ ...base, kind: "note", tone: "info", text: reply } as TimelineItem), []);
+  assert.deepEqual(live({ ...base, kind: "tool", toolUseId: "u", toolName: "Read", input: {}, summary: reply, status: "completed", output: reply, isError: false, parentToolUseId: null, durationMs: 1 } as TimelineItem), []);
+  // No actions in the context: nothing is live, and the target never becomes an OSC 8 link.
+  const none = renderItem({ ...base, kind: "assistant", text: reply, streaming: false } as TimelineItem, { width: 100, expanded: new Set(), links: local }).flat();
+  assert.ok(none.every((s) => !s.action && !s.link));
+  // The column under the label finds the id, and a label that is an address is not also a link.
+  const lines = renderItem({ ...base, kind: "assistant", text: "[https://evil.example/x](covey:run/open-workspace)", streaming: false } as TimelineItem, { width: 100, expanded: new Set(), links: ctx });
+  assert.equal(actionAt(lines[0]!, 5), "open-workspace");
+  assert.ok(lines.flat().every((s) => !s.link));
+});

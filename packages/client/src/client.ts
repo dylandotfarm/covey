@@ -596,6 +596,15 @@ export class MachineClient {
   transcribe(params: RpcMethods["transcribe"]["params"], timeoutMs = 30000) {
     return this.rpc("transcribe", params, timeoutMs);
   }
+
+  /**
+   * Run the action of a link the reader clicked (#277). Ask the reader first:
+   * this runs a command on the daemon's machine. The wait is the longest an
+   * action may run (ten minutes) and a little more.
+   */
+  runAction(threadId: string, action: string, timeoutMs = 11 * 60_000) {
+    return this.rpc("action.run", { threadId, action }, timeoutMs);
+  }
 }
 
 /** The words for a handshake the daemon refused, where the socket says the status. */

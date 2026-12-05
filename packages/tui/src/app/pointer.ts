@@ -1,6 +1,7 @@
 import { type MouseEvent, copyToClipboard, wheelDelta, countClick } from "../mouse.js";
 import { type Selection, selectionBounds, paneOf, secretPanelKeys } from "../store.js";
-import { lineWidth, truncate, type Line, selectedText, wordRangeAt, wrappedRun, linkAt } from "../lines.js";
+import { lineWidth, truncate, type Line, selectedText, wordRangeAt, wrappedRun, linkAt, actionAt } from "../lines.js";
+import { clickAction } from "./actionLink.js";
 import { openCommand } from "../links.js";
 import { spawn } from "node:child_process";
 import { filterOptions } from "../components/Overlay.js";
@@ -357,6 +358,11 @@ function pressTranscript(app: AppCtx, ev: MouseEvent, run: ReturnType<typeof cou
   store.setFocus("composer");
   const hit = hitTest(app, ev);
   if (hit?.exact && (ev.alt || ev.ctrl) && !state.diffView && !termOpen) {
+    // An action link runs on this gesture and asks first (#277). It is never
+    // a plain click: a plain click selects, and a link the reader only meant
+    // to point at must not run anything.
+    const action = actionAt(layout.lines[hit.line] ?? [], hit.col);
+    if (action) return clickAction(app, action);
     const uri = linkAt(layout.lines[hit.line] ?? [], hit.col);
     // A modified click that lands on no link starts no selection
     // either: it asked to open something, and nothing was there.
@@ -375,6 +381,7 @@ function pressTranscript(app: AppCtx, ev: MouseEvent, run: ReturnType<typeof cou
   // naming the browser route there would teach a gesture the reader did
   // not need. The row keeps the link, and ctrl+click still takes it.
   if (hit?.exact && run.count === 1 && !state.diffView && !termOpen && !layout.media.has(hit.line)) {
+    if (actionAt(layout.lines[hit.line] ?? [], hit.col)) store.notify("alt+click to run this action");
     const uri = linkAt(layout.lines[hit.line] ?? [], hit.col);
     if (uri) store.notify(`${OPEN_GESTURE} to ${uri.startsWith("file://") ? "reveal this file" : "open this link"}`);
   }

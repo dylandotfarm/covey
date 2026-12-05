@@ -145,6 +145,8 @@ export interface ExtensionSummary {
   panels?: string[];
   /** Its reference forms (#277), which every client reads to link a token in a reply. */
   references?: ReferenceForm[];
+  /** The actions a reply may offer as a link (#277). A client paints `covey:run/<id>` live only for an id named here. */
+  actions?: ExtensionAction[];
 }
 
 /** The one machine that runs the sources of an extension. Every machine of the scope holds this record. */
@@ -1054,6 +1056,18 @@ export interface ExtensionInfo {
   panels?: PanelView[];
   /** The reference forms it defines (#277): a short token in a reply that links to an address. */
   references?: ReferenceForm[];
+  /** The actions a reply may offer as a link (#277), by id and label. */
+  actions?: ExtensionAction[];
+}
+
+/**
+ * An action of an extension (#277): what a `[label](covey:run/<id>)` link in an
+ * agent's reply may run. The manifest holds the command and a reply holds only
+ * the id, so a reply cannot choose what runs. The label is the manifest's.
+ */
+export interface ExtensionAction {
+  id: string;
+  label: string;
 }
 
 /**
@@ -3800,6 +3814,17 @@ export interface RpcMethods {
    * client's signal to fall back to whatever it can do itself rather than to
    * tell the reader covey is broken.
    */
+  /**
+   * Run an action an agent's reply offered (#277), after the reader clicked it
+   * and a client asked them. `action` is the id in `covey:run/<id>`; the daemon
+   * finds the command in an approved extension that reaches the thread's
+   * project, and nothing the reply says reaches it. Refused from a connection
+   * that names a thread, as a delete is: an agent must not click for the reader.
+   */
+  "action.run": {
+    params: { threadId: string; action: string };
+    result: { extension: string; label: string; output: string };
+  };
   "transcribe": {
     params: {
       audio: string;

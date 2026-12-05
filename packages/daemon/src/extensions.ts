@@ -43,6 +43,7 @@ import { isNewThread, isRefresh } from "./rules.js";
 import { readSources, type SourceDef } from "./sourceConfig.js";
 import { readPanels, type PanelDef } from "./panelConfig.js";
 import { readReferences } from "./referenceConfig.js";
+import { readActions, type ActionDef } from "./actionConfig.js";
 
 /** The most that one extension may hold. It bounds the work of a hash done before every session. */
 export const MAX_EXTENSION_FILES = 500;
@@ -135,7 +136,7 @@ export function changedFiles(was: Record<string, string>, now: Record<string, st
 export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>> }
 
 /** What the manifest says, as far as this covey reads it. */
-export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[]; panels: PanelDef[]; references: ReferenceForm[] }
+export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[]; panels: PanelDef[]; references: ReferenceForm[]; actions: ActionDef[] }
 
 /** Manifest keys a later step runs. Declared today, they run nothing, and the approval says so. */
 const LATER_KEYS: string[] = [];
@@ -180,8 +181,10 @@ export function readManifest(name: string, files: Map<string, Buffer>): Manifest
   if ("error" in panels) return panels;
   const references = readReferences(o.references);
   if ("error" in references) return references;
+  const actions = readActions(o.actions, files);
+  if ("error" in actions) return actions;
   const unsupported = LATER_KEYS.filter((k) => k in o || [...files.keys()].some((f) => f === k || f.startsWith(`${k}/`) || f === `${k}.json`));
-  return { secrets: secrets as string[], unsupported, forge, rules, sources, panels, references };
+  return { secrets: secrets as string[], unsupported, forge, rules, sources, panels, references, actions };
 }
 
 /** The skills of a set of files: each `skills/<dir>/SKILL.md`, by directory name. */
@@ -266,7 +269,7 @@ export class Extensions {
     const held = new Set(this.db.secretKeys("machine", ""));
     const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
     const [state, reason] = this.stateOf(r, read, missingSecrets);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}), ...(manifest.panels.length ? { panels: this.panelViews(r, manifest.panels, state, reason, read.hash) } : {}), ...(manifest.references.length ? { references: manifest.references } : {}) } };
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}), ...(manifest.panels.length ? { panels: this.panelViews(r, manifest.panels, state, reason, read.hash) } : {}), ...(manifest.references.length ? { references: manifest.references } : {}), ...(manifest.actions.length ? { actions: manifest.actions.map((a) => ({ id: a.id, label: a.label })) } : {}) } };
   }
 
   /**
@@ -632,6 +635,32 @@ export class Extensions {
     const verbs: Preset["verbs"] = {};
     for (const [verb, argv] of Object.entries(manifest.forge.verbs) as [VerbName, string[]][]) verbs[verb] = argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a));
     return { name: r.name, kind: manifest.forge.kind, source: "extension", verbs, env: this.commandEnv(r.name) };
+  }
+
+  /**
+   * The action a reply's link names (#277), for a thread of `project`. The id
+   * is all the link carries; the command comes from the manifest of an
+   * approved extension that reaches the project. An id two extensions both
+   * define is refused by name, because a click must never pick between them
+   * for the reader. An extension that is not approved gives a refusal and not
+   * the next one.
+   */
+  findAction(project: Project | null, fleet: string, id: string): { extension: string; hash: string; def: ActionDef } {
+    const ctx = { fleet, pool: project ? projectPool(project) : null };
+    const found: { extension: string; hash: string; def: ActionDef }[] = [];
+    const refused: string[] = [];
+    for (const r of this.db.listExtensions()) {
+      if (!scopeReaches(r.scope, ctx)) continue;
+      const { info, read } = this.inspect(r);
+      if (!info.actions?.some((a) => a.id === id)) continue;
+      if (info.state !== "approved" || !read) { refused.push(`${r.name} is ${info.state}${info.reason ? `: ${info.reason}` : ""}`); continue; }
+      const m = readManifest(r.name, read.files);
+      const def = "error" in m ? undefined : m.actions.find((a) => a.id === id);
+      if (def) found.push({ extension: r.name, hash: read.hash, def });
+    }
+    if (found.length > 1) throw new EngineError("bad_request", `the action ${id} is defined by ${found.map((f) => f.extension).join(" and ")}; covey runs none of them until one extension is left`);
+    if (found.length === 0) throw new EngineError("not_found", refused.length ? `the action ${id} does not run: ${refused.join("; ")}; a person must approve it (\`covey admin extension approve <name>\` in the covey chat)` : `no approved extension that reaches this project defines an action ${id}`);
+    return found[0]!;
   }
 
   /**
