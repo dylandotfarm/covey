@@ -8,7 +8,7 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
+import { askRouteLabel, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
@@ -1266,6 +1266,7 @@ function approvalCard(item: ApprovalItem, a: Actions): HTMLElement {
   const pending = item.status === "pending";
   return h("div", { class: `card approval ${item.status}` },
     h("div", { class: "card-title" }, pending ? "Allow?" : `${item.status}`),
+    pending && askRouteLabel(item.route) ? h("div", { class: "route" }, askRouteLabel(item.route)!) : null,
     h("div", { class: "summary" }, item.summary || item.toolName),
     h("pre", { class: "input" }, shortJson(item.input)),
     pending ? h("div", { class: "buttons" },
@@ -1282,6 +1283,7 @@ function questionCard(item: QuestionItem, a: Actions): HTMLElement {
   const pending = item.status === "pending";
   const answers: string[] = asks.map((_, i) => given[i] ?? "");
   const card = h("div", { class: `card question ${item.status}` });
+  if (pending && askRouteLabel(item.route)) card.append(h("div", { class: "route" }, askRouteLabel(item.route)!));
   asks.forEach((ask, i) => {
     const block = h("div", { class: "ask" });
     if (ask.header) block.append(h("span", { class: "chip" }, ask.header));
