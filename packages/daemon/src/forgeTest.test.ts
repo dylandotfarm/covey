@@ -5,7 +5,7 @@ import type { Preset, RunCommand } from "./integrate/preset.js";
 import { READ_VERBS, VERB_NAMES } from "./integrate/verbs.js";
 
 const input = { cwd: "/w", branch: "covey/x", base: "main", pr: 7, issue: null };
-const preset: Preset = { name: "mine", source: "extension", verbs: Object.fromEntries(VERB_NAMES.filter((v) => v !== "upload").map((v) => [v, ["x", v]])), env: {} };
+const preset: Preset = { name: "mine", kind: "github" as const, source: "extension", verbs: Object.fromEntries(VERB_NAMES.filter((v) => v !== "upload").map((v) => [v, ["x", v]])), env: {} };
 
 test("every read is tried with the thread's own facts, a write is never run, and one wrong answer names its field", async () => {
   const asked: string[] = [];

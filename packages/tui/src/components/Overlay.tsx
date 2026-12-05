@@ -5,7 +5,7 @@ import { sumUsage, usageRows, fmtTokens, fmtCost, USAGE_WINDOWS, type Overlay } 
 import { PLACEMENT_RULE } from "../run.js";
 import { T } from "../theme.js";
 import { truncate, SPINNER } from "../lines.js";
-import { hyperlinksEnabled, openGesture, osc8 } from "../links.js";
+import { hyperlinksEnabled, openGesture, osc8, webUrl } from "../links.js";
 import { placeholderRows } from "../media.js";
 
 const HYPERLINKS = hyperlinksEnabled();
@@ -364,7 +364,7 @@ function RunBody({ run, machineName, marked, cursor, busy, width, maxRows }: {
             <Text color={memberTint(m.state)}>{cell(runMemberStateLabel(m.state), RUN_COLS.state)}</Text>
             {cell(machineName(m.machineId), RUN_COLS.machine)}
             {cell(m.branch ?? "", RUN_COLS.branch)}
-            {m.pullRequest && HYPERLINKS ? osc8(m.pullRequest.url, cell(`#${m.pullRequest.number}`, RUN_COLS.pr)) : cell(m.pullRequest ? `#${m.pullRequest.number}` : "", RUN_COLS.pr)}
+            {m.pullRequest && HYPERLINKS && webUrl(m.pullRequest.url) ? osc8(m.pullRequest.url, cell(`#${m.pullRequest.number}`, RUN_COLS.pr)) : cell(m.pullRequest ? `#${m.pullRequest.number}` : "", RUN_COLS.pr)}
           </Text>
         );
       })}

@@ -7,7 +7,7 @@ import { T } from "../theme.js";
 import { Box, Text } from "ink";
 import { Sidebar } from "../components/Sidebar.js";
 import { SIDEBAR_W, HYPERLINKS } from "./shared.js";
-import { osc8 } from "../links.js";
+import { osc8, webUrl } from "../links.js";
 import { OverlayView } from "../components/Overlay.js";
 import { TerminalPanel } from "../components/TerminalPanel.js";
 import { RunPanel } from "../components/RunPanel.js";
@@ -90,7 +90,7 @@ function titleBarParts(app: AppCtx): { barParts: BarPart[]; barTones: BarTone[] 
   // link belongs here rather than in the row below: a part is painted by the
   // entry beside it, and nothing has to know which index the pull request is.
   const barTones: BarTone[] = summaryRow ? [{ color: T.text, bold: true }, { color: T.subtle }]
-    : header ? [{ color: T.text, bold: true }, { color: T.subtle }, { color: T.awaiting, link: header.pullRequest?.url }, { color: T.warning }]
+    : header ? [{ color: T.text, bold: true }, { color: T.subtle }, { color: T.awaiting, link: webUrl(header.pullRequest?.url) }, { color: T.warning }]
     : [{ color: T.subtle }];
   return { barParts, barTones };
 }

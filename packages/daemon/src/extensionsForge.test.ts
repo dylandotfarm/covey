@@ -35,10 +35,11 @@ const files = new Map([["forge/x.mjs", Buffer.from("")]]);
 test("the manifest's forge names verbs covey owns, files the extension holds, and the kind github", () => {
   assert.equal(readForgeManifest(undefined, files), null);
   assert.deepEqual(readForgeManifest({ verbs }, files), { kind: "github", verbs });
+  assert.deepEqual(readForgeManifest({ kind: "local", verbs }, files), { kind: "local", verbs });
   assert.match((readForgeManifest({ verbs: { fetchAll: ["x"] } }, files) as { error: string }).error, /"fetchAll" is not a forge verb; the verbs are pullRequest/);
   assert.match((readForgeManifest({ verbs: { merge: ["node", "./forge/gone.mjs"] } }, files) as { error: string }).error, /names \.\/forge\/gone\.mjs, and the extension holds no such file/);
   assert.match((readForgeManifest({ verbs: { merge: "gh pr merge" } }, files) as { error: string }).error, /must be a list of strings/);
-  assert.match((readForgeManifest({ kind: "gitlab", verbs }, files) as { error: string }).error, /"github" only/);
+  assert.match((readForgeManifest({ kind: "gitlab", verbs }, files) as { error: string }).error, /"github" and "local"/);
 });
 
 test("with no extension, a project has no preset of its own, and covey's built-in answers", () => {

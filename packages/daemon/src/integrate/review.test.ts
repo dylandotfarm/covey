@@ -220,3 +220,15 @@ test("a review nobody asked for is left alone", () => {
   assert.equal(reconcileReview(null, [posted("thread-1", "approved", "Fine.", "2026-11-20T21:27:15Z")]), null);
   assert.equal(reconcileReview(requirement(0), []), null);
 });
+
+test("the brief of a project with no forge names no gh command", () => {
+  const input = { number: 1, url: "local://pull/1", title: "t", branch: "b", base: "main", authorThreadId: "a", seat: { index: 1, of: 1 }, issue: null };
+  const github = reviewBrief({ ...input, forge: "github" });
+  assert.match(github, /gh pr view 1/);
+  assert.match(github, /not use `gh pr comment` or `gh pr review`/);
+  assert.match(reviewBrief(input), /gh pr view 1/, "no forge named reads as GitHub");
+  const local = reviewBrief({ ...input, forge: "local" });
+  assert.doesNotMatch(local, /\bgh\b/);
+  assert.match(local, /git diff origin\/main\.\.\.HEAD/, "the reviewer still reads the whole change");
+  assert.match(local, /covey review approve/);
+});
