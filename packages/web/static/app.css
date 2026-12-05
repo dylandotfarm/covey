@@ -156,6 +156,7 @@ details.note-words > .body { white-space: pre-wrap; padding: 4px 0 0 12px; }
 .card { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface); }
 .card.approval.pending, .card.question.pending { border-color: var(--awaiting); }
 .card-title { font-weight: 600; margin-bottom: 4px; text-transform: capitalize; }
+.route { font-size: 0.85em; opacity: 0.7; margin-bottom: 4px; }
 .card .summary { margin-bottom: 4px; word-break: break-word; }
 .card .buttons { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .card .buttons button { flex: 1; }
