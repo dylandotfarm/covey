@@ -44,6 +44,7 @@ import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionFleet, typ
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
 import { PEER_BUDGET_MS, withToken } from "./threads.js";
 import { copyProject, moveThread, type MoveSide } from "./adminMove.js";
+import { runChatMove, type ChatWait } from "./adminChat.js";
 
 /** The name this command gives at `hello`. The daemon records it on what the chat makes. */
 export const ADMIN_CLIENT = "covey chat";
@@ -72,6 +73,7 @@ export type AdminVerb =
   | { kind: "thread.delete"; thread: string }
   | { kind: "thread.move"; thread: string; to: string; project?: string }
   | { kind: "project.copy"; project: string; to: string }
+  | { kind: "chat.move"; to: string; finish?: boolean }
   | { kind: "model"; model: string | null; scope: AdminScope }
   | { kind: "secret"; key: string; value: string | null; scope: AdminScope };
 
@@ -100,6 +102,9 @@ or a project by its title.
                              machine, or the one --on names
   covey admin project copy <project> --to <machine>
                              the other machine joins the project's pool; nothing leaves this one
+  covey admin chat move --to <machine>
+                             moves this chat, with its files, to another machine of the fleet.
+                             asks the reader first, and happens when this turn ends: end it
   covey admin model <model>|default --project P | --thread T | --machine
                              default takes the choice back, so the next wider one decides
   covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
@@ -116,7 +121,7 @@ A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`
 
 /** The flags that take a value, and the words that stand alone. */
 const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from"]);
-const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey"]);
+const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey", "--finish"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
 function readWords(argv: string[]): { words: string[]; flags: Map<string, string | true> } | { error: string } {
@@ -171,9 +176,11 @@ export function parseAdminArgs(
   if ("error" in read) return read;
   const verb = parseVerb(read.words, read.flags, io);
   if ("error" in verb) return verb;
-  if (read.flags.has("--to") && verb.request.kind !== "thread.move" && verb.request.kind !== "project.copy") return { error: "--to belongs to covey admin thread move and covey admin project copy" };
+  if (read.flags.has("--to") && !["thread.move", "project.copy", "chat.move"].includes(verb.request.kind)) return { error: "--to belongs to covey admin thread move, project copy and chat move" };
+  if (read.flags.has("--finish") && verb.request.kind !== "chat.move") return { error: "--finish belongs to covey admin chat move" };
   const on = str(read.flags, "--on");
   if (on === undefined) return verb;
+  if (verb.request.kind === "chat.move") return { error: "the covey chat moves from the machine it runs on, so covey admin chat move takes --to and no --on" };
   if (verb.request.kind === "machines") return { error: "covey admin machines lists every machine of the fleet, so it takes no --on" };
   return { request: { ...verb.request, on } };
 }
@@ -187,12 +194,20 @@ function parseVerb(
   if (noun === "projects" && words.length === 1) return { request: { kind: "projects" } };
   if (noun === "machines" && words.length === 1) return { request: { kind: "machines" } };
   if (noun === "project") return parseProject(verb, a, b, flags);
+  if (noun === "chat") return parseChat(verb, flags);
   if (noun === "thread") return parseThread(verb, a, b, flags, io.readFile ?? ((f) => readFileSync(f, "utf8")));
   if (noun === "model") return parseModel(verb, flags);
   if (noun === "secret") return parseSecret(verb, a, flags, io);
   if (noun === "extension") return parseExtension(verb, a, flags);
   if (noun === "extensions" && words.length === 1) return { request: { kind: "extension", action: "fleet" } };
   return { error: noun ? `covey admin does not know ${noun}` : "covey admin needs a command" };
+}
+
+function parseChat(verb: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
+  if (verb !== "move") return { error: `covey admin chat takes move, and not ${verb ?? "nothing"}` };
+  const to = str(flags, "--to");
+  if (!to) return { error: "covey admin chat move needs --to <machine>" };
+  return { request: { kind: "chat.move", to, ...(flags.has("--finish") ? { finish: true } : {}) } };
 }
 
 function parseProject(verb: string | undefined, a: string | undefined, b: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
@@ -321,7 +336,7 @@ export interface AdminStep {
  * The commands one request sends, in order, or why it cannot. Pure: `newId`
  * makes the ids a new thread and its first turn need.
  */
-export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
+export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
   const project = (w: string) => findProject(snap, w);
   const thread = (w: string) => findThread(snap, w);
   switch (req.kind) {
@@ -356,7 +371,7 @@ export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "mach
 
 /** The rest of `adminCommands`: a thread, a model or a secret. */
 function threadCommands(
-  req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
+  req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
   _snap: AdminSnapshot, newId: () => string,
   project: (w: string) => Project | { error: string }, thread: (w: string) => Thread | { error: string },
 ): AdminStep[] | { error: string } {
@@ -403,6 +418,8 @@ export interface AdminEnv {
   threadId: string | undefined;
   port: number;
   adminKey: string | undefined;
+  /** Start `covey <args>` in the background, so it outlives this command. `covey admin chat move` uses it. */
+  defer?: (args: string[]) => void;
 }
 
 /**
@@ -414,6 +431,7 @@ export async function runAdmin(
   env: AdminEnv,
   connect: (url: string) => Promise<Rpc> = openRpc,
   budgetMs = PEER_BUDGET_MS,
+  chatWait?: ChatWait,
 ): Promise<LoopOutcome> {
   let rpc: Rpc;
   try {
@@ -429,6 +447,7 @@ export async function runAdmin(
     // the tier is the chat's, whatever the verb and wherever it goes.
     await rpc.call("admin.check", {});
     if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened)) };
+    if (request.kind === "chat.move") return await runChatMove(request, rpc, info, env, connect, budgetMs, opened, chatWait);
     if (request.kind === "extension") return await runExtension(request, rpc, extensionFleet(rpc, info, connect, budgetMs, opened), request.on);
     const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
     if (target && "error" in target) return { ok: false, lines: [target.error] };
@@ -494,6 +513,7 @@ async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promis
   if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
   if (request.kind === "machines") return { ok: false, lines: ["covey admin machines takes no --on"] };
   if (request.kind === "thread.move" || request.kind === "project.copy") return { ok: false, lines: [`covey admin ${request.kind.replace(".", " ")} names two machines`] };
+  if (request.kind === "chat.move") return { ok: false, lines: ["covey admin chat move is not run this way"] };
   const steps = adminCommands(request, snap, () => crypto.randomUUID());
   if ("error" in steps) return { ok: false, lines: [steps.error] };
   const done: string[] = [];
@@ -572,7 +592,7 @@ export async function reachFleet(
 }
 
 /** Dial one machine and say `hello`, inside the budget. */
-async function dialPeer(peer: PeerMachine, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[]): Promise<Reached | Unreached> {
+export async function dialPeer(peer: PeerMachine, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[]): Promise<Reached | Unreached> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = { over: false };
   const budget = new Promise<never>((_, reject) => {

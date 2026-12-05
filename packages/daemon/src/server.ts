@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle } from "@covey/protocol";
+import { PROTOCOL_VERSION, isChatProject, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ThreadExport } from "@covey/protocol";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
 import { serveApk } from "./apk.js";
@@ -365,8 +365,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
       }
       case "thread.export":
         return engine.exportThread(p.threadId);
-      case "thread.import":
-        return engine.importThread(p.export, { projectId: p.projectId, url: p.url });
+      case "thread.import": return importRpc(engine, p);
+      case "chat.putFile": return engine.putChatFile(p.threadId, String(p.path ?? ""), String(p.bytes ?? ""));
       case "thread.markMoved":
         engine.markMoved(p.threadId, p.machineId, p.newThreadId);
         return null;
@@ -581,6 +581,11 @@ async function machineRead(method: "machine.source" | "machine.claudeVersions" |
   if (method === "machine.source") return sourceInfo();
   if (method === "machine.claudeVersions") return claudeVersions();
   return { rows: await setupChecklist() };
+}
+
+/** `thread.import`: the chat lands in this machine's own chat project (#270), never in a project the export names. */
+function importRpc(engine: Engine, p: { export: ThreadExport; projectId?: string; url?: string }) {
+  return isChatProject(p.export?.project) ? engine.importChat(p.export) : engine.importThread(p.export, { projectId: p.projectId, url: p.url });
 }
 
 async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command" | "admin.ask", p: { command?: unknown; setup?: unknown; summary?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {

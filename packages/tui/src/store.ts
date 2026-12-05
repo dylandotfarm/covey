@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow } from "@covey/protocol";
 import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
-import { DEFAULT_FLEET, MachineClient, chatOpenError, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
+import { DEFAULT_FLEET, MachineClient, chatOpenError, moveChat, planChatMove, type ChatCall, type ChatMovePlan, type ChatSide, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
@@ -2405,6 +2405,44 @@ export class Store {
       this.notify(`moved to ${dstInfo.name}`, "success");
       await this.select({ machine: to.machine, threadId: r.threadId });
     } catch (e: any) { this.notify(`move failed: ${e.message}`, "error"); }
+  }
+
+  /** A machine as the chat's move reads it, or null when it is not connected. */
+  chatSide(key: string): ChatSide | null {
+    const m = this.state.machines.get(key);
+    if (!m?.info || m.conn !== "connected") return null;
+    return { name: m.info.name, machineId: m.info.machineId, fleet: m.info.settings?.fleet, projects: [...m.projects.values()], threads: [...m.threads.values()] };
+  }
+
+  /** Whether the chat on `from` may move to `to`: the plan, or the sentence that refuses it. */
+  planChatMove(from: string, to: string): ChatMovePlan | { error: string } {
+    const a = this.chatSide(from); const b = this.chatSide(to);
+    if (!a || !b) return { error: "both machines must be connected" };
+    const plan = planChatMove(a, b);
+    // The terminal can wait no better than the chat's own command can, and a
+    // reader who is looking at a running chat can interrupt it: that is theirs to decide.
+    if (!("error" in plan) && plan.busy) return { error: "the covey chat is working. Wait for its turn to end, or interrupt it, and move it then" };
+    return plan;
+  }
+
+  /**
+   * Move the covey chat (#270). The reader has already said yes to the plan's
+   * summary. The chat's connection and the target's carry the move; the old
+   * copy is deleted last, so a failure leaves the chat where it was.
+   */
+  async moveChat(from: string, to: string) {
+    const src = this.clients.get(from); const dst = this.clients.get(to);
+    const plan = this.planChatMove(from, to);
+    if ("error" in plan) { this.notify(plan.error, "error"); return; }
+    const names = { from: this.chatSide(from)!.name, to: this.chatSide(to)!.name };
+    if (!src || !dst) { this.notify("both machines must be connected", "error"); return; }
+    const call = (c: MachineClient): ChatCall => ({ call: (m, p, t) => c.rpc(m as RpcMethodName, p as never, t) as Promise<unknown> });
+    try {
+      this.notify(`moving the covey chat to ${names.to}…`);
+      const moved = await moveChat(call(src), call(dst), plan, names);
+      this.notify(`the covey chat is on ${names.to}`, "success");
+      await this.select({ machine: to, threadId: moved.threadId });
+    } catch (e) { this.notify(`move failed: ${e instanceof Error ? e.message : String(e)}`, "error"); }
   }
 
   /**

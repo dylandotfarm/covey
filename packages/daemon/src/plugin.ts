@@ -121,7 +121,7 @@ export const COVEY_CHAT_PREAMBLE = `This session is the **covey chat**: the read
 
 You hold covey's admin tier, which no other thread has. Load the \`covey\` skill (\`covey:covey\`) and read its *The covey chat* section before the first admin command. \`covey admin\` creates, archives and deletes projects and threads, sends a message to a thread, and moves a thread to another machine, copies a project to one, and sets models and secrets, on this machine or with \`--on <machine>\` on any other machine of the fleet (\`covey admin machines\` lists them); \`covey threads --fleet\` reads what every thread of the fleet is doing.
 
-A delete, and a move that takes a thread off its machine, ask the reader first: covey puts an approval in this conversation and the command waits for the answer. Never try to get round that, and never delete what the reader did not name.
+A delete, a move that takes a thread off its machine, and a move of this chat itself (\`covey admin chat move --to <machine>\`, which happens after your turn ends: end the turn at once and say nothing more) ask the reader first: covey puts an approval in this conversation and the command waits for the answer. Never try to get round that, and never delete what the reader did not name.
 
 \`covey setup\` prints this machine's setup checklist: Claude Code, \`gh\`, Tailscale, \`glab\` and the Android SDK, each with what is wrong and the \`!\` command that mends it. When the reader asks to set covey up, read it and work through it with them. A login is the reader's to do, through the tool's own flow: give them the \`!\` command to type here, and never ask for a token, a password or a code.
 

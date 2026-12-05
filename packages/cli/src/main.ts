@@ -150,7 +150,7 @@ function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" 
     // The admin tier, from the covey chat (#247). The daemon decides who may:
     // it gave the chat's session a key, and this passes it back. `--thread`
     // is a scope here, so the thread that speaks is the environment's alone.
-    case "admin": return agentCommand(parseAdminArgs(argv), ADMIN_USAGE, (r) => runAdmin(r, { ...agentEnv(), threadId: process.env.COVEY_THREAD_ID, adminKey: process.env.COVEY_ADMIN_KEY }));
+    case "admin": return agentCommand(parseAdminArgs(argv), ADMIN_USAGE, (r) => runAdmin(r, { ...agentEnv(), threadId: process.env.COVEY_THREAD_ID, adminKey: process.env.COVEY_ADMIN_KEY, defer: deferCommand }));
     // A picture or a video into the conversation (#160). The daemon copies
     // the file into the thread's own files and writes one note that carries
     // it; nothing here reads the bytes.
@@ -159,6 +159,18 @@ function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" 
     // the verbs, because the commands run on its machine with its logins.
     case "forge": return agentCommand(parseForgeArgs(argv), FORGE_USAGE, (r) => runForge(r, agentEnv()));
   }
+}
+
+/**
+ * Run `covey <args>` again, detached, so it outlives the command that started
+ * it (`covey admin chat move` waits for the chat's turn to end). Its output is
+ * nobody's: it reports a failure to the chat as a message.
+ */
+function deferCommand(args: string[]): void {
+  const port = flag("--port") ? ["--port", String(portFlag())] : [];
+  const child = spawn(process.execPath, [process.argv[1]!, ...args, ...port], { detached: true, stdio: "ignore", env: process.env });
+  child.on("error", () => {});
+  child.unref();
 }
 
 /** The thread an agent's command speaks for, and the daemon it asks. */

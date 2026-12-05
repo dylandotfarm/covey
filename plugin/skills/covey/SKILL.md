@@ -515,6 +515,8 @@ covey admin thread move <thread> --to <machine> [--project <project there>]
                                          asks the reader first; the thread leaves its machine
 covey admin project copy <project> --to <machine>
                                          the other machine joins the project's pool
+covey admin chat move --to <machine>     moves this chat to another machine of the fleet;
+                                         asks the reader first, and happens when this turn ends
 covey admin model <model>|default --project P | --thread T | --machine
 covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
 covey admin secret unset <NAME> --project P | --thread T | --machine
@@ -546,6 +548,34 @@ that machine, or covey makes one there. `project copy` makes the other machine
 a member of the project's pool and takes nothing away, so it asks nobody. To
 retire a machine, move its threads, then delete its project with
 `project delete`, which asks.
+
+**The chat moves itself.** When the reader says "move yourself to box", run
+`covey admin chat move --to box`. A chat is one per fleet, and it lives on the
+machine where it started: a laptop that sleeps makes a chat that wakes late.
+The move carries the conversation and the chat's files to `box`, where covey
+makes the chat project and `box`'s own daemon gives the new session its own
+admin key. Then `dylan`'s copy of the chat is deleted, with its transcript.
+The files stay on disk in the old directory, as for any deleted local project.
+Three things hold:
+
+- **Say what you are about to do first**, because the command asks the reader
+  and waits, as a delete does. A no stops it with that answer: stop, and do
+  not try another way.
+- **The command returns at once, and the move happens after your turn.** You
+  are busy during your own turn, and a busy conversation is never moved: the
+  export would miss the words you are still writing. A background step waits
+  until the turn has ended, checks again, and moves the chat. **End your turn
+  as soon as the command says so, with one sentence, and send nothing more.**
+  Nothing you write after it reaches `box`. If the move fails, the old chat
+  gets a message that says why, and the chat stays where it was.
+- **Refusals are by name and change nothing.** A machine that already holds a
+  chat (an archived one counts), a machine that does not answer, and a machine
+  of another fleet are refused, because a chat has one place and one fleet. A
+  file over 8 MB, or more than 48 MB of files in all, is refused too: name it to
+  the reader, and ask them to move it out of the chat's directory.
+
+The reader can also start the move in the terminal: the palette row *Move the
+covey chat to another machine*. It refuses a chat that is working.
 
 **Set the machine up with the reader.** On a reader's first run, covey writes
 the setup checklist into this conversation and sends a turn that starts

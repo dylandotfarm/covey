@@ -3435,6 +3435,19 @@ export interface RpcMethods {
     };
   };
   /**
+   * One file into the covey chat's own directory, for a move of the chat to
+   * this machine (#270). The twin of `thread.readFile`: `path` is relative to
+   * the chat's directory and may not leave it, and the bytes are base64 and
+   * weigh no more than `MAX_THREAD_FILE_BYTES`. It answers only for a thread
+   * of the chat project, because nothing else has a use for a write from
+   * outside; an ordinary thread is refused by name. A file already there is
+   * replaced. The socket is the gate, as it is for `thread.readFile`.
+   */
+  "chat.putFile": {
+    params: { threadId: ThreadId; path: string; bytes: string };
+    result: { path: string; size: number };
+  };
+  /**
    * The covey chat of this machine (#247): its project and its one live
    * thread, made on the first call. Every client calls this when the reader
    * selects the covey title row, so the daemon decides once what the chat is

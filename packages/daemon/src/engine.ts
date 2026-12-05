@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { basename, join, resolve, sep } from "node:path";
-import { existsSync, statSync, rmSync, readdirSync, readFileSync, mkdirSync, cpSync, openSync, readSync, closeSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { existsSync, statSync, rmSync, readdirSync, readFileSync, writeFileSync, mkdirSync, cpSync, openSync, readSync, closeSync } from "node:fs";
 import type {
   Command, CommandEnvelope, Project, Run, RunMember, Thread, TimelineItem, ToolCallItem, ShellEvent, ThreadEvent,
   ShellSnapshot, ThreadSnapshot, AppBuild, MachineInfo, MachineResources, ThreadExport, PermissionMode, ShellEventBody, ThreadEventBody,
@@ -789,21 +789,26 @@ export class Engine {
     return rows;
   }
 
-  private async openChatNow(setup: boolean): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
-    let p = this.db.listProjects().find(isChatProject);
-    if (!p) {
-      const root = join(this.projectsDir, "local", COVEY_CHAT_LOCAL_ID);
-      try {
-        mkdirSync(root, { recursive: true });
-      } catch (e) {
-        throw new EngineError("io", `could not make ${root}: ${e instanceof Error ? e.message : String(e)}`);
-      }
-      const now = new Date().toISOString();
-      p = { id: randomUUID(), title: "covey", workspaceRoot: root, repositoryIdentity: null, kind: "local", localId: COVEY_CHAT_LOCAL_ID, defaultModel: null, createdAt: now, updatedAt: now };
-      this.db.putProject(p);
-      this.emitShell({ kind: "project.upserted", project: p });
+  /** The machine's chat project, made on the first call. */
+  private ensureChatProject(): Project {
+    const held = this.db.listProjects().find(isChatProject);
+    if (held) return held;
+    const root = join(this.projectsDir, "local", COVEY_CHAT_LOCAL_ID);
+    try {
+      mkdirSync(root, { recursive: true });
+    } catch (e) {
+      throw new EngineError("io", `could not make ${root}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const live = this.db.listThreads().filter((t) => t.projectId === p!.id && !t.archivedAt && !t.movedTo);
+    const now = new Date().toISOString();
+    const p: Project = { id: randomUUID(), title: "covey", workspaceRoot: root, repositoryIdentity: null, kind: "local", localId: COVEY_CHAT_LOCAL_ID, defaultModel: null, createdAt: now, updatedAt: now };
+    this.db.putProject(p);
+    this.emitShell({ kind: "project.upserted", project: p });
+    return p;
+  }
+
+  private async openChatNow(setup: boolean): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
+    const p = this.ensureChatProject();
+    const live = this.db.listThreads().filter((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo);
     // The newest, should there ever be two: the one the reader spoke to last.
     const held = live.sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
     if (held) return { projectId: p.id, threadId: held.id };
@@ -4754,6 +4759,73 @@ export class Engine {
     }
     this.emitShell({ kind: "thread.upserted", thread: this.db.getThread(threadId)! });
     return { threadId, projectId: project.id };
+  }
+
+  /**
+   * The covey chat arrives from another machine of its fleet (#270).
+   *
+   * It lands in this machine's own chat project, which this call makes, and
+   * never in a project the export names: the chat's identity is a local id no
+   * reader can type, so the ordinary import would make a project called
+   * `covey` that no client reads as the chat. A machine that already holds a
+   * chat project refuses by name, an archived one included, because two
+   * chats is what `chatTarget` exists to prevent. The session that runs here
+   * is a new one, so it gets *this* daemon's admin key.
+   *
+   * The paths of the chat's dropped files name the old machine's directory and
+   * the old thread, so they are rewritten to the new ones; the files
+   * themselves arrive one at a time through `chat.putFile`.
+   */
+  async importChat(exp: ThreadExport): Promise<{ threadId: string; projectId: string }> {
+    if (!isChatProject(exp.project)) throw new EngineError("bad_request", "this export is not the covey chat");
+    if (this.db.listProjects().some(isChatProject)) {
+      throw new EngineError("has_chat", `${this.machine.name} already holds a covey chat, so moving one here would make two. Nothing was changed`);
+    }
+    const project = this.ensureChatProject();
+    const threadId = randomUUID();
+    const now = new Date().toISOString();
+    const oldStore = join(exp.project.workspaceRoot, ".covey", "threads", exp.thread.id);
+    const newStore = join(project.workspaceRoot, ".covey", "threads", threadId);
+    const t: Thread = {
+      ...exp.thread, id: threadId, projectId: project.id, status: "idle", lastError: null, worktreePath: null, branch: null,
+      movedTo: null, pendingApprovals: 0, queuedTurns: 0, updatedAt: now, archivedAt: null,
+      latestTurn: exp.thread.latestTurn?.state === "running" ? { ...exp.thread.latestTurn, state: "interrupted" } : exp.thread.latestTurn,
+    };
+    // Names, never values (#126): a chat's secrets stay on the machine that holds them.
+    const lostSecrets = exp.thread.secretKeys ?? [];
+    delete t.secretKeys;
+    const items = JSON.parse(JSON.stringify(exp.items).split(JSON.stringify(oldStore).slice(1, -1)).join(JSON.stringify(newStore).slice(1, -1))) as TimelineItem[];
+    this.db.transaction(() => {
+      this.db.putThread(t);
+      for (const item of items) {
+        const moved = { ...item, threadId, seq: this.db.nextThreadSeq(threadId) };
+        this.db.putItem((moved.kind === "approval" || moved.kind === "question") && moved.status === "pending" ? { ...moved, status: "expired" as const } : moved);
+      }
+    });
+    for (const tr of exp.transcripts) {
+      this.db.appendTranscript(threadId, t.sessionId, tr.subpath, tr.entries.map((e) => rewriteCwd(e, exp.project.workspaceRoot, project.workspaceRoot)));
+    }
+    this.note(threadId, "info", `Moved here from ${exp.sourceMachineName}. This machine's covey chat is this conversation from now on, and its files are in ${project.workspaceRoot}.`);
+    if (lostSecrets.length) this.note(threadId, "warning", `This chat set ${lostSecrets.join(", ")} on ${exp.sourceMachineName}. A value never leaves the machine that holds it, so set them again here.`);
+    this.emitShell({ kind: "thread.upserted", thread: this.db.getThread(threadId)! });
+    return { threadId, projectId: project.id };
+  }
+
+  /** `chat.putFile`: one file into the chat's directory, for `importChat`. */
+  putChatFile(threadId: string, path: string, bytes: string): { path: string; size: number } {
+    const t = this.db.getThread(threadId);
+    if (!t) throw new EngineError("not_found", "thread not found");
+    if (!isChatProject(this.db.getProject(t.projectId))) throw new EngineError("forbidden", "chat.putFile writes into the covey chat's directory only, and this thread is not the covey chat");
+    const root = this.threadRoot(threadId);
+    if (!root) throw new EngineError("not_found", "the covey chat has no directory");
+    if (!path) throw new EngineError("bad_path", "name a file under the chat's directory");
+    const data = Buffer.from(bytes, "base64");
+    if (data.length > MAX_THREAD_FILE_BYTES) throw new EngineError("too_large", `${path} is ${data.length} bytes, and a move carries ${MAX_THREAD_FILE_BYTES} at most for one file`);
+    const target = this.underRoot(root, path, path);
+    if (target === root) throw new EngineError("bad_path", `${path} is the chat's directory, not a file`);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, data);
+    return { path, size: data.length };
   }
 
   markMoved(threadId: string, machineId: string, newThreadId: string): void {
