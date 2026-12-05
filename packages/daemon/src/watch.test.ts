@@ -900,7 +900,7 @@ function movedBase(root: string) {
   return { work, remote };
 }
 
-const answer = (action: string) => (async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action, why: "nothing unusual" }) } }] }))) as unknown as typeof fetch;
+const answer = (action: string) => (async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ answers: { action: { type: "choice", choice: action, confidence: 0.95 } } }) } }] }))) as unknown as typeof fetch;
 
 async function behindCase(t: { after(f: () => void): void }, action: string | null, on = true) {
   const s = setup(action ? answer(action) : undefined);
@@ -930,7 +930,7 @@ test("a behind branch with a clean merge is merged by the daemon, with a note an
 test("a no from the model sends the turn as before, and says so in a note", async (t) => {
   const { s, sent } = await behindCase(t, "wake");
   assert.equal(sent, 1);
-  assert.match(s.notes("t1").at(-1)!, /sends the turn instead: nothing unusual/);
+  assert.match(s.notes("t1").at(-1)!, /sends the turn instead: the decision model asked for a turn/);
 });
 
 test("with the switch off the turn goes and nothing is written", async (t) => {

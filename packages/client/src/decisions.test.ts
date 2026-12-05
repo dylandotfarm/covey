@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { DecisionSettings } from "@covey/protocol";
 import { decisionMissing, decisionRows } from "./decisions.js";
 
-const d: DecisionSettings = { provider: "anthropic", baseUrl: "https://m.example", model: "small", secret: "MY_KEY", behind: false };
+const d: DecisionSettings = { provider: "openrouter", baseUrl: "https://m.example", model: "small", secret: "MY_KEY", behind: false };
 
 test("a machine with no record shows every row and says what is missing", () => {
   const rows = decisionRows(null, undefined);
@@ -21,5 +21,5 @@ test("the switch needs the URL, the model and the key, in that order", () => {
 test("a row says whether the key is set and never what it is", () => {
   const rows = decisionRows(d, true);
   assert.equal(rows.find((r) => r.id === "key")!.value, "set");
-  assert.equal(rows.find((r) => r.id === "provider")!.value, "Anthropic-compatible");
+  assert.equal(rows.find((r) => r.id === "provider")!.value, "OpenRouter (decisions)");
 });

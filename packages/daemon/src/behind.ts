@@ -18,7 +18,7 @@
  */
 import type { DecisionSettings } from "@covey/protocol";
 import { gitTry, remoteEnv } from "./git.js";
-import { decide, type AskOptions } from "./decide.js";
+import { ask, sureChoice, type AskOptions, type Question } from "./decide.js";
 
 export type BehindOutcome =
   | { kind: "merged"; head: string; commits: number }
@@ -33,11 +33,14 @@ export interface BehindInput {
   ask?: AskOptions;
 }
 
-const SYSTEM = [
-  "You decide for a software tool. A pull request branch is behind its base branch, and the merge of the base into the branch is clean.",
-  'Answer with one JSON object and nothing else: {"action":"do","why":"<one short sentence>"} or {"action":"wake","why":"<one short sentence>"}.',
-  'Answer "do" when the facts show nothing unusual. Answer "wake" when a person or an agent should look first.',
-].join(" ");
+const QUESTION: Question = {
+  type: "choice",
+  instructions: "A pull request branch is behind its base branch, and the merge of the base into the branch is clean. Should a program merge the base into the branch now, with no person or agent looking first? Answer do when the facts show nothing unusual. Answer wake when someone should look first.",
+  criteria: {
+    do: "Merge the base into the branch now. The facts show nothing unusual.",
+    wake: "Wake the author first. Something in the facts needs a look.",
+  },
+};
 
 const FETCH_MS = 60_000;
 const PUSH_MS = 60_000;
@@ -70,14 +73,19 @@ export async function attemptBehind(i: BehindInput): Promise<BehindOutcome> {
   const commits = behindBy.ok ? Number(behindBy.out) : 0;
   if (!(commits > 0)) return wake("the branch is not behind the base");
 
-  const verdict = await decide(i.cfg, i.key, SYSTEM, {
-    base, branch, mergeIsClean: true,
-    commitsBehind: commits,
-    commitsAhead: aheadBy.ok ? Number(aheadBy.out) : null,
-    filesChangedOnBase: touched.ok ? touched.out.split("\n").filter(Boolean).slice(0, 50) : [],
+  const answers = await ask(i.cfg, i.key, {
+    state: {
+      base, branch, mergeIsClean: true,
+      commitsBehind: commits,
+      commitsAhead: aheadBy.ok ? Number(aheadBy.out) : null,
+      filesChangedOnBase: touched.ok ? touched.out.split("\n").filter(Boolean).slice(0, 50) : [],
+    },
+    questions: { action: QUESTION },
   }, i.ask);
-  if (!verdict) return wake("the decision model gave no answer");
-  if (verdict.action !== "do") return wake(verdict.why || "the decision model asked for a turn");
+  if (!answers) return wake("the decision model gave no answer");
+  const choice = sureChoice(answers.action);
+  if (choice === null) return wake("the decision model was not sure");
+  if (choice !== "do") return wake("the decision model asked for a turn");
 
   const merged = await git(["merge", "--no-edit", target], 60_000);
   if (!merged.ok) {

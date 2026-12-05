@@ -3,7 +3,7 @@ import { homedir, hostname, platform, arch, totalmem } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { DEFAULT_FLEET, cleanFleet, isDefaultFleet } from "@covey/client";
-import type { DecisionSettings, MachineSettings, PeerMachine, PermissionMode } from "@covey/protocol";
+import { DECISION_PROVIDERS, type DecisionProvider, type DecisionSettings, type MachineSettings, type PeerMachine, type PermissionMode } from "@covey/protocol";
 
 /** Cross-platform app data dir: XDG on Linux, ~/Library/Application Support on
  *  macOS, %APPDATA% on Windows. Override with COVEY_HOME. */
@@ -352,6 +352,6 @@ function stripUndefined<T extends object>(o: T): Partial<T> {
 export function decisionSettings(value: unknown): DecisionSettings | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
-  if ((v.provider !== "openai" && v.provider !== "anthropic") || typeof v.baseUrl !== "string" || typeof v.model !== "string" || typeof v.secret !== "string") return null;
-  return { provider: v.provider, baseUrl: v.baseUrl.trim().replace(/\/+$/, ""), model: v.model.trim(), secret: v.secret.trim(), behind: v.behind === true };
+  if (!DECISION_PROVIDERS.includes(v.provider as DecisionProvider) || typeof v.baseUrl !== "string" || typeof v.model !== "string" || typeof v.secret !== "string") return null;
+  return { provider: v.provider as DecisionProvider, baseUrl: v.baseUrl.trim().replace(/\/+$/, ""), model: v.model.trim(), secret: v.secret.trim(), behind: v.behind === true };
 }

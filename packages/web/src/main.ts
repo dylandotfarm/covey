@@ -5,8 +5,8 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
-import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
+import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
 import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
@@ -525,7 +525,7 @@ function sheetCommand(target: SheetTarget, page: string, id: string): Command | 
     case "archive": return { type: "machine.settings", archiveOnMerge: id === "on" };
     case "live": return { type: "machine.settings", maxLiveSessions: budgetValue(id) };
     case "idle": return { type: "machine.settings", sessionIdleMinutes: budgetValue(id) };
-    case `${DECISION_ROW}provider`: return { type: "machine.settings", decisions: { provider: id === "anthropic" ? "anthropic" : "openai" } };
+    case `${DECISION_ROW}provider`: return { type: "machine.settings", decisions: { provider: id as DecisionProvider } };
     case `${DECISION_ROW}behind`: return { type: "machine.settings", decisions: { behind: id === "on" } };
     default: return null;
   }
@@ -540,7 +540,8 @@ function decisionAct(machine: string, field: string) {
   const name = d?.secret || DEFAULT_DECISION_SECRET;
   let cmd: Command | null = null;
   if (field === "baseUrl" || field === "model") {
-    const v = prompt(field === "baseUrl" ? "Base URL of the API, without the path" : "The model's name", d?.[field] ?? "")?.trim();
+    const host = DECISION_HOSTS.find((h) => h.id === d?.provider);
+    const v = prompt(field === "baseUrl" ? "Base URL of the API, without the path" : "The model's name", d?.[field] || host?.[field] || "")?.trim();
     if (v === undefined || v === "") return;
     cmd = { type: "machine.settings", decisions: { [field]: v } };
   } else if (field === "secret") {

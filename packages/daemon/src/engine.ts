@@ -38,6 +38,7 @@ import { ShellRun, shellTurnText } from "./shellRun.js";
 import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
+import { DECISION_PROVIDERS, type DecisionProvider } from "@covey/protocol";
 import type { DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
@@ -5541,9 +5542,9 @@ function redactKey(text: string, key: string): string {
 
 /** The decision model after a patch: the fields given change, the rest stay. */
 export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: Partial<DecisionSettings>): DecisionSettings {
-  const base: DecisionSettings = cur ?? { provider: "openai", baseUrl: "", model: "", secret: "DECISION_API_KEY", behind: false };
+  const base: DecisionSettings = cur ?? { provider: "aimlapi", baseUrl: "", model: "", secret: "DECISION_API_KEY", behind: false };
   return {
-    provider: patch.provider === "anthropic" || patch.provider === "openai" ? patch.provider : base.provider,
+    provider: DECISION_PROVIDERS.includes(patch.provider as DecisionProvider) ? patch.provider as DecisionProvider : base.provider,
     baseUrl: typeof patch.baseUrl === "string" ? patch.baseUrl.trim().replace(/\/+$/, "") : base.baseUrl,
     model: typeof patch.model === "string" ? patch.model.trim() : base.model,
     secret: typeof patch.secret === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(patch.secret.trim()) ? patch.secret.trim() : base.secret,

@@ -13,10 +13,17 @@ import type { DecisionProvider, DecisionSettings } from "@covey/protocol";
 
 export const DEFAULT_DECISION_SECRET = "DECISION_API_KEY";
 
-/** The API shapes covey can speak, with the words a reader sees. */
-export const DECISION_PROVIDERS: { id: DecisionProvider; label: string; hint: string }[] = [
-  { id: "openai", label: "OpenAI-compatible", hint: "POST /v1/chat/completions, a bearer key" },
-  { id: "anthropic", label: "Anthropic-compatible", hint: "POST /v1/messages, an x-api-key header" },
+/**
+ * The hosts covey can ask, with the words a reader sees and the values a form
+ * may offer as a start. A suggestion is never written for the reader: the
+ * record holds what the reader set.
+ */
+export const DECISION_HOSTS: { id: DecisionProvider; label: string; hint: string; baseUrl: string; model: string }[] = [
+  { id: "aimlapi", label: "AI/ML API (decisions)", hint: "POST /v1/decisions, a bearer key", baseUrl: "https://api.aimlapi.com", model: "typesafe/jev" },
+  { id: "openrouter", label: "OpenRouter (decisions)", hint: "POST /api/alpha/decisions, a bearer key", baseUrl: "https://openrouter.ai", model: "typesafe/jev-1.14" },
+  { id: "cloudflare", label: "Cloudflare Workers AI (decisions)", hint: "POST <base>/ai/run; the base holds the account", baseUrl: "https://api.cloudflare.com/client/v4/accounts/<account id>", model: "typesafe/jev" },
+  { id: "openai", label: "OpenAI-compatible chat", hint: "POST /v1/chat/completions, asked the same questions", baseUrl: "https://api.openai.com", model: "" },
+  { id: "anthropic", label: "Anthropic-compatible chat", hint: "POST /v1/messages, asked the same questions", baseUrl: "https://api.anthropic.com", model: "" },
 ];
 
 export type DecisionRowId = "provider" | "baseUrl" | "model" | "secret" | "key" | "behind";
@@ -29,7 +36,7 @@ export interface DecisionRow {
 }
 
 export function decisionProviderLabel(p: DecisionProvider | undefined): string {
-  return DECISION_PROVIDERS.find((x) => x.id === p)?.label ?? "OpenAI-compatible";
+  return DECISION_HOSTS.find((x) => x.id === p)?.label ?? "not set";
 }
 
 /** What a switch needs before it may be on, or null when it has it all. */

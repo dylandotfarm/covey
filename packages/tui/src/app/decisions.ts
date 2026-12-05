@@ -6,7 +6,7 @@
  * Every write goes to the machine the panel is about, because the key lives
  * there and nowhere else.
  */
-import { DECISION_PROVIDERS, DEFAULT_DECISION_SECRET, decisionMissing, decisionOnNote, decisionRows, type DecisionRowId } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_DECISION_SECRET, decisionMissing, decisionOnNote, decisionRows, type DecisionRowId } from "@covey/client";
 import { secretKeyError, type DecisionProvider } from "@covey/protocol";
 import type { AppCtx } from "./model.js";
 import type { MachinePanelCtx } from "./settings.js";
@@ -28,11 +28,14 @@ function pickRow(app: AppCtx, ctx: MachinePanelCtx, id: DecisionRowId, done: (p:
   const { machineKey, info } = ctx;
   const d = ctx.settings.decisions ?? null;
   const again = () => decisionsPage(app, ctx);
+  // A start for the field, taken from the host the reader chose; never written unasked.
+  const host = DECISION_HOSTS.find((h) => h.id === d?.provider);
+  const suggest = { baseUrl: host?.baseUrl ?? "", model: host?.model ?? "" };
   const text = (title: string, field: "baseUrl" | "model", initial: string, placeholder: string) =>
-    openInput(title, (v) => { store.setOverlay(null); done(store.setMachineDecisions(machineKey, { [field]: v.trim() })); }, initial, placeholder, again);
+    openInput(title, (v) => { store.setOverlay(null); done(store.setMachineDecisions(machineKey, { [field]: v.trim() })); }, initial || suggest[field], placeholder, again);
   switch (id) {
     case "provider":
-      return openPick("Which API does the model speak?", DECISION_PROVIDERS.map((p) => ({ id: p.id, label: p.label, hint: p.id === (d?.provider ?? "openai") ? "current" : p.hint })), (pid) => {
+      return openPick("Which API does the model speak?", DECISION_HOSTS.map((p) => ({ id: p.id, label: p.label, hint: p.id === d?.provider ? "current" : p.hint })), (pid) => {
         store.setOverlay(null);
         done(store.setMachineDecisions(machineKey, { provider: pid as DecisionProvider }));
       }, undefined, again);

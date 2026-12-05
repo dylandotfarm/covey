@@ -2,25 +2,38 @@
  * The decision model (#206): a small model the daemon asks before it wakes a
  * thread for a mechanical job.
  *
- * It is an optimisation and never a gate. Every failure here — no key, a
- * timeout, an answer nobody can read — comes back as `null`, and the caller
- * then does what covey did before: it sends the turn.
+ * **The interface is a decision, not a chat.** The daemon sends a `state` and
+ * typed `questions` and reads typed `answers`. That is the shape of TypeSafe's
+ * Jev, and it is small enough that a chat model sits behind it too: the chat
+ * adapter asks the same questions and reads a constrained JSON answer.
  *
- * **No provider is fixed.** A reader sets a provider (the shape of the API), a
- * base URL, a model name and the name of a secret. Two shapes exist: the
- * OpenAI one and the Anthropic one. A model that speaks either is reachable.
+ * **No host is fixed.** A reader sets a provider (which path and body the host
+ * takes), a base URL, a model name and the name of a secret. The five
+ * providers are in `DECISION_PROVIDERS`.
  *
- * **The model never picks a command.** It answers one of two words. What the
- * daemon runs when the answer is `do` is fixed in code (`behind.ts`).
+ * It is an optimisation and never a gate. Every failure - no key, a timeout, a
+ * wrong answer - is `null` from `ask`, and the caller then sends the turn
+ * covey sent before. Nothing here logs the key or a request.
  */
-import type { DecisionSettings } from "@covey/protocol";
+import type { DecisionProvider, DecisionSettings } from "@covey/protocol";
 
 /** A bound and not a budget: a decision that takes longer is a turn sent. */
 export const DECISION_TIMEOUT_MS = 20_000;
 
-export interface Verdict {
-  action: "do" | "wake";
-  why: string;
+/** The answer must be at least this sure, when the host says how sure it is. */
+export const MIN_CONFIDENCE = 0.7;
+
+export type Question =
+  | { type: "noul"; instructions: string; criteria?: { true: string; false: string } }
+  | { type: "choice"; instructions: string; criteria: Record<string, string> };
+
+export type Answer =
+  | { type: "noul"; noul: number }
+  | { type: "choice"; choice: string; confidence?: number; probabilities?: Record<string, number> };
+
+export interface Decision {
+  state: unknown;
+  questions: Record<string, Question>;
 }
 
 export interface AskOptions {
@@ -28,68 +41,142 @@ export interface AskOptions {
   timeoutMs?: number;
 }
 
-/** The URL of the chat endpoint for each API shape. */
-export function endpointOf(cfg: Pick<DecisionSettings, "provider" | "baseUrl">): string {
-  const base = cfg.baseUrl.replace(/\/+$/, "");
-  const path = cfg.provider === "anthropic" ? "messages" : "chat/completions";
-  return /\/v1$/.test(base) ? `${base}/${path}` : `${base}/v1/${path}`;
-}
-
 /** True when the record names everything a call needs. */
 export function decisionReady(cfg: DecisionSettings | null | undefined): cfg is DecisionSettings {
   return !!cfg && cfg.baseUrl !== "" && cfg.model !== "" && cfg.secret !== "";
 }
 
-/** The parts of an answer that are read. Either API shape, and nothing is trusted. */
-interface AnswerShape {
+const trimBase = (b: string) => b.replace(/\/+$/, "");
+const v1 = (b: string, path: string) => (/\/v1$/.test(trimBase(b)) ? `${trimBase(b)}/${path}` : `${trimBase(b)}/v1/${path}`);
+
+/** The URL each provider takes. Cloudflare's base holds the account: `…/client/v4/accounts/<id>`. */
+export function endpointOf(cfg: Pick<DecisionSettings, "provider" | "baseUrl">): string {
+  switch (cfg.provider) {
+    case "aimlapi": return v1(cfg.baseUrl, "decisions");
+    case "openrouter": return `${trimBase(cfg.baseUrl)}/api/alpha/decisions`;
+    case "cloudflare": return `${trimBase(cfg.baseUrl)}/ai/run`;
+    case "anthropic": return v1(cfg.baseUrl, "messages");
+    case "openai": return v1(cfg.baseUrl, "chat/completions");
+  }
+}
+
+// ---- the three decision APIs ------------------------------------------------
+
+function decisionBody(cfg: DecisionSettings, d: Decision): unknown {
+  const body = { state: d.state, questions: d.questions };
+  return cfg.provider === "cloudflare" ? { model: cfg.model, input: body } : { model: cfg.model, ...body };
+}
+
+/** Cloudflare's REST answer sits in `result`; the others answer at the top. */
+function answersOf(json: unknown): unknown {
+  const j = json as { answers?: unknown; result?: { answers?: unknown } } | null;
+  return j?.answers ?? j?.result?.answers;
+}
+
+// ---- the chat adapters ------------------------------------------------------
+
+const CHAT_SYSTEM = [
+  "You answer typed questions about a state, for a software tool.",
+  'The user message is JSON with "state" and "questions". Each question has a type: "noul" (answer a number from 0 to 1, the chance the answer is yes) or "choice" (answer one key of its criteria).',
+  'Reply with one JSON object and nothing else: {"answers":{"<question>":{"type":"choice","choice":"<key>","confidence":<0 to 1>}}} or {"answers":{"<question>":{"type":"noul","noul":<0 to 1>}}}.',
+].join(" ");
+
+interface ChatShape {
   content?: { text?: unknown }[];
   choices?: { message?: { content?: unknown } }[];
 }
 
-/** One question to the model. Throws a one-line reason on any failure. */
-export async function askModel(cfg: DecisionSettings, key: string, system: string, user: string, opts: AskOptions = {}): Promise<string> {
-  const doFetch = opts.fetch ?? fetch;
-  const url = endpointOf(cfg);
-  const anthropic = cfg.provider === "anthropic";
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (anthropic) { headers["x-api-key"] = key; headers["anthropic-version"] = "2023-06-01"; }
-  else headers.authorization = `Bearer ${key}`;
-  const body = anthropic
-    ? { model: cfg.model, max_tokens: 200, temperature: 0, system, messages: [{ role: "user", content: user }] }
-    : { model: cfg.model, max_tokens: 200, temperature: 0, messages: [{ role: "system", content: system }, { role: "user", content: user }] };
-  const res = await doFetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(opts.timeoutMs ?? DECISION_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`the decision model answered ${res.status}`);
-  const json = (await res.json()) as AnswerShape;
-  const text = anthropic
-    ? (Array.isArray(json?.content) ? json.content.map((c) => (typeof c?.text === "string" ? c.text : "")).join("") : "")
-    : json?.choices?.[0]?.message?.content;
-  if (typeof text !== "string" || text.trim() === "") throw new Error("the decision model answered with no text");
-  return text;
+function chatRequest(cfg: DecisionSettings, key: string, d: Decision): { headers: Record<string, string>; body: unknown } {
+  const user = JSON.stringify({ state: d.state, questions: d.questions });
+  if (cfg.provider === "anthropic") {
+    return {
+      headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
+      body: { model: cfg.model, max_tokens: 300, temperature: 0, system: CHAT_SYSTEM, messages: [{ role: "user", content: user }] },
+    };
+  }
+  return {
+    headers: { authorization: `Bearer ${key}` },
+    body: { model: cfg.model, max_tokens: 300, temperature: 0, messages: [{ role: "system", content: CHAT_SYSTEM }, { role: "user", content: user }] },
+  };
+}
+
+/** The first JSON object in a chat answer, which a model wraps in prose or a fence. */
+function chatAnswers(provider: DecisionProvider, json: unknown): unknown {
+  const j = json as ChatShape;
+  const text = provider === "anthropic"
+    ? (Array.isArray(j?.content) ? j.content.map((c) => (typeof c?.text === "string" ? c.text : "")).join("") : "")
+    : j?.choices?.[0]?.message?.content;
+  if (typeof text !== "string") return undefined;
+  const open = text.indexOf("{");
+  const close = text.lastIndexOf("}");
+  if (open === -1 || close <= open) return undefined;
+  try { return (JSON.parse(text.slice(open, close + 1)) as { answers?: unknown }).answers; } catch { return undefined; }
+}
+
+// ---- reading answers --------------------------------------------------------
+
+const isChat = (p: DecisionProvider) => p === "openai" || p === "anthropic";
+const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+/**
+ * Check every answer against its question. A choice that is not an option of
+ * the question, a missing answer and a wrong type are all a wrong answer, and
+ * one wrong answer refuses the whole reply.
+ */
+export function readAnswers(questions: Record<string, Question>, raw: unknown): Record<string, Answer> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const out: Record<string, Answer> = {};
+  for (const [name, q] of Object.entries(questions)) {
+    const a = (raw as Record<string, unknown>)[name] as Record<string, unknown> | undefined;
+    if (!a || typeof a !== "object") return null;
+    if (q.type === "noul") {
+      if (!num(a.noul) || a.noul < 0 || a.noul > 1) return null;
+      out[name] = { type: "noul", noul: a.noul };
+    } else {
+      if (typeof a.choice !== "string" || !Object.hasOwn(q.criteria, a.choice)) return null;
+      const probabilities = a.probabilities && typeof a.probabilities === "object" ? (a.probabilities as Record<string, number>) : undefined;
+      out[name] = { type: "choice", choice: a.choice, ...(num(a.confidence) ? { confidence: a.confidence } : {}), ...(probabilities ? { probabilities } : {}) };
+    }
+  }
+  return out;
 }
 
 /**
- * Read the answer. It asks for one JSON object; a model wraps that in prose or
- * a fence often enough that the first object in the text is the one read.
- * Anything else is no verdict.
+ * Ask the questions. Throws a one-line reason on any failure, and the reason
+ * holds a status and never a body, because a body may echo what was sent.
  */
-export function parseVerdict(text: string): Verdict | null {
-  const open = text.indexOf("{");
-  const close = text.lastIndexOf("}");
-  if (open === -1 || close <= open) return null;
+export async function askDecision(cfg: DecisionSettings, key: string, d: Decision, opts: AskOptions = {}): Promise<Record<string, Answer>> {
+  const doFetch = opts.fetch ?? fetch;
+  const chat = isChat(cfg.provider);
+  const { headers, body } = chat ? chatRequest(cfg, key, d) : { headers: { authorization: `Bearer ${key}` }, body: decisionBody(cfg, d) };
+  const res = await doFetch(endpointOf(cfg), {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? DECISION_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`the decision model answered ${res.status}`);
+  const json: unknown = await res.json();
+  const answers = readAnswers(d.questions, chat ? chatAnswers(cfg.provider, json) : answersOf(json));
+  if (!answers) throw new Error("the decision model gave an answer that does not fit the questions");
+  return answers;
+}
+
+/** Ask, and read nothing on failure: `null` is any failure, and the caller sends the turn. */
+export async function ask(cfg: DecisionSettings, key: string, d: Decision, opts: AskOptions = {}): Promise<Record<string, Answer> | null> {
   try {
-    const v = JSON.parse(text.slice(open, close + 1)) as { action?: unknown; why?: unknown };
-    if (v.action !== "do" && v.action !== "wake") return null;
-    return { action: v.action, why: typeof v.why === "string" ? v.why.slice(0, 300) : "" };
+    return await askDecision(cfg, key, d, opts);
   } catch {
     return null;
   }
 }
 
-/** Ask and read in one step. `null` is any failure, and the caller sends the turn. */
-export async function decide(cfg: DecisionSettings, key: string, system: string, facts: unknown, opts: AskOptions = {}): Promise<Verdict | null> {
-  try {
-    return parseVerdict(await askModel(cfg, key, system, JSON.stringify(facts), opts));
-  } catch {
-    return null;
-  }
+/**
+ * The one choice of a two-way question, or `null` when the model is not sure.
+ * A host that reports a confidence below `MIN_CONFIDENCE` is read as no answer.
+ */
+export function sureChoice(a: Answer | undefined): string | null {
+  if (!a || a.type !== "choice") return null;
+  if (a.confidence !== undefined && a.confidence < MIN_CONFIDENCE) return null;
+  return a.choice;
 }

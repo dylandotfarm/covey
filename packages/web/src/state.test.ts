@@ -615,7 +615,7 @@ test("the machine sheet is the defaults new threads there inherit, and may hand 
     ["live", "from memory"],
     ["idle", "default"],
     // The decision model (#206) is off until a reader sets it.
-    ["dec:provider", "OpenAI-compatible"],
+    ["dec:provider", "not set"],
     ["dec:baseUrl", "not set"],
     ["dec:model", "not set"],
     ["dec:secret", "DECISION_API_KEY"],

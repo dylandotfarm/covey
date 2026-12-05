@@ -9,7 +9,7 @@ import { attemptBehind } from "./behind.js";
 
 const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 const cfg: DecisionSettings = { provider: "openai", baseUrl: "http://x", model: "m", secret: "K", behind: true };
-const says = (action: string) => ((async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action, why: "w" }) } }] }))) as unknown as typeof fetch);
+const says = (action: string) => ((async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ answers: { action: { type: "choice", choice: action, confidence: 0.95 } } }) } }] }))) as unknown as typeof fetch);
 
 /** A remote with main, a clone on branch `feat`, and a second main commit pushed behind its back. */
 function setup(conflict: boolean) {

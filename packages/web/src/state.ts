@@ -18,7 +18,7 @@ import {
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
 import type { ReferenceForm } from "@covey/protocol";
-import { DECISION_PROVIDERS, DEFAULT_FLEET, referenceForms, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_FLEET, referenceForms, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -1244,7 +1244,7 @@ export function sheetChoices(s: State, sheet: SheetState): SheetChoice[] {
     case "archive": return onOffChoices(g.archiveOnMerge !== false, "a merged pull request archives its thread", "the merge arrives as a turn, and the thread stays");
     case "live": return budgetSheetChoices(liveChoices(g.maxLiveSessions, m?.info?.sessionBudget));
     case "idle": return budgetSheetChoices(idleChoices(g.sessionIdleMinutes, m?.info?.sessionBudget));
-    case `${DECISION_ROW}provider`: return DECISION_PROVIDERS.map((p) => ({ id: p.id, label: p.label, hint: p.hint, current: p.id === (g.decisions?.provider ?? "openai") }));
+    case `${DECISION_ROW}provider`: return DECISION_HOSTS.map((p) => ({ id: p.id, label: p.label, hint: p.hint, current: p.id === g.decisions?.provider }));
     case `${DECISION_ROW}behind`: return onOffChoices(g.decisions?.behind === true, decisionMissing(g.decisions, m?.info?.decisionKeySet) ?? "the daemon merges the base into a branch that is behind", "a branch that is behind gets a turn");
     default: return [];
   }
