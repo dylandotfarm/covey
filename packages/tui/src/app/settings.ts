@@ -7,6 +7,7 @@ import type { AppCtx } from "./model.js";
 import { runningTurns } from "./projects.js";
 import { openModelFlow } from "./models.js";
 import { pickFleet } from "./fleets.js";
+import { decisionsPage } from "./decisions.js";
 
 /** The machine-wide default mode, in plain words. "" clears it. */
 /**
@@ -117,7 +118,7 @@ function machineSettings(info: MachineInfo) {
 }
 
 /** What every part of the machine control panel reads about one machine. */
-interface MachinePanelCtx {
+export interface MachinePanelCtx {
   machineKey: string;
   m: MachineState;
   info: MachineInfo;
@@ -193,6 +194,9 @@ function machinePanelOptions(app: AppCtx, ctx: MachinePanelCtx): PickOption[] {
     // does not name (#132).
     { id: "claude", label: `Claude Code: ${claudeValueLabel(info.claudeInstall)}`, hint: claudeNotice(info.claudeInstall) ?? "claude update" },
   ];
+  // The small model that makes mechanical watch decisions (#206). Off unless
+  // a reader sets it, so the label says so before it says anything else.
+  opts.push({ id: "decisions", label: `Decision model: ${settings.decisions?.behind ? "on" : "off"}`, hint: settings.decisions?.model || "a small model for mechanical jobs" });
   opts.push(...extensionRow(state, machineKey));
   if (m.update) opts.push({ id: "log", label: "Show the last update's log", hint: m.update.state });
   // The same for a `claude update`. Without it the only account of a failed
@@ -244,6 +248,7 @@ function onMachinePanelPick(app: AppCtx, ctx: MachinePanelCtx, id: string) {
     case "live": return pickLiveSessions(app, ctx);
     case "idle": return pickIdleRelease(app, ctx);
     case "claude": return void pickClaude(app, machineKey, info);
+    case "decisions": return decisionsPage(app, ctx);
     case "log": { store.setOverlay({ kind: "update", machine: machineKey }); return; }
     case "claudeLog": { store.setOverlay({ kind: "update", machine: machineKey, claude: true }); return; }
     case "settings": return settingsPanel(app);

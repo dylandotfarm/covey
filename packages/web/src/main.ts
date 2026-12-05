@@ -5,10 +5,10 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -466,6 +466,8 @@ const actions: Actions = {
   },
   sheetAct(id) {
     const sh = state.sheet;
+    // The decision model's text rows (#206) live on a machine's sheet.
+    if (sh && sh.target.kind === "machine" && id.startsWith(DECISION_ROW)) return decisionAct(sh.target.machine, id.slice(DECISION_ROW.length));
     if (!sh || sh.target.kind !== "thread") return;
     const { machine, threadId } = sh.target;
     // A row that opens an issue or a pull request (#115). It needs no client:
@@ -523,8 +525,38 @@ function sheetCommand(target: SheetTarget, page: string, id: string): Command | 
     case "archive": return { type: "machine.settings", archiveOnMerge: id === "on" };
     case "live": return { type: "machine.settings", maxLiveSessions: budgetValue(id) };
     case "idle": return { type: "machine.settings", sessionIdleMinutes: budgetValue(id) };
+    case `${DECISION_ROW}provider`: return { type: "machine.settings", decisions: { provider: id === "anthropic" ? "anthropic" : "openai" } };
+    case `${DECISION_ROW}behind`: return { type: "machine.settings", decisions: { behind: id === "on" } };
     default: return null;
   }
+}
+
+/** Ask for one of the decision model's text fields and send it to the machine it belongs to. */
+function decisionAct(machine: string, field: string) {
+  const client = clients.get(machine);
+  const info = state.machines.get(machine)?.info;
+  if (!client || !info) return;
+  const d = info.settings?.decisions;
+  const name = d?.secret || DEFAULT_DECISION_SECRET;
+  let cmd: Command | null = null;
+  if (field === "baseUrl" || field === "model") {
+    const v = prompt(field === "baseUrl" ? "Base URL of the API, without the path" : "The model's name", d?.[field] ?? "")?.trim();
+    if (v === undefined || v === "") return;
+    cmd = { type: "machine.settings", decisions: { [field]: v } };
+  } else if (field === "secret") {
+    const v = prompt("Name of the machine secret that holds the key", name)?.trim();
+    if (!v) return;
+    cmd = { type: "machine.settings", decisions: { secret: v } };
+  } else if (field === "key") {
+    // A browser prompt does not hide what is typed. The terminal's panel does.
+    const v = prompt(`Key for ${name} on ${info.name}. The page does not hide it as you type; the terminal does.`)?.trim();
+    if (!v) return;
+    cmd = { type: "machine.setSecrets", secrets: [{ key: name, value: v }] };
+  }
+  if (!cmd) return;
+  state.sheet = null;
+  schedule();
+  client.command(cmd).catch(fail);
 }
 
 const viewClient = () => (state.view ? clients.get(state.view.machine) : undefined);

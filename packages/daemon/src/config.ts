@@ -3,7 +3,7 @@ import { homedir, hostname, platform, arch, totalmem } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { DEFAULT_FLEET, cleanFleet, isDefaultFleet } from "@covey/client";
-import type { MachineSettings, PeerMachine, PermissionMode } from "@covey/protocol";
+import type { DecisionSettings, MachineSettings, PeerMachine, PermissionMode } from "@covey/protocol";
 
 /** Cross-platform app data dir: XDG on Linux, ~/Library/Application Support on
  *  macOS, %APPDATA% on Windows. Override with COVEY_HOME. */
@@ -74,6 +74,8 @@ export interface DaemonConfig {
   webEnabled?: boolean | null;
   /** Archive a thread when its pull request merges; null = the default, which is on. */
   archiveOnMerge?: boolean | null;
+  /** The decision model (#206); null = off. */
+  decisions?: DecisionSettings | null;
   /** Which fleet this machine belongs to; null = the default fleet. */
   fleet?: string | null;
   /** Which `claude` the sessions run; null = the first one covey finds. */
@@ -167,7 +169,7 @@ function readConfigFile(): Record<string, unknown> {
 }
 
 /** Settings written before these fields existed simply read as "no opinion". */
-export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" | "defaultPermissionMode" | "defaultStreaming" | "sessionIdleMinutes" | "maxLiveSessions" | "webEnabled" | "archiveOnMerge" | "fleet" | "claudePath" | "bind">>): MachineSettings {
+export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" | "defaultPermissionMode" | "defaultStreaming" | "sessionIdleMinutes" | "maxLiveSessions" | "webEnabled" | "archiveOnMerge" | "decisions" | "fleet" | "claudePath" | "bind">>): MachineSettings {
   return {
     defaultModel: cfg.defaultModel ?? null,
     defaultPermissionMode: cfg.defaultPermissionMode ?? null,
@@ -185,6 +187,7 @@ export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" |
     // written `false` turns it off. `COVEY_ARCHIVE_ON_MERGE=0` is the escape
     // for a daemon with no TUI to turn it off in.
     archiveOnMerge: cfg.archiveOnMerge ?? (process.env.COVEY_ARCHIVE_ON_MERGE === "0" ? false : null),
+    decisions: decisionSettings(cfg.decisions),
     // The default fleet is what a machine that names none is in, so only
     // another name is written down and `daemon.json` holds nothing for most
     // machines.
@@ -340,4 +343,15 @@ export function platformInfo() {
 
 function stripUndefined<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/**
+ * Read the decision model out of a written value. A value that is not whole is
+ * no model: a half-written record must never run a decision.
+ */
+export function decisionSettings(value: unknown): DecisionSettings | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if ((v.provider !== "openai" && v.provider !== "anthropic") || typeof v.baseUrl !== "string" || typeof v.model !== "string" || typeof v.secret !== "string") return null;
+  return { provider: v.provider, baseUrl: v.baseUrl.trim().replace(/\/+$/, ""), model: v.model.trim(), secret: v.secret.trim(), behind: v.behind === true };
 }
