@@ -3634,9 +3634,11 @@ export interface RpcMethods {
    * (admin tier), and it asks the reader in the conversation first.
    */
   "extension.approve": { params: { name: string; hash: string; rev: number }; result: ExtensionInfo };
-  /** Forget an extension and take its directory away. Admin tier from a thread, and asks the reader first. */
+  /** Switch an approved extension off. It keeps its files and approval, runs nothing, and asks nobody. */
   "extension.disable": { params: { name: string }; result: ExtensionInfo };
+  /** Switch it on at the approved hash. From a thread's connection it asks the reader first. */
   "extension.enable": { params: { name: string }; result: ExtensionInfo };
+  /** Forget an extension and take its directory away. Admin tier from a thread, and asks the reader first. */
   "extension.remove": { params: { name: string; rev: number }; result: { ok: true } };
   /**
    * The files of one extension, as base64, with its scope and rev (#248, step

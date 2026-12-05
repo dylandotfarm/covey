@@ -641,7 +641,7 @@ The rules:
   nothing: no skill, rule, source, panel, forge preset or secret reaches anything. The
   list says `disabled`. `enable` asks the reader and brings it back at the same hash; a
   file that changed meanwhile makes it `suspended` instead, never approved. The switch
-  is each machine's own: `put` and `sync` do not send it. Prefer `disable` to `remove`
+  is each machine's own: `put` and `sync` do not send it. `approve` on a disabled extension records the hash and leaves it disabled; the command says so. Prefer `disable` to `remove`
   when the reader says "turn it off for now".
 - **An extension on more than one machine.** Write and save it on this machine, run
   `covey admin extension put <name> --on box`, then `covey admin extension approve <name>
