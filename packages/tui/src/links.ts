@@ -33,6 +33,8 @@
  * route, so a ctrl+click opens a screenshot made on a machine anywhere in the
  * reader's own browser.
  */
+import { findReferences } from "@covey/client";
+import type { ReferenceForm } from "@covey/protocol";
 import type { Span } from "./lines.js";
 
 export interface LinkContext {
@@ -60,6 +62,11 @@ export interface LinkContext {
    * name and nothing more.
    */
   fileBase?: string;
+  /**
+   * The reference forms of the approved extensions that reach this thread
+   * (#277), so `ABC-123` links to the address its extension builds.
+   */
+  references?: ReferenceForm[];
 }
 
 /**
@@ -158,7 +165,17 @@ export function findTargets(text: string, ctx: LinkContext): Target[] {
     if (!uri) continue;
     out.push({ start, end: start + hit.length, uri });
   }
-  return out;
+  return ctx.references?.length ? withReferences(text, out, ctx.references) : out;
+}
+
+/** The reference forms of an extension (#277), merged with the targets found: an address or a path that holds one keeps its own link. */
+function withReferences(text: string, targets: Target[], forms: ReferenceForm[]): Target[] {
+  const all = [...targets];
+  for (const r of findReferences(text, forms)) {
+    if (targets.some((t) => r.start < t.end && t.start < r.end)) continue;
+    all.push({ start: r.start, end: r.end, uri: safeUri(r.url) });
+  }
+  return all.sort((a, b) => a.start - b.start);
 }
 
 /**

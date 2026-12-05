@@ -996,6 +996,17 @@
   `react-native-web` and runs it in a `vm` with React Native's globals; it is not Hermes and not
   a device. Change `packages/cli/src/adminExtension.ts` and the skill's *The covey chat* section
   together.
+- **Reference forms** (#277, slice 1) are the `references` key of an extension's manifest:
+  `{"prefix": "ABC-", "then": "digits", "url": "https://…/ABC-{n}"}`, read by
+  `daemon/src/referenceConfig.ts` (every field refused by name) and sent to clients in
+  `ExtensionSummary.references`. **One finder reads them**, `findReferences` in
+  `@covey/client`, and the TUI (`LinkContext.references`), the page (`linkReferences`) and
+  the phone (`withReferences`) all call it, so the three cannot disagree. It is string work
+  and never a pattern from a person: no text of an extension runs over a transcript. Only
+  approved extensions that reach the thread's project give forms (`referenceForms`), so a
+  suspended one links nothing. A token inside an address, a link, a code span, or before a
+  `…` stays text (#276). The action links of #277 (`covey:run/<id>`) are the next slices
+  and are not read yet. Change `referenceConfig.ts`, the finder and the skill together.
 - **The forge is a preset of verbs** (#251, step 2), and `githubForge` is gone. A forge is
   one command for each verb covey owns (`integrate/verbs.ts`), and each command prints JSON.
   GitHub is the built-in preset, an extension that lives in covey's own install at

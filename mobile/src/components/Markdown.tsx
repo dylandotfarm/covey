@@ -16,6 +16,7 @@
 import { memo } from "react";
 import { Dimensions, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
+import type { ReferenceForm } from "@covey/protocol";
 import { markdownBlocks, type Block, type Span } from "../markdown";
 import { MONO, SIZE, T } from "../theme";
 import { Icon } from "../Icon";
@@ -28,6 +29,8 @@ export interface MarkdownContext {
   onRef?: (number: number) => void;
   /** A picture was tapped: open it as a route. */
   onMedia?: (src: string, alt: string) => void;
+  /** The reference forms of this conversation (#277): `ABC-123` is a link. */
+  references?: ReferenceForm[];
 }
 
 /** 40% of the screen, the cap the page's style sheet uses. */
@@ -169,7 +172,7 @@ function BlockView({ block, ctx }: { block: Block; ctx: MarkdownContext }) {
  * the transcript on each of those is the whole frame budget.
  */
 export const Markdown = memo(function Markdown({ text, ctx }: { text: string; ctx: MarkdownContext }) {
-  const blocks = markdownBlocks(text);
+  const blocks = markdownBlocks(text, ctx.references);
   return (
     <View style={{ gap: 2 }}>
       {blocks.map((b, i) => <BlockView key={i} block={b} ctx={ctx} />)}

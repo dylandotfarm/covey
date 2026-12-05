@@ -261,3 +261,10 @@ test("noteLinks finds the address in the full text and clamps it to the cut", ()
   assert.equal(t!.uri, "https://example.com/a/very/long/address/indeed");
   assert.equal(shown.slice(t!.start, t!.end), "https://example.com/a/ver…");
 });
+
+test("a reference form of an extension is a target, and an address keeps its own link (#277)", () => {
+  const ctx: LinkContext = { ...local, references: [{ prefix: "ABC-", then: "digits", url: "https://acme.example/browse/ABC-{n}" }] };
+  const hits = findTargets("fix ABC-12, see https://x.example/ABC-13 and ABC-14…", ctx);
+  assert.deepEqual(hits.map((h) => h.uri), ["https://acme.example/browse/ABC-12", "https://x.example/ABC-13"]);
+  assert.deepEqual(findTargets("ABC-12", local), []);
+});

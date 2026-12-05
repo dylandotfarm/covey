@@ -40,7 +40,7 @@ import { useHeaderHeight } from "@react-navigation/elements";
 import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { threadIsBusy } from "@covey/protocol";
-import { isGitHubAttachment, mediaSrc, orderedItems, threadFileSrc, viewRows, type MediaRef } from "@covey/web";
+import { isGitHubAttachment, mediaSrc, orderedItems, threadFileSrc, viewReferences, viewRows, type MediaRef } from "@covey/web";
 import { store } from "../store";
 import { useStore } from "../useStore";
 import { T } from "../theme";
@@ -131,7 +131,7 @@ export function ThreadScreen({ route, navigation }: Props) {
       const projectId = thread?.projectId;
       if (projectId) navigation.navigate("Item", { machine, projectId, number });
     },
-    onMedia: (src, alt) => navigation.navigate("Media", { src, alt }),
+    onMedia: (src, alt) => navigation.navigate("Media", { src, alt }), references: view ? viewReferences(s, view) : [],
     onToggle: store.toggleRow,
     onApproval: store.respondApproval,
     onQuestion: store.respondQuestion,
