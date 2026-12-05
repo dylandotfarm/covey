@@ -1,0 +1,7 @@
+{
+  "name": "box-status",
+  "description": "A sample panel: host, time, load, disk and memory of the machine that runs it, one row of every kind, and a switch that makes it fail.",
+  "panels": [
+    { "id": "box", "title": "Box status", "place": "sidebar", "run": ["node", "./panel.mjs"], "every": "1m", "timeout": "10s" }
+  ]
+}

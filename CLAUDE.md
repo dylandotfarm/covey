@@ -924,6 +924,25 @@
   the gate-not-sandbox rule, since the agent is the reader's own user. `approve --on` also
   refuses a machine whose scope differs from the source's, because the hash covers the files
   and not the scope, and the daemon records the scope it holds.
+- **An extension can be switched off** (`covey admin extension disable|enable <name>`), and
+  the state is `disabled`. Every use of an extension already asks `state === "approved"`
+  (skills, rules, forge, sources, panels, `commandEnv`), so the switch is one record field,
+  `ExtensionRecord.disabledAt`, and no second check anywhere: never add a use that reads the
+  approval and not the state. `stateOf` puts `disabled` after `unapproved` and before the
+  hash test, so the approval, the files, the rev and the hash are all kept, and a file
+  changed meanwhile shows as `suspended` at the next `enable` (it never approves anything).
+  A switch is not an edit: it moves no rev. It is the machine's own: `put` and `sync` neither
+  send nor clear it (`put` spreads the old record, `disabledAt` included). `disable` asks
+  nobody, because it takes away what runs; `enable` asks the reader from the chat (`adminAsk`),
+  because commands start again. A disabled extension is silent in the session notes
+  (`useExtensions` only announces `suspended`): a person did it on purpose. `extensionNotes`
+  says "switched off on <machine>". A disabled extension that provides a forge still *refuses*
+  its projects and does not fall back to the built-in, the rule for any unapproved one.
+  **The sample** is `examples/extensions/box-status/`: a panel with every row kind and tone,
+  a failure flag in `os.tmpdir()`, a README. It is off because covey reads extensions only
+  from `<COVEY_HOME>/extensions/`, never the checkout; a reader copies it and approves it.
+  `sampleExtension.test.ts` holds it valid and portable (no `/home/`, no `/Users/`). Change it
+  with the skill's *Read the sample* rule.
 - **Sources, the owner and `newThread`** (#248, step 5; the design is the comment on #248). A source
   is a command in an extension's manifest (`id`, `run`, `every`, optionally `backfill` and `timeout`) that
   prints a JSON array of events, and `packages/daemon/src/sources.ts` runs it on the watch tick

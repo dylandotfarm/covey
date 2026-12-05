@@ -1,0 +1,47 @@
+# box-status: a sample extension
+
+This extension is an example. It is **off**: covey does not run it until you copy it to your machine and a person approves it.
+
+It adds one panel, "Box status", to the top of the sidebar. The panel shows the host, the time, the load, the disk, the memory, one status row in each of the four tones (`ok`, `warn`, `error`, `idle`), a long text row, and a link row. It works on Linux and macOS and needs only `node` on the `PATH`.
+
+## Switch it on
+
+Copy the directory to the extensions directory of the machine that should run it. The default is `~/.covey/extensions/`, or `$COVEY_HOME/extensions/` when `COVEY_HOME` is set.
+
+```
+cp -r examples/extensions/box-status ~/.covey/extensions/
+```
+
+Then ask the covey chat: "save the extension box-status for all of covey and ask me to approve it". The chat runs these two commands, and the second asks you:
+
+```
+covey admin extension save box-status --covey
+covey admin extension approve box-status
+```
+
+The panel appears after the next run, in a few seconds.
+
+## Switch it off, and on again
+
+```
+covey admin extension disable box-status
+covey admin extension enable box-status
+```
+
+`disable` keeps the files and the approval, and the panel goes away. `enable` asks you, and brings it back at the same hash. `covey admin extension remove box-status` deletes it.
+
+## Try the failure view
+
+Create the file `covey-box-status-fail` in the temporary directory of the machine (`/tmp` on Linux, `$TMPDIR` on macOS), for example `!touch /tmp/covey-box-status-fail`. At the next run the panel shows the reason and the last good rows. Remove the file to recover.
+
+## Read it before you write your own
+
+A panel is a command in the manifest that prints `{"title": "…", "rows": [...]}`. These are the rules that this sample shows:
+
+- The manifest names the panel: `id`, `title`, `place`, `run`, `every`, `timeout`. `run` is an argument list and never a shell. An argument that starts `./` names a file of the extension.
+- The command prints JSON on stdout and nothing else. A non-zero exit is a failure, and the first line of stderr is the reason.
+- A row has a `kind` (`text`, `meter`, `status`, `link`) and only the fields of that kind. One wrong row refuses the whole answer, and covey names it.
+- Print data and never markup. No code of the extension runs in a client.
+- Use no path of one machine. This sample uses `os.tmpdir()` and `os.homedir()`.
+
+Change a file and the approval stops: covey suspends the extension and names the file. Save again and approve again.

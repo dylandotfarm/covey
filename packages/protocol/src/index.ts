@@ -946,9 +946,12 @@ export type ExtensionScope =
  *  - `approved`: the files and the scope are what a person approved.
  *  - `suspended`: a person approved it once, and a file or the scope changed
  *    since. It runs nothing until a person approves the new hash.
+ *  - `disabled`: a person approved it and then switched it off. It runs
+ *    nothing, and the approval, the files and the hash are kept, so
+ *    `extension.enable` brings it back at once.
  *  - `invalid`: the directory cannot be read as an extension.
  */
-export type ExtensionState = "unapproved" | "approved" | "suspended" | "invalid";
+export type ExtensionState = "unapproved" | "approved" | "suspended" | "disabled" | "invalid";
 
 /** One extension on one machine, as `extension.list` answers. */
 /** One verb of a `forge.test` report. */
@@ -3707,6 +3710,10 @@ export interface RpcMethods {
    * (admin tier), and it asks the reader in the conversation first.
    */
   "extension.approve": { params: { name: string; hash: string; rev: number }; result: ExtensionInfo };
+  /** Switch an approved extension off. It keeps its files and approval, runs nothing, and asks nobody. */
+  "extension.disable": { params: { name: string }; result: ExtensionInfo };
+  /** Switch it on at the approved hash. From a thread's connection it asks the reader first. */
+  "extension.enable": { params: { name: string }; result: ExtensionInfo };
   /** Forget an extension and take its directory away. Admin tier from a thread, and asks the reader first. */
   "extension.remove": { params: { name: string; rev: number }; result: { ok: true } };
   /**

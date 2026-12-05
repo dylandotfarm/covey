@@ -25,3 +25,9 @@ test("the same name at another scope is another extension", () => {
 test("nobody is told about a machine nobody asked about", () => {
   assert.deepEqual(extensionNotes("zzz", [{ machine: "a", extensions: [ext(1)] }]), []);
 });
+
+test("a disabled extension is named as switched off, not as waiting for approval", () => {
+  const fleet = [{ machine: "a", extensions: [ext(5)] }, { machine: "b", extensions: [ext(5, "disabled")] }];
+  assert.deepEqual(extensionNotes("b", fleet), ["rules is switched off on b"]);
+  assert.deepEqual(extensionNotes("a", fleet), []);
+});
