@@ -5,10 +5,10 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
+import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -251,6 +251,17 @@ const actions: Actions = {
     if (location.hash === hash) showItem(machine, projectId, number); else location.hash = hash;
   },
   refreshItem() { loadItem(); },
+  runAction(machine, threadId, action) {
+    // A link never runs on its own: the reader's click is the act and this question comes before the command (#277).
+    const m = state.machines.get(machine);
+    const v = state.view;
+    const t = m && v && v.machine === machine && v.threadId === threadId ? viewActions(state, v).get(action) : undefined;
+    const client = clients.get(machine);
+    if (!m || !t || !client) { fail(new Error(`The action “${action}” is not available on this machine.`)); return; }
+    const prompt = actionPrompt(t, m.name);
+    if (!confirm(`${prompt.title}\n\n${prompt.detail}`)) return;
+    client.runAction(threadId, action).catch(fail);
+  },
   actItem(action) {
     const iv = state.item;
     const client = iv && clients.get(iv.machine);

@@ -19,7 +19,7 @@ export {
   CLAUDE_UPDATE, claudeChoices, claudeNotice, claudeValue, claudeValueLabel,
   type ClaudeChoice,
 } from "./claudeVersions.js";
-export { ACTION_PREFIX, actionPrompt, actionTarget, liveActions, type LiveAction } from "./actions.js";
+export { ACTION_PREFIX, actionPrompt, actionTarget, findActionLinks, liveActions, type ActionSpan, type LiveAction } from "./actions.js";
 export { MAX_REFERENCE_DIGITS, findReferences, referenceForms, type ReferenceHit } from "./references.js";
 export { tableAt, tableCells, type Align, type Table } from "./markdown.js";
 export { firstSentence, replyLead, threadActivity, type Activity, type ActivityState } from "./digest.js";

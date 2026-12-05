@@ -268,3 +268,35 @@ test("a reference form reads as the page reads it, on every input", () => {
     "cut off ABC-9…",
   ]) assert.deepEqual(kinds(reply), page(reply), reply);
 });
+
+test("an action link reads as the page reads it, on every input (#277)", () => {
+  const live = new Map([["open-it", { id: "open-it", label: "Open it", extension: "box" }]]);
+  const kinds = (text: string, ids: Map<string, unknown>) => markdownBlocks(text, [], ids)
+    .flatMap((b) => (b.kind === "para" ? b.lines.flat() : b.kind === "heading" ? b.spans : b.kind === "list" ? b.items.flat() : []))
+    .flatMap((sp) => flatSpans([sp])).map((sp) => sp.kind).filter((k) => k !== "text");
+  const page = (text: string, ids: Map<string, typeof live extends Map<string, infer V> ? V : never>) => {
+    const html = markdownToHtml(text, { actions: ids }).replace(/<pre[\s\S]*?<\/pre>/g, "");
+    return [...html.matchAll(/<(code|strong|img)\b|<a\b([^>]*)>/g)].map((m) => (m[1] ? (m[1] === "strong" ? "bold" : m[1] === "img" ? "image" : "code") : (m[2] ?? "").includes('class="action"') ? "action" : (m[2] ?? "").includes('class="ref"') ? "ref" : "link"));
+  };
+  for (const reply of [
+    "go on: [Open it](covey:run/open-it) now",
+    "**[Open it](covey:run/open-it)** in bold",
+    "[**Open it**](covey:run/open-it) with a bold label",
+    "`[Open it](covey:run/open-it)` in code, [Open it](covey:run/open-it) outside",
+    "[Open it](covey:run/not-live) names no live action",
+    "[Open it](covey:run/OPEN) a bad id, [x](covey:run/) an empty one",
+    "[](covey:run/open-it) no label, [a [b](covey:run/open-it) a bracket",
+    "[Open it](covey:run/open-it and no end",
+    "[Open it](covey:run/open-it) and [site](https://x.example) and #12",
+    "# [Open it](covey:run/open-it)\n\n- [Open it](covey:run/open-it)",
+  ]) {
+    assert.deepEqual(kinds(reply, live), page(reply, live), reply);
+    // With no live action the reply holds none, on both.
+    assert.deepEqual(kinds(reply, new Map()), page(reply, new Map()), `none live: ${reply}`);
+    assert.ok(!kinds(reply, new Map()).includes("action"), `none live: ${reply}`);
+  }
+  // A live id gives a span that names the id and no address.
+  const [para] = markdownBlocks("[Open it](covey:run/open-it)", [], live);
+  assert.deepEqual(para, { kind: "para", lines: [[{ kind: "action", id: "open-it", spans: [{ kind: "text", text: "Open it" }] }]] });
+  assert.ok(!markdownToHtml("[Open it](covey:run/open-it)", { actions: live }).includes("covey:run"));
+});

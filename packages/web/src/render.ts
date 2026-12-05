@@ -14,8 +14,8 @@ import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
-import type { ChainRow, TimelineRow } from "@covey/client";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import type { ChainRow, LiveAction, TimelineRow } from "@covey/client";
 import type { ReferenceForm } from "@covey/protocol";
 
 export interface Actions {
@@ -59,6 +59,8 @@ export interface Actions {
   archiveThread(machine: string, threadId: string): void;
   /** Put an issue or a pull request on screen (#108). The URL names it. */
   openItem(machine: string, projectId: string, number: number): void;
+  /** Run an action a reply offered (#277). The page asks the reader first. */
+  runAction(machine: string, threadId: string, action: string): void;
   /** Read the item on screen again. */
   refreshItem(): void;
   /** One act on the item on screen: a review, a comment, a merge, a close or a reopen. */
@@ -475,6 +477,14 @@ export class Renderer {
   private refClick(ev: Event) {
     const target = ev.target as HTMLElement | null;
     if (target instanceof HTMLImageElement && target.classList.contains("media")) { ev.preventDefault(); this.a.openMedia(target.currentSrc || target.src, target.alt); return; }
+    const act = target?.closest?.("a.action") as HTMLElement | null;
+    if (act) {
+      ev.preventDefault();
+      const scope = this.actionScope?.();
+      const id = act.dataset.action;
+      if (scope && id) this.a.runAction(scope.machine, scope.threadId, id);
+      return;
+    }
     const a = target?.closest?.("a.ref") as HTMLElement | null;
     if (!a) return;
     ev.preventDefault();
@@ -483,6 +493,12 @@ export class Renderer {
     const scope = this.refScope?.();
     if (scope) this.a.openItem(scope.machine, scope.projectId, number);
   }
+
+  /** The live actions of the conversation on screen (#277); only the agent's own reply reads them. */
+  private actions: ReadonlyMap<string, LiveAction> = new Map();
+
+  /** The conversation on screen, for an action link (#277). */
+  private actionScope: (() => { machine: string; threadId: string }) | null = null;
 
   /** Where a `#N` points: set by the paint of the surface that holds the anchor. */
   private refScope: (() => { machine: string; projectId: string } | null) | null = null;
@@ -878,6 +894,8 @@ export class Renderer {
     );
     this.refScope = () => (t ? { machine: v.machine, projectId: t.projectId } : null);
     this.markdown.references = viewReferences(s, v);
+    this.actions = viewActions(s, v);
+    this.actionScope = () => ({ machine: v.machine, threadId: v.threadId });
     const busy = t ? threadIsBusy(t) : false;
     this.stopBtn.classList.toggle("hidden", !busy || (t?.pendingApprovals ?? 0) > 0);
     this.composer.placeholder = busy ? "Message (queues behind the turn)" : "Message";
@@ -909,7 +927,7 @@ export class Renderer {
     let cursor: Node | null = this.timeline.firstChild;
     for (const tr of viewRows(s, v)) {
       seen.add(tr.key);
-      const sig = rowSignature(tr) + (this.markdown.references?.length ? "|" + JSON.stringify(this.markdown.references) : "");
+      const sig = rowSignature(tr) + (this.markdown.references?.length ? "|" + JSON.stringify(this.markdown.references) : "") + (this.actions.size ? "|" + [...this.actions.keys()].join(",") : "");
       let row = this.rows.get(tr.key);
       if (!row || row.sig !== sig) {
         const el = this.renderRow(tr);
@@ -957,7 +975,7 @@ export class Renderer {
       const label = row.open ? "said" : more > 0 ? `${row.lead}  +${more} more` : row.lead;
       return this.foldRow(row.key, row.open, [h("span", { class: "summary" }, label)], row.items);
     }
-    const el = renderItem(row.item, this.a, this.markdown, this.fileSrc);
+    const el = renderItem(row.item, this.a, this.markdown, this.actions, this.fileSrc);
     if (row.item.kind === "tool" || row.item.kind === "thinking") {
       // `renderItem` builds a `<details>` that starts shut; the level decides.
       (el as HTMLDetailsElement).open = row.open;
@@ -979,7 +997,7 @@ export class Renderer {
   /** A `<details>` whose head is `head` and whose body is the items it hides. */
   private foldRow(key: string, open: boolean, head: Child[], items: TimelineItem[]): HTMLElement {
     const body = h("div", { class: "body" });
-    for (const it of items) body.append(renderItem(it, this.a, this.markdown, this.fileSrc));
+    for (const it of items) body.append(renderItem(it, this.a, this.markdown, this.actions, this.fileSrc));
     const el = h("details", { class: "chain" }, h("summary", {}, ...head), body) as HTMLDetailsElement;
     el.open = open;
     el.addEventListener("toggle", () => this.a.toggleRow(key));
@@ -1139,7 +1157,7 @@ function splitKey(key: string): [string, string] {
   return [key.slice(0, i), key.slice(i + 1)];
 }
 
-function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: ReferenceForm[] }, fileSrc: (threadId: string, path: string) => string): HTMLElement {
+function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: ReferenceForm[] }, actions: ReadonlyMap<string, LiveAction>, fileSrc: (threadId: string, path: string) => string): HTMLElement {
   switch (item.kind) {
     case "user":
       return h("div", { class: `msg user${item.queued ? " queued" : ""}` },
@@ -1148,7 +1166,7 @@ function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: str
         item.queued ? h("span", { class: "tag" }, "queued") : null);
     case "assistant": {
       const el = h("div", { class: `msg assistant${item.streaming ? " streaming" : ""}` });
-      el.innerHTML = markdownToHtml(item.text, markdown);
+      el.innerHTML = markdownToHtml(item.text, { ...markdown, actions });
       return el;
     }
     case "thinking":
