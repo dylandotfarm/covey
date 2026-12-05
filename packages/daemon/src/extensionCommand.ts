@@ -44,9 +44,20 @@ function baseEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** The first line that says something, for a reason. */
+/**
+ * The control characters of C0, DEL and C1. A terminal reads them as commands:
+ * an escape in a reason that the TUI paints can move the cursor, change the
+ * title or write the reader's clipboard (OSC 52).
+ */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/gu;
+
+/**
+ * The first line that says something, for a reason. A command of an extension
+ * writes this line, and covey shows it in a panel, a note or a row, so each
+ * control character becomes a space.
+ */
 export function firstLine(text: string): string {
-  return text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  return text.split("\n").map((l) => l.replace(CONTROL, " ").trim()).find(Boolean) ?? "";
 }
 
 export function runCommand(spec: CommandSpec): Promise<CommandResult> {

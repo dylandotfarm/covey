@@ -28,7 +28,7 @@ covey admin extension disable box-status
 covey admin extension enable box-status
 ```
 
-`disable` keeps the files and the approval, and the panel goes away. `enable` asks you, and brings it back at the same hash. `covey admin extension remove box-status` deletes it.
+`disable` keeps the files and the approval, and the panel stops. The panel stays in the sidebar with its last rows, and it says that the extension is switched off. `enable` asks you, and brings it back at the same hash. `covey admin extension remove box-status` deletes it.
 
 ## Try the failure view
 
@@ -50,7 +50,7 @@ A panel is a command in the manifest that prints `{"title": "…", "rows": [...]
 - The manifest names the panel: `id`, `title`, `place`, `run`, `every`, `timeout`. `run` is an argument list and never a shell. An argument that starts `./` names a file of the extension.
 - The command prints JSON on stdout and nothing else. A non-zero exit is a failure, and the first line of stderr is the reason.
 - A row has a `kind` (`text`, `meter`, `status`, `link`) and only the fields of that kind. One wrong row refuses the whole answer, and covey names it.
-- Print data and never markup. No code of the extension runs in a client.
+- Print data and never markup. No code of the extension runs in a client. Each string is one line of plain text: a newline, a tab or an escape refuses the answer.
 - A reference form is `prefix`, `then` (`digits`) and `url` with `{n}`. An action is `id`, `label`, `run` and `timeout`, and takes no arguments in this version.
 - Use no path of one machine. This sample uses `os.tmpdir()` and `os.homedir()`.
 

@@ -977,7 +977,8 @@
   same rows. A panel is a command in an extension's manifest (`id`, `run`, `every`, `place`,
   optionally `title`, `timeout` and `events`) that prints `{"title"?, "rows": [...]}`, and
   `panelConfig.ts` checks every row against the fixed shape of `@covey/protocol` (`PanelRow`:
-  text, meter, status, link; at most 50 rows). Covey reads a wrong row by name and takes nothing
+  text, meter, status, link; at most 50 rows; no control character, because the TUI writes a row to
+  the terminal as it is). Covey reads a wrong row by name and takes nothing
   from the run, so a panel never shows half an answer. Six rules. **A panel runs as a source
   runs** (`panels.ts`): the approved hash, a copy of the bytes that were hashed, an argument
   list, a time limit, the manifest's secrets and no others, the output through the redactor, on

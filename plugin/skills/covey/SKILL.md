@@ -740,7 +740,8 @@ The rules:
   "usage", "value": 45, "max": 100, "text": "45 of 100"}`, `{"kind": "status", "text": "up",
   "tone": "ok"}` (tones: `ok`, `warn`, `error`, `idle`) or `{"kind": "link", "link": {"kind":
   "pull", "label": "#12", "url": "https://…"}}`. A link has the same shape as in an event. At
-  most 50 rows. Each client paints the rows with its own parts, and no code of the extension
+  most 50 rows. Each string is one line of plain text: a newline, a tab or an escape refuses the
+  answer by name. Each client paints the rows with its own parts, and no code of the extension
   runs in a client, so print data and never markup. `place` is `sidebar` (the top of the
   sidebar, and the top of the list on the page and the phone) or `summary` (the head of the
   terminal's summary pane; the page and the phone have none and paint it in the list too).
