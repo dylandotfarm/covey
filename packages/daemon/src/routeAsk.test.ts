@@ -5,12 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { MachineInfo, Project, QuestionItem, Thread } from "@covey/protocol";
+import type { ApprovalItem, MachineInfo, Project, QuestionItem, Thread } from "@covey/protocol";
 import { threadNeedsPerson, threadShownStatus } from "@covey/protocol";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
 import { ASK_INPUT_CHARS, ROUTE_ESCALATE_MS, askTurnText, supervisorOf } from "./routeAsk.js";
-import type { ApprovalItem } from "@covey/protocol";
 
 /**
  * A question of a spawned thread goes to the thread that spawned it (#54).
