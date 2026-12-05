@@ -34,7 +34,7 @@
  * machine of the fleet and says which one is behind.
  */
 import { extensionNotes, projectPool } from "@covey/client";
-import type { ExtensionBundle, ExtensionInfo, ExtensionScope, ExtensionSummary, MachineInfo, Project } from "@covey/protocol";
+import type { ExtensionBundle, ExtensionInfo, ExtensionOwner, ExtensionScope, ExtensionSummary, MachineInfo, Project } from "@covey/protocol";
 import type { LoopOutcome, Rpc } from "./loop.js";
 
 /** A machine of the fleet, dialled. `admin.ts` makes these. */
@@ -44,6 +44,8 @@ export interface FleetMachine { name: string; rpc: Rpc; info?: MachineInfo }
 export interface ExtensionFleet {
   /** This machine's own name. */
   here: string;
+  /** And its id, which an owner of sources is named by. */
+  hereId?: string;
   /** The machines `--on` or `--from` name. A name that did not answer comes back in `errors`, by name. */
   reach(names: string[]): Promise<{ reached: FleetMachine[]; errors: string[] }>;
   /** Every machine of the fleet that answers, and the ones that did not. */
@@ -57,7 +59,8 @@ export type ExtensionVerb =
   | { kind: "extension"; action: "list" }
   | { kind: "extension"; action: "fleet" }
   | { kind: "extension"; action: "save"; name: string; scope: ExtensionScopeArg; rev?: number }
-  | { kind: "extension"; action: "approve" | "remove" | "put" | "sync"; name: string; from?: string };
+  | { kind: "extension"; action: "approve" | "remove" | "put" | "sync"; name: string; from?: string; owner?: string }
+  | { kind: "extension"; action: "owner"; name: string; to: string };
 
 export const EXTENSION_USAGE = `  covey admin extension list
                              the extensions on this machine, with each one's scope, rev and state
@@ -76,6 +79,13 @@ export const EXTENSION_USAGE = `  covey admin extension list
   covey admin extension sync <name> --on <machine>[,…] [--from <machine>]
                              put the approved set, and approve its hash there. It asks nothing
                              new: the reader approved that hash already.
+  covey admin extension put <name> --on <machine> --owner <machine>
+                             at install, choose the machine that runs the extension's sources.
+                             The default is the machine the files come from.
+  covey admin extension owner <name> --to <machine>
+                             move the machine that runs the sources. The reader is asked first,
+                             and the new owner starts with an empty record: its first run
+                             records what it sees and makes no event. Covey never moves it alone
   covey admin extensions     every machine of the fleet, with the rev of each extension and a
                              note on a machine that is behind
   covey admin extension remove <name>
@@ -86,12 +96,19 @@ export function parseExtension(
   action: string | undefined, name: string | undefined, flags: Map<string, string | true>,
 ): { request: ExtensionVerb } | { error: string } {
   if (action === "list" && name === undefined) return { request: { kind: "extension", action: "list" } };
-  const verbs = ["save", "approve", "remove", "put", "sync"];
-  if (action === undefined || !verbs.includes(action)) return { error: "covey admin extension takes list, save, approve, remove, put or sync" };
+  const verbs = ["save", "approve", "remove", "put", "sync", "owner"];
+  if (action === undefined || !verbs.includes(action)) return { error: "covey admin extension takes list, save, approve, remove, put, sync or owner" };
   if (!name) return { error: `covey admin extension ${action} needs the name of an extension` };
+  const owner = flags.get("--owner");
+  if (owner !== undefined && (action !== "put" || typeof owner !== "string")) return { error: "--owner <machine> belongs to extension put: the machine that runs the sources" };
+  if (action === "owner") {
+    const to = flags.get("--to");
+    if (typeof to !== "string" || !to) return { error: "covey admin extension owner needs --to <machine>, the machine that will run the sources" };
+    return { request: { kind: "extension", action: "owner", name, to } };
+  }
   const from = flags.get("--from");
   if (from !== undefined && (action !== "put" && action !== "sync" || typeof from !== "string")) return { error: "--from <machine> belongs to extension put and extension sync" };
-  if (action === "put" || action === "sync") return { request: { kind: "extension", action, name, ...(typeof from === "string" ? { from } : {}) } };
+  if (action === "put" || action === "sync") return { request: { kind: "extension", action, name, ...(typeof from === "string" ? { from } : {}), ...(typeof owner === "string" ? { owner } : {}) } };
   if (action !== "save") return { request: { kind: "extension", action: action as "approve" | "remove", name } };
   const scope = scopeArg(flags);
   if ("error" in scope) return scope;
@@ -126,7 +143,16 @@ export function renderExtensions(list: ExtensionInfo[]): string[] {
   return list.map((e) => {
     const scope = e.scope.kind === "covey" ? "covey" : e.scope.kind === "fleet" ? `fleet ${e.scope.fleet}` : `project ${e.scope.pool}`;
     const skills = e.skills.length ? `, skills: ${e.skills.join(" ")}` : "";
-    return `  ${e.name}  ${scope}  rev ${e.rev}  ${e.state}${e.reason ? ` (${e.reason})` : ""}${skills}`;
+    return [`  ${e.name}  ${scope}  rev ${e.rev}  ${e.state}${e.reason ? ` (${e.reason})` : ""}${skills}`, ...renderSources(e)].join("\n");
+  });
+}
+
+/** One line for each source: where it runs and how its last run went, in the words of the row. */
+export function renderSources(e: ExtensionInfo): string[] {
+  return (e.sources ?? []).map((s) => {
+    const last = s.lastRunAt ? `, last run ${s.lastRunAt}${s.lastEvents !== undefined ? ` made ${s.lastEvents} event${s.lastEvents === 1 ? "" : "s"}` : ""}` : "";
+    const status = s.state === "elsewhere" || s.state === "stopped" || s.state === "failed" ? `${s.state}: ${s.reason}` : s.state === "waiting" ? "waiting for its first run" : "ok";
+    return `      source ${s.id} every ${s.every}${s.backfill ? ", backfill" : ""}, runs on ${s.runsOn}: ${status}${last}${s.notice ? `. Last action: ${s.notice}` : ""}`;
   });
 }
 
@@ -138,6 +164,7 @@ export function onNames(on: string | undefined): string[] {
 /** Run one extension verb against this machine's daemon, and with `--on` against the machines it names. */
 export async function runExtension(request: ExtensionVerb, rpc: Rpc, fleet?: ExtensionFleet, on?: string): Promise<LoopOutcome> {
   if (request.action === "fleet") return fleet ? fleetList(rpc, fleet) : { ok: false, lines: ["no fleet to read"] };
+  if (request.action === "owner") return fleet ? setOwner(request, rpc, fleet) : { ok: false, lines: ["no fleet to reach"] };
   const names = onNames(on);
   if (names.length) {
     if (!fleet) return { ok: false, lines: ["no fleet to reach"] };
@@ -185,6 +212,7 @@ export function approvalQuestion(info: ExtensionInfo, machines: string[]): strin
     info.skills.length ? `it hands these skills to every session in that scope: ${info.skills.join(", ")}` : "it holds no skills",
   ];
   if (info.secrets.length) parts.push(`its commands get the secrets ${info.secrets.join(", ")}, and no session's environment does`);
+  if (info.sources?.length) parts.push(`it runs ${info.sources.map((x) => `the source ${x.id} every ${x.every}`).join(", ")} on ${info.owner?.name ?? "the machine that holds the extension"} only, with its secrets, and turns what they print into events that its rules act on, such as a new thread`);
   if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);
   return parts.join("; ");
 }
@@ -192,7 +220,7 @@ export function approvalQuestion(info: ExtensionInfo, machines: string[]): strin
 type Reach = Awaited<ReturnType<ExtensionFleet["reach"]>>;
 
 /** `put`, `sync`, `approve` and `list` on the machines `--on` names. */
-async function onMachines(request: Exclude<ExtensionVerb, { action: "list" } | { action: "fleet" }>, here: Rpc, fleet: ExtensionFleet, names: string[]): Promise<LoopOutcome> {
+async function onMachines(request: Exclude<ExtensionVerb, { action: "list" } | { action: "fleet" } | { action: "owner" }>, here: Rpc, fleet: ExtensionFleet, names: string[]): Promise<LoopOutcome> {
   const lower = names.map((n) => n.toLowerCase());
   if (lower.includes(fleet.here.toLowerCase())) return { ok: false, lines: [`${fleet.here} is this machine; --on names the machines the files go to`] };
   const targets = await fleet.reach(names);
@@ -204,7 +232,9 @@ async function onMachines(request: Exclude<ExtensionVerb, { action: "list" } | {
   const held = extensions.find((e) => e.name === request.name);
   if (!held) return { ok: false, lines: [`${from?.reached[0]?.name ?? fleet.here} holds no extension named ${request.name}`] };
   if (request.action === "approve") return approveOn(here, held, targets);
-  return sendTo(request.action, source, held, targets);
+  const owner = "owner" in request && request.owner ? await ownerOf(request.owner, here, held, targets, fleet) : undefined;
+  if (owner && "error" in owner) return { ok: false, lines: [owner.error] };
+  return sendTo(request.action, source, held, targets, owner);
 }
 
 async function onList(targets: Reach): Promise<LoopOutcome> {
@@ -219,14 +249,14 @@ async function onList(targets: Reach): Promise<LoopOutcome> {
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** `put` and `sync`: send the files, and for `sync` approve the hash the reader already approved. */
-async function sendTo(action: "put" | "sync", source: Rpc, held: ExtensionInfo, targets: Reach): Promise<LoopOutcome> {
+async function sendTo(action: "put" | "sync", source: Rpc, held: ExtensionInfo, targets: Reach, owner?: ExtensionOwner): Promise<LoopOutcome> {
   if (action === "sync" && (held.state !== "approved" || !held.approvedHash)) return { ok: false, lines: [`${held.name} is ${held.state} on the source${held.reason ? `: ${held.reason}` : ""}; there is no approved set to send`] };
   const bundle = (await source.call("extension.export", { name: held.name })) as ExtensionBundle;
   if (action === "sync" && bundle.hash !== held.approvedHash) return { ok: false, lines: [`the files of ${held.name} changed while they were read; nothing was sent`] };
   const lines = [...targets.errors];
   let ok = !targets.errors.length;
   for (const m of targets.reached) {
-    const r = await sendOne(action, m, bundle);
+    const r = await sendOne(action, m, bundle, owner);
     lines.push(`${m.name}: ${r.line}`);
     ok &&= r.ok;
   }
@@ -236,11 +266,11 @@ async function sendTo(action: "put" | "sync", source: Rpc, held: ExtensionInfo, 
 /** One machine's answer: the line, and whether the act did what was asked. A suspended extension did not. */
 interface Sent { line: string; ok: boolean }
 
-async function sendOne(action: "put" | "sync", m: FleetMachine, bundle: ExtensionBundle): Promise<Sent> {
+async function sendOne(action: "put" | "sync", m: FleetMachine, bundle: ExtensionBundle, owner?: ExtensionOwner): Promise<Sent> {
   try {
     const { extensions } = (await m.rpc.call("extension.list", {})) as { extensions: ExtensionInfo[] };
     const rev = extensions.find((e) => e.name === bundle.name)?.rev ?? null;
-    const put = (await m.rpc.call("extension.put", { bundle, rev })) as ExtensionInfo;
+    const put = (await m.rpc.call("extension.put", { bundle, rev, ...(owner ? { owner } : {}) })) as ExtensionInfo;
     if (action === "put") return { ok: true, line: `put ${put.name} at rev ${put.rev}, ${put.state === "approved" ? "still approved" : `not approved yet: covey admin extension approve ${put.name} --on ${m.name}`}` };
     // The reader approved this hash on the source. The daemon hashes its own
     // files and records it only when they are equal.
@@ -297,4 +327,43 @@ async function save(request: Extract<ExtensionVerb, { action: "save" }>, held: E
   const info = (await rpc.call("extension.save", { name: request.name, scope, rev })) as ExtensionInfo;
   const next = info.state === "approved" ? "approved" : `not approved yet: covey admin extension approve ${info.name}`;
   return { ok: true, lines: [`saved ${info.name} at rev ${info.rev}, ${next}`] };
+}
+
+/** The machine `--owner` names, as an owner: this one, or one of the machines the verb reaches. */
+async function ownerOf(name: string, here: Rpc, held: ExtensionInfo, targets: Reach, fleet: ExtensionFleet): Promise<ExtensionOwner | { error: string }> {
+  if (name.toLowerCase() === fleet.here.toLowerCase()) return fleet.hereId ? { id: fleet.hereId, name: fleet.here } : { error: `cannot tell the id of ${fleet.here}` };
+  const hit = targets.reached.find((m) => m.name.toLowerCase() === name.toLowerCase());
+  if (hit?.info) return { id: hit.info.machineId, name: hit.info.name };
+  const other = await fleet.reach([name]);
+  const m = other.reached[0];
+  return m?.info ? { id: m.info.machineId, name: m.info.name } : { error: other.errors[0] ?? `${name} did not say who it is` };
+}
+
+/**
+ * `covey admin extension owner <name> --to <machine>`: move the machine that
+ * runs the sources. It is the reader's act: they are asked first, here, and
+ * covey names every machine that holds the extension and what it does. The
+ * new owner starts with an empty record, so its first run makes no event.
+ */
+async function setOwner(request: Extract<ExtensionVerb, { action: "owner" }>, here: Rpc, fleet: ExtensionFleet): Promise<LoopOutcome> {
+  const { extensions } = (await here.call("extension.list", {})) as { extensions: ExtensionInfo[] };
+  const held = extensions.find((e) => e.name === request.name);
+  if (!held) return { ok: false, lines: [`this machine holds no extension named ${request.name}`] };
+  if (!held.sources?.length) return { ok: false, lines: [`${held.name} has no sources, so it has no owner to move`] };
+  const owner = await ownerOf(request.to, here, held, { reached: [], errors: [] }, fleet);
+  if ("error" in owner) return { ok: false, lines: [owner.error] };
+  const holders = await fleet.all();
+  const rows: { name: string; rpc: Rpc }[] = [{ name: fleet.here, rpc: here }];
+  for (const m of holders.reached) {
+    const l = (await m.rpc.call("extension.list", {})) as { extensions: ExtensionInfo[] };
+    if (l.extensions.some((e) => e.name === held.name && JSON.stringify(e.scope) === JSON.stringify(held.scope))) rows.push({ name: m.name, rpc: m.rpc });
+  }
+  if (!rows.some((r) => r.name.toLowerCase() === owner.name.toLowerCase())) return { ok: false, lines: [`${owner.name} holds no ${held.name} at this scope; send it with covey admin extension put ${held.name} --on ${owner.name}`] };
+  await here.call("admin.ask", { summary: `Make ${owner.name} the machine that runs the sources of the extension ${held.name} (now ${held.owner?.name ?? fleet.here}). Its first run there records what it sees and makes no event, and no other machine runs them`, command: { type: "extension.setOwner", name: held.name, owner } });
+  const lines = holders.missed.map((m) => `${m.name} did not answer: ${m.why}; it keeps the owner it has until you run this again`);
+  let ok = true;
+  for (const r of rows) {
+    try { await r.rpc.call("extension.setOwner", { name: held.name, owner }); lines.push(`${r.name}: the owner of ${held.name} is ${owner.name}`); } catch (e) { ok = false; lines.push(`${r.name}: refused: ${said(e)}`); }
+  }
+  return { ok, lines };
 }

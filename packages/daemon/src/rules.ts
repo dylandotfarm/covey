@@ -10,7 +10,7 @@
  * is: the budget, the busy session, the signature and the rest stay inside the
  * action (`eventActions.ts`).
  */
-import type { CoveyEvent, CoveyEventKind } from "@covey/protocol";
+import type { CoveyEventKind, JournalEvent } from "@covey/protocol";
 
 /** The built-in actions. `merge` decides and the rest act. */
 export type ActionName = "turn" | "note" | "archive" | "review" | "merge";
@@ -23,15 +23,29 @@ export const ACTION_NAMES: readonly ActionName[] = ["turn", "note", "archive", "
  */
 export interface RunAction { run: string[]; timeoutMs?: number }
 
-/** What a rule does: a built-in action by name, or a command. */
-export type RuleAction = ActionName | RunAction;
+/**
+ * The `newThread` action (#248, step 5): a thread in a named project, with
+ * the brief from `data.brief` of the event. There are no templates. `project`
+ * is the id, the title or the pool key (`owner/repo`) of a project on the
+ * machine that runs the action, and `machine` names that machine when the
+ * reader wants the rule to say so.
+ */
+export interface NewThreadAction { newThread: { project: string; machine?: string } }
+
+/** What a rule does: a built-in action by name, a command, or a new thread. */
+export type RuleAction = ActionName | RunAction | NewThreadAction;
+
+/** An action that is not a built-in name. */
+export const isRun = (a: RuleAction): a is RunAction => typeof a === "object" && "run" in a;
+export const isNewThread = (a: RuleAction): a is NewThreadAction => typeof a === "object" && "newThread" in a;
 
 /** Where a rule from config came from: the extension, and the hash its files had when it was read. */
 export interface RuleSource { extension: string; hash: string; rank: 1 | 2 | 3 }
 
 export interface Rule {
   id: string;
-  on: CoveyEventKind | CoveyEventKind[];
+  /** A kind of covey's, or `<extension>.<kind>` of a source (#248, step 5). */
+  on: CoveyEventKind | string | (CoveyEventKind | string)[];
   /** Exact values of fields of `data`. There is no expression language. */
   match?: Record<string, string | number | boolean | null>;
   do: RuleAction[];
@@ -97,7 +111,7 @@ export function rulesFor(settings: RuleSettings, table: readonly Rule[] = DEFAUL
 }
 
 /** True when the rule matches this one event. */
-export function matches(rule: Rule, ev: CoveyEvent): boolean {
+export function matches(rule: Rule, ev: JournalEvent): boolean {
   if (rule.off) return false;
   const kinds = Array.isArray(rule.on) ? rule.on : [rule.on];
   if (!kinds.includes(ev.kind)) return false;
@@ -109,20 +123,21 @@ export function matches(rule: Rule, ev: CoveyEvent): boolean {
 /** One planned act: the rule, the action, and the events of the batch that matched. */
 export interface PlannedAction {
   rule: string;
-  action: ActionName | "run";
+  action: ActionName | "run" | "newThread";
   /** What `ran` remembers: `rule/action`, or `rule/run:N` for the Nth action of a rule. */
   key: string;
   /** Every key this act stands for: a turn that joined two rules is both, and both are run once it has run. */
   keys: string[];
   /** What a reader is told: `turn`, or `run ./mail.py`. */
   label: string;
-  events: CoveyEvent[];
+  events: JournalEvent[];
   run?: RunAction;
+  newThread?: NewThreadAction["newThread"];
   source?: RuleSource;
 }
 
 /** `merge` decides, so it runs before the settle step; every other action runs after. */
-export function phaseOf(action: ActionName | "run"): 0 | 1 {
+export function phaseOf(action: ActionName | "run" | "newThread"): 0 | 1 {
   return action === "merge" ? 0 : 1;
 }
 
@@ -131,7 +146,7 @@ export function phaseOf(action: ActionName | "run"): 0 | 1 {
  * the table's order. `ran` holds the `rule/action` pairs that already ran, so
  * the plan can be made again after an action adds events to the batch.
  */
-export function planBatch(rules: readonly Rule[], batch: readonly CoveyEvent[], ran: ReadonlySet<string>): PlannedAction[] {
+export function planBatch(rules: readonly Rule[], batch: readonly JournalEvent[], ran: ReadonlySet<string>): PlannedAction[] {
   const hits = rules.map((rule) => ({ rule, events: batch.filter((e) => matches(rule, e)) })).filter((h) => h.events.length > 0);
   const exclusive = hits.some((h) => h.rule.exclusive);
   const planned: PlannedAction[] = [];
@@ -141,9 +156,12 @@ export function planBatch(rules: readonly Rule[], batch: readonly CoveyEvent[], 
       if (ran.has(key)) return;
       // An exclusive match drops what is yet to run in rules that are not exclusive.
       if (exclusive && !h.rule.exclusive) return;
+      const from = h.rule.source ? { source: h.rule.source } : {};
       const p: PlannedAction = typeof act === "string"
         ? { rule: h.rule.id, action: act, key, keys: [key], label: act, events: h.events }
-        : { rule: h.rule.id, action: "run", key, keys: [key], label: `run ${act.run.join(" ")}`, events: h.events, run: act, ...(h.rule.source ? { source: h.rule.source } : {}) };
+        : isRun(act)
+          ? { rule: h.rule.id, action: "run", key, keys: [key], label: `run ${act.run.join(" ")}`, events: h.events, run: act, ...from }
+          : { rule: h.rule.id, action: "newThread", key, keys: [key], label: `newThread ${act.newThread.project}`, events: h.events, newThread: act.newThread, ...from };
       // One batch is one turn, whichever rule asked: a second rule that wants
       // a turn adds its events to the first one's.
       const twin = p.action === "turn" ? planned.find((q) => q.action === "turn") : undefined;
@@ -157,5 +175,6 @@ export function planBatch(rules: readonly Rule[], batch: readonly CoveyEvent[], 
 
 /** The name a planned act is journaled under and remembered by: a run has an index, because a rule may hold several. */
 export function actionKey(rule: string, act: RuleAction, index: number): string {
-  return typeof act === "string" ? `${rule}/${act}` : `${rule}/run:${index}`;
+  if (typeof act === "string") return `${rule}/${act}`;
+  return isRun(act) ? `${rule}/run:${index}` : `${rule}/newThread:${index}`;
 }

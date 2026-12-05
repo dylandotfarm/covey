@@ -120,7 +120,7 @@ Put --on <machine> on any of the others to act on that machine: covey admin --on
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey", "--finish"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -176,7 +176,8 @@ export function parseAdminArgs(
   if ("error" in read) return read;
   const verb = parseVerb(read.words, read.flags, io);
   if ("error" in verb) return verb;
-  if (read.flags.has("--to") && !["thread.move", "project.copy", "chat.move"].includes(verb.request.kind)) return { error: "--to belongs to covey admin thread move, project copy and chat move" };
+  const owns = verb.request.kind === "extension" && verb.request.action === "owner";
+  if (read.flags.has("--to") && !owns && !["thread.move", "project.copy", "chat.move"].includes(verb.request.kind)) return { error: "--to belongs to covey admin thread move, project copy, chat move and extension owner" };
   if ((read.flags.has("--finish") || read.flags.has("--token")) && verb.request.kind !== "chat.move") return { error: "--finish and --token belong to covey admin chat move" };
   const on = str(read.flags, "--on");
   if (on === undefined) return verb;
@@ -490,6 +491,7 @@ async function across(
 function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[]): ExtensionFleet {
   return {
     here: info.name,
+    hereId: info.machineId,
     all: async () => {
       const { reached, missed } = await reachFleet(here, info, connect, budgetMs, opened);
       return { reached: reached.map((r) => ({ name: r.name, rpc: r.rpc, info: r.info })), missed };

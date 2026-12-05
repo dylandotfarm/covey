@@ -37,6 +37,7 @@ export function parseRuleArgs(argv: string[], read: (path: string) => string = (
 /** The report as lines. Pure. */
 export function describeRuleTest(r: RuleTestReport): string[] {
   const lines = [`event: ${r.event.kind} ${JSON.stringify(r.event.data)}`];
+  if (r.from) lines.push(`from ${r.from}`);
   if (r.matched.length === 0) lines.push("no rule matches this event: covey does nothing about it");
   for (const m of r.matched) lines.push(`  matches ${m.rule} (${m.source}): ${m.actions.join(", ")}`);
   if (r.plan.length) lines.push("would run, in this order:", ...r.plan.map((p, i) => `  ${i + 1}. ${p.action}   (rule ${p.rule})`));

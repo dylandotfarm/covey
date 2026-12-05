@@ -13,7 +13,7 @@
  * That is how one batch of a poll makes one turn, and how a note carries the
  * facts the journal does not hold.
  */
-import type { CoveyEvent } from "@covey/protocol";
+import type { JournalEvent as CoveyEvent } from "@covey/protocol";
 import type { ActionCall, ActionHandler, ActionOutcome } from "./events.js";
 import type { ActionName } from "./rules.js";
 

@@ -30,7 +30,7 @@ import { dirname, join } from "node:path";
 import { fleetKey, projectPool } from "@covey/client";
 import {
   EXTENSION_MANIFEST, extensionNameError,
-  type ExtensionBundle, type ExtensionInfo, type ExtensionScope, type ExtensionState, type Project,
+  type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type Project, type SourceInfo,
 } from "@covey/protocol";
 import { EngineError } from "./engine.js";
 import type { ForgeKind } from "./integrate/forge.js";
@@ -39,6 +39,8 @@ import { isVerb, VERB_NAMES, WRITE_VERBS, type VerbName } from "./integrate/verb
 import type { Db } from "./db.js";
 import { readRules, type ScopedRules } from "./ruleConfig.js";
 import type { Rule } from "./rules.js";
+import { isNewThread } from "./rules.js";
+import { readSources, type SourceDef } from "./sourceConfig.js";
 
 /** The most that one extension may hold. It bounds the work of a hash done before every session. */
 export const MAX_EXTENSION_FILES = 500;
@@ -58,6 +60,8 @@ export interface ExtensionRecord {
   approvedScope: ExtensionScope | null;
   updatedAt: string;
   approvedAt: string | null;
+  /** The machine that runs this extension's sources (#248, step 5). Every machine of the scope holds the same one. */
+  owner?: ExtensionOwner;
 }
 
 /** The files of one directory, read once. */
@@ -127,10 +131,10 @@ export function changedFiles(was: Record<string, string>, now: Record<string, st
 export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>> }
 
 /** What the manifest says, as far as this covey reads it. */
-export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[] }
+export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[] }
 
 /** Manifest keys a later step runs. Declared today, they run nothing, and the approval says so. */
-const LATER_KEYS = ["sources", "panels"];
+const LATER_KEYS = ["panels"];
 
 /** The `forge` key of a manifest, or what is wrong with it. Every `./` path must be a file the hash covers. */
 export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): ForgeManifest | null | { error: string } {
@@ -166,8 +170,10 @@ export function readManifest(name: string, files: Map<string, Buffer>): Manifest
   if (forge && "error" in forge) return forge;
   const rules = readRules(o, files);
   if ("error" in rules) return rules;
+  const sources = readSources(o.sources, files);
+  if ("error" in sources) return sources;
   const unsupported = LATER_KEYS.filter((k) => k in o || [...files.keys()].some((f) => f === k || f.startsWith(`${k}/`) || f === `${k}.json`));
-  return { secrets: secrets as string[], unsupported, forge, rules };
+  return { secrets: secrets as string[], unsupported, forge, rules, sources };
 }
 
 /** The skills of a set of files: each `skills/<dir>/SKILL.md`, by directory name. */
@@ -221,7 +227,13 @@ export class Extensions {
   /** What each thread has been told about each extension (`thread:name`), so a note is one note and not one per session. */
   private told = new Map<string, string>();
 
-  constructor(private db: Db, readonly root: string, private log: (msg: string) => void = () => {}, private machineName: () => string = () => "this machine") {}
+  constructor(
+    private db: Db, readonly root: string, private log: (msg: string) => void = () => {},
+    private machineName: () => string = () => "this machine", private machineId: () => string = () => "this-machine",
+  ) {}
+
+  /** This machine, as an owner of sources. */
+  here(): ExtensionOwner { return { id: this.machineId(), name: this.machineName() }; }
 
   dirOf(name: string): string { return join(this.root, name); }
 
@@ -238,14 +250,28 @@ export class Extensions {
 
   private inspect(r: ExtensionRecord): Inspection {
     const read = readExtensionFiles(this.dirOf(r.name));
-    const base = { name: r.name, scope: r.scope, rev: r.rev, approvedHash: r.approvedHash };
+    const base = { name: r.name, scope: r.scope, rev: r.rev, approvedHash: r.approvedHash, ...(r.owner ? { owner: r.owner } : {}) };
     if ("error" in read) return { read: null, info: { ...base, hash: null, state: "invalid", reason: read.error, skills: [], secrets: [], unsupported: [] } };
     const manifest = readManifest(r.name, read.files);
     if ("error" in manifest) return { read: null, info: { ...base, hash: read.hash, state: "invalid", reason: manifest.error, skills: [], secrets: [], unsupported: [] } };
     const held = new Set(this.db.secretKeys("machine", ""));
     const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
     const [state, reason] = this.stateOf(r, read, missingSecrets);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}) } };
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}) } };
+  }
+
+  /** Where each source stands here: it runs on the owner and nowhere else, and the row says which. */
+  private sourceInfos(r: ExtensionRecord, defs: SourceDef[], state: ExtensionState, reason: string | undefined): SourceInfo[] {
+    const owner = r.owner ?? this.here();
+    const runsHere = owner.id === this.machineId();
+    return defs.map((d) => {
+      const st = this.db.getSourceState(r.name, d.id);
+      const base = { id: d.id, every: d.every, backfill: d.backfill, runsOn: owner.name, runsHere, ...(st?.lastRunAt ? { lastRunAt: st.lastRunAt } : {}), ...(st?.lastEvents !== undefined ? { lastEvents: st.lastEvents } : {}), ...(st?.notice ? { notice: st.notice } : {}) };
+      if (!runsHere) return { ...base, state: "elsewhere" as const, reason: `runs on ${owner.name}, and this machine does not run it` };
+      if (state !== "approved") return { ...base, state: "stopped" as const, reason: `it is ${state}${reason ? `: ${reason}` : ""}, so it does not run` };
+      if (st?.lastError) return { ...base, state: "failed" as const, reason: st.lastError };
+      return { ...base, state: st?.lastRunAt ? "ok" as const : "waiting" as const };
+    });
   }
 
   private stateOf(r: ExtensionRecord, read: ExtensionFiles, missing: string[]): [ExtensionState, string?] {
@@ -283,9 +309,30 @@ export class Extensions {
       this.db.putExtension({
         approvedHash: null, approvedFiles: null, approvedScope: null, approvedAt: null, ...was,
         name, scope, rev: (was?.rev ?? 0) + 1, hash: read.hash, updatedAt: now,
+        owner: was?.owner ?? this.here(),
       });
       return this.get(name);
     });
+  }
+
+  /**
+   * Move the owner of an extension's sources. This is an act of the reader and
+   * covey never does it alone: it is a command, and `covey admin extension
+   * owner` asks the reader first. The memory of the sources goes with it, so a
+   * machine that becomes the owner starts with an empty table and its first
+   * run records and emits nothing, and a machine that stops being the owner
+   * does not keep keys that would be stale if the owner came back.
+   */
+  setOwner(name: string, owner: ExtensionOwner, now: string): ExtensionInfo {
+    const r = this.db.getExtension(name);
+    if (!r) throw new EngineError("not_found", `this machine holds no extension named ${name}`);
+    if (!owner?.id || !owner?.name) throw new EngineError("bad_request", "an owner is a machine, with its id and its name");
+    if (r.owner?.id === owner.id) return this.get(name);
+    this.db.transaction(() => {
+      this.db.putExtension({ ...r, owner: { id: owner.id, name: owner.name }, updatedAt: now });
+      this.db.clearSources(name);
+    });
+    return this.get(name);
   }
 
   /** The compare of a compare-and-set: refuse by name, and say which revision stands. */
@@ -310,6 +357,7 @@ export class Extensions {
       parts.push(`it provides the forge of every project in that scope: ${info.forge.length} commands that run on this machine with its own logins, ${writes.length ? `of which ${writes.join(", ")} write, and run only when a person or an auto policy asked` : "none of which writes"}`);
     }
     if (info.rules?.length) parts.push(this.describeRules(name, info.rules));
+    if (info.sources?.length) parts.push(this.describeSources(name, info));
     if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);
     return parts.join("; ");
   }
@@ -339,6 +387,7 @@ export class Extensions {
     if (!r) throw new EngineError("not_found", `this machine holds no extension named ${name}`);
     this.checkRev(name, r, rev);
     this.db.deleteExtension(name);
+    this.db.clearSources(name);
     rmSync(this.dirOf(name), { recursive: true, force: true });
     for (const k of this.told.keys()) if (k.endsWith(`:${name}`)) this.told.delete(k);
   }
@@ -367,7 +416,7 @@ export class Extensions {
     if ("error" in read) throw new EngineError("bad_request", read.error);
     const files: Record<string, string> = {};
     for (const [p, b] of read.files) files[p] = b.toString("base64");
-    return { name, scope: r.scope, rev: r.rev, hash: read.hash, files };
+    return { name, scope: r.scope, rev: r.rev, hash: read.hash, files, owner: r.owner ?? this.here() };
   }
 
   /**
@@ -376,7 +425,7 @@ export class Extensions {
    * sender gave before they replace anything. The approval is left as it was:
    * it names a hash, and a directory at another hash is suspended.
    */
-  put(bundle: ExtensionBundle, rev: number | null, now: string): ExtensionInfo {
+  put(bundle: ExtensionBundle, rev: number | null, now: string, owner?: ExtensionOwner): ExtensionInfo {
     const name = String(bundle?.name ?? "");
     const bad = extensionNameError(name);
     if (bad) throw new EngineError("bad_request", bad);
@@ -397,7 +446,11 @@ export class Extensions {
       this.db.putExtension({
         approvedHash: null, approvedFiles: null, approvedScope: null, approvedAt: null, ...was,
         name, scope, rev: bundle.rev, hash: files.hash, updatedAt: now,
+        // The owner is the reader's choice at install: the machine the files came
+        // from, unless they named another. A put of newer files never moves it.
+        owner: owner ?? was?.owner ?? bundle.owner ?? this.here(),
       });
+      if (owner && was?.owner && was.owner.id !== owner.id) this.db.clearSources(name);
       return this.get(name);
     });
   }
@@ -534,8 +587,17 @@ export class Extensions {
    * not approved gives none: a person has not read it. `notInForce` names
    * each one that holds rules and gives none.
    */
-  rulesFor(project: Project | null, fleet: string): { sets: ScopedRules[]; notInForce: { extension: string; why: string }[] } {
-    const ctx = { fleet, pool: project ? projectPool(project) : null };
+  rulesFor(project: Project | null, fleet: string) {
+    return this.rulesIn({ fleet, pool: project ? projectPool(project) : null });
+  }
+
+  /** The scope a source's events are read in: its extension's own. A project scope names a pool, and a wider one names none. */
+  scopeCtxOf(name: string, fleet: string): { fleet: string; pool: string | null } {
+    const s = this.db.getExtension(name)?.scope;
+    return { fleet, pool: s?.kind === "project" ? s.pool : null };
+  }
+
+  rulesIn(ctx: { fleet: string; pool: string | null }): { sets: ScopedRules[]; notInForce: { extension: string; why: string }[] } {
     const sets: ScopedRules[] = [];
     const notInForce: { extension: string; why: string }[] = [];
     for (const r of this.db.listExtensions()) {
@@ -551,6 +613,16 @@ export class Extensions {
     return { sets, notInForce };
   }
 
+  /** The sentence that says what the sources of an extension would run, and where. */
+  private describeSources(name: string, info: ExtensionInfo): string {
+    const read = readExtensionFiles(this.dirOf(name));
+    const m = "error" in read ? null : readManifest(name, read.files);
+    const owner = info.owner ?? this.here();
+    if (!m || "error" in m) return `it holds the sources ${info.sources!.map((x) => x.id).join(", ")}`;
+    const each = m.sources.map((d) => `\`${d.run.join(" ")}\` every ${d.every} (limit ${Math.round(d.timeoutMs / 1000)}s; ${d.backfill ? "its first run makes an event for everything it prints" : "its first run records what it prints and makes no event"})`);
+    return `it runs ${m.sources.length === 1 ? "this source" : "these sources"} on one machine only, ${owner.name}, which holds the secrets and the record of what was seen: ${each.join("; ")}`;
+  }
+
   /** The sentence that says what the rules of an extension would do, for the question the reader answers. */
   private describeRules(name: string, ids: string[]): string {
     const read = readExtensionFiles(this.dirOf(name));
@@ -559,7 +631,11 @@ export class Extensions {
     const each = m.rules.map((r) => {
       if (r.off) return `${r.id} switches off the rule of that name`;
       const on = Array.isArray(r.on) ? r.on.join(" or ") : r.on;
-      const acts = r.do.map((a) => (typeof a === "string" ? a : `runs \`${a.run.join(" ")}\` on this machine (limit ${Math.round((a.timeoutMs ?? 30_000) / 1000)}s)`)).join(", then ");
+      const acts = r.do.map((a) => {
+        if (typeof a === "string") return a;
+        if (isNewThread(a)) return `starts a thread in the project ${a.newThread.project}${a.newThread.machine ? ` on ${a.newThread.machine}` : ""}, with the brief of the event as its first message`;
+        return `runs \`${a.run.join(" ")}\` on this machine (limit ${Math.round((a.timeoutMs ?? 30_000) / 1000)}s)`;
+      }).join(", then ");
       return `${r.id}: on ${on}, ${acts}`;
     });
     return `it holds ${m.rules.length} rule${m.rules.length === 1 ? "" : "s"} that act whenever a thread in that scope has the event (${each.join("; ")})`;
@@ -583,6 +659,25 @@ export class Extensions {
     const cwd = join(this.root, ".data", source.extension);
     mkdirSync(cwd, { recursive: true });
     return { argv: argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a)), cwd, env: this.commandEnv(source.extension) };
+  }
+
+  /**
+   * The sources this machine runs now: the extensions it owns the sources of,
+   * that a person approved at the hash their files have now. Each carries the
+   * hash, so the run is prepared from the bytes that were hashed. An extension
+   * that is not approved, or whose secret is missing, runs nothing: its row
+   * says so (`sourceInfos`).
+   */
+  ownedSources(): { name: string; hash: string; scope: ExtensionScope; sources: SourceDef[] }[] {
+    const out: { name: string; hash: string; scope: ExtensionScope; sources: SourceDef[] }[] = [];
+    for (const r of this.db.listExtensions()) {
+      if ((r.owner ?? this.here()).id !== this.machineId()) continue;
+      const { info, read } = this.inspect(r);
+      if (info.state !== "approved" || !read) continue;
+      const m = readManifest(r.name, read.files);
+      if (!("error" in m) && m.sources.length) out.push({ name: r.name, hash: read.hash, scope: r.scope, sources: m.sources });
+    }
+    return out;
   }
 
   /** Whether `dir` holds exactly these files with exactly these bytes. */

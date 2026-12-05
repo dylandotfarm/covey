@@ -168,3 +168,38 @@ test("a sync that leaves the extension suspended is not a success", async () => 
   assert.equal(out.ok, false);
   assert.match(out.lines[0]!, /approved, but suspended/);
 });
+
+test("the owner verbs parse: owner needs --to, and --owner belongs to put", () => {
+  assert.deepEqual(parseAdminArgs(["admin", "extension", "owner", "files", "--to", "box"]), { request: { kind: "extension", action: "owner", name: "files", to: "box" } });
+  assert.match((parseAdminArgs(["admin", "extension", "owner", "files"]) as { error: string }).error, /needs --to/);
+  assert.deepEqual(parseAdminArgs(["admin", "extension", "put", "files", "--on", "box", "--owner", "lab"]), { request: { kind: "extension", action: "put", name: "files", owner: "lab", on: "box" } });
+  assert.match((parseAdminArgs(["admin", "extension", "approve", "files", "--owner", "lab"]) as { error: string }).error, /belongs to extension put/);
+});
+
+test("a listing says where each source runs and how it fared", () => {
+  const lines = renderExtensions([info({ sources: [
+    { id: "a", every: "1m", backfill: false, runsOn: "box", runsHere: false, state: "elsewhere", reason: "runs on box, and this machine does not run it" },
+    { id: "b", every: "5m", backfill: true, runsOn: "test", runsHere: true, state: "ok", lastRunAt: "2026-01-01T00:00:00Z", lastEvents: 2, notice: "could not run newThread" },
+  ] })]);
+  const text = lines.join("\n");
+  assert.match(text, /source a every 1m, runs on box: elsewhere: runs on box/);
+  assert.match(text, /source b every 5m, backfill, runs on test: ok, last run 2026-01-01T00:00:00Z made 2 events. Last action: could not run newThread/);
+});
+
+test("moving the owner asks the reader first and sets it on each machine that holds the extension", async () => {
+  const calls: [string, string, unknown][] = [];
+  const mk = (name: string, ext: ExtensionInfo | null): { name: string; rpc: Rpc; info: never } => ({
+    name, info: { machineId: `id-${name}`, name } as never,
+    rpc: { call: async (m: string, p: unknown) => { calls.push([name, m, p]); return m === "extension.list" ? { extensions: ext ? [ext] : [] } : {}; } } as unknown as Rpc,
+  });
+  const held = info({ sources: [{ id: "a", every: "1m", backfill: false, runsOn: "here", runsHere: true, state: "ok" }] });
+  const here = mk("here", held);
+  const box = mk("box", held);
+  const fleet: ExtensionFleet = { here: "here", hereId: "id-here", all: async () => ({ reached: [box], missed: [{ name: "lab", why: "asleep" }] }), reach: async () => ({ reached: [box], errors: [] }) };
+  const out = await runExtension({ kind: "extension", action: "owner", name: "t", to: "box" }, here.rpc, fleet);
+  assert.ok(out.ok, out.lines.join("\n"));
+  const order = calls.map(([n, m]) => `${n}:${m}`);
+  assert.ok(order.indexOf("here:admin.ask") < order.indexOf("here:extension.setOwner"), "the reader is asked before anything moves");
+  assert.deepEqual(calls.filter(([, m]) => m === "extension.setOwner").map(([n, , p]) => [n, p]), [["here", { name: "t", owner: { id: "id-box", name: "box" } }], ["box", { name: "t", owner: { id: "id-box", name: "box" } }]]);
+  assert.ok(out.lines.some((l) => /lab did not answer: asleep/.test(l)));
+});

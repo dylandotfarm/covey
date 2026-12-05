@@ -13,7 +13,7 @@
 
 /** A reference to a thing outside covey, in one shape for every forge. */
 export interface EventLink {
-  kind: "pull" | "issue" | "thread";
+  kind: "pull" | "issue" | "thread" | "ticket" | "other";
   /** What a reader calls it: `#251`, `!12`, `ABC-7`. */
   label: string;
   url: string;
@@ -99,6 +99,34 @@ export interface CoveyEventOf<K extends CoveyEventKind> {
 
 export type CoveyEvent = { [K in CoveyEventKind]: CoveyEventOf<K> }[CoveyEventKind];
 
+/**
+ * An event that a source of an extension printed (#248, step 5). Its `kind` is
+ * `<extension>.<kind>` and its `data` is whatever the source put there, after
+ * covey checked its shape. It belongs to no thread, so `thread` is empty.
+ */
+export interface SourceEvent {
+  id: string;
+  kind: string;
+  at: string;
+  /** The name of the extension whose source printed it. */
+  source: string;
+  machine: string;
+  fleet: string | null;
+  project: string;
+  thread: string;
+  batch: string;
+  cause: string | null;
+  links: EventLink[];
+  data: Record<string, unknown>;
+  /** The key the source gave: one key is one event, on the owner machine, for good. */
+  key?: string;
+  /** The id of the source, in the manifest of the extension. */
+  sourceId?: string;
+}
+
+/** Whatever the journal holds: an event of covey's own, or one that a source printed. */
+export type JournalEvent = CoveyEvent | SourceEvent;
+
 /** What a rule table did about one event: one entry for each action that was planned. */
 export interface EventActionRecord {
   rule: string;
@@ -112,7 +140,7 @@ export interface EventActionRecord {
 
 /** A row of the journal. */
 export interface JournalEntry {
-  event: CoveyEvent;
+  event: JournalEvent;
   actions: EventActionRecord[];
 }
 

@@ -70,7 +70,7 @@ export function describeEvents(rows: JournalEntry[]): string[] {
   for (const { event: e, actions } of rows) {
     const cause = e.cause ? `  caused by ${e.cause.slice(0, 8)}` : "";
     const label = e.links.map((l) => l.label).join(" ");
-    lines.push(`${e.at.slice(0, 19).replace("T", " ")}  ${e.kind.padEnd(24)} thread ${e.thread.slice(0, 8)}  event ${e.id.slice(0, 8)}  batch ${e.batch.slice(0, 8)}${label ? `  ${label}` : ""}${cause}`);
+    lines.push(`${e.at.slice(0, 19).replace("T", " ")}  ${e.kind.padEnd(24)} ${e.thread ? `thread ${e.thread.slice(0, 8)}` : `source ${e.source}${"key" in e && e.key ? ` key ${e.key.slice(0, 40)}` : ""}`}  event ${e.id.slice(0, 8)}  batch ${e.batch.slice(0, 8)}${label ? `  ${label}` : ""}${cause}`);
     for (const a of actions) lines.push(`    ${a.rule} → ${a.action}: ${a.state}${a.detail ? ` (${a.detail})` : ""}`);
   }
   return lines;

@@ -22,12 +22,12 @@
  */
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { CoveyEvent, CoveyEventKind, EventActionRecord, EventDataMap, EventLink } from "@covey/protocol";
+import type { CoveyEventKind, EventActionRecord, EventDataMap, EventLink, JournalEvent as CoveyEvent } from "@covey/protocol";
 import type { Db } from "./db.js";
 import { planBatch, type ActionName, type PlannedAction, type Rule } from "./rules.js";
 
-/** The name an action handler is found by: the built-in actions and `run`. */
-export type HandlerName = ActionName | "run";
+/** The name an action handler is found by: the built-in actions, `run` and `newThread`. */
+export type HandlerName = ActionName | "run" | "newThread";
 
 /** An event before the bus gives it an id, a time and a batch. */
 export interface EventDraft<K extends CoveyEventKind = CoveyEventKind> {
@@ -36,6 +36,25 @@ export interface EventDraft<K extends CoveyEventKind = CoveyEventKind> {
   data: EventDataMap[K];
   links?: EventLink[];
   /** Set by the bus for an event an action made. A decider leaves it out. */
+  cause?: string | null;
+}
+
+/**
+ * An event a source printed, before the bus gives it an id and a batch. It
+ * belongs to no thread: its rules are those of its extension's scope.
+ */
+export interface SourceDraft {
+  kind: string;
+  /** Always empty: a source event is made before any thread exists. */
+  thread: "";
+  data: Record<string, unknown>;
+  links: EventLink[];
+  /** The extension, the source and the key it printed. */
+  source: string;
+  sourceId: string;
+  key: string;
+  /** The `projectPool` key of the extension's scope, or empty for a wider scope. */
+  project: string;
   cause?: string | null;
 }
 
@@ -70,14 +89,14 @@ export interface BusOptions<S> {
   db: Db;
   now: () => number;
   /** The table in force for one thread: the rules of its project and fleet are in it. */
-  rules: (thread: string) => readonly Rule[];
+  rules: (thread: string, first: CoveyEvent) => readonly Rule[];
   handlers: Partial<Record<HandlerName, ActionHandler<S>>>;
   /** Where an event is from: this machine's id and fleet. */
   machine: () => { id: string; fleet: string | null };
   /** The `projectPool` key of the thread's project, or null for a thread that is gone. */
   project: (threadId: string) => string | null;
   /** A line in the thread's own conversation, for a failure or a stopped chain. */
-  warn: (threadId: string, text: string) => void;
+  warn: (threadId: string, text: string, ev?: CoveyEvent) => void;
   /** Redacts every string of a value. The journal holds what a comment said. */
   redact: <T>(threadId: string, v: T) => T;
   log?: (msg: string) => void;
@@ -142,7 +161,7 @@ export class EventBus<S = undefined> {
    * ready still waits a turn of the event loop, and a caller that was
    * synchronous before this step (`armUsageLimit`) must stay so.
    */
-  emit(drafts: EventDraft[], opts: EmitOptions<S> = {}): Promise<CoveyEvent[]> {
+  emit(drafts: (EventDraft | SourceDraft)[], opts: EmitOptions<S> = {}): Promise<CoveyEvent[]> {
     const c: Run<S> = { batchId: randomUUID(), batch: [], records: new Map(), ran: new Set(), stopped: new Set(), shared: opts.shared as S };
     this.journal(drafts, c);
     if (c.batch.length === 0) return Promise.resolve(c.batch);
@@ -180,7 +199,7 @@ export class EventBus<S = undefined> {
 
   /** The first action of the plan that may run, or null. Events past the depth limit are named once and skipped. */
   private nextAction(c: Run<S>, phase: 0 | 1): PlannedAction | null {
-    const plan = planBatch(this.o.rules(c.batch[0]!.thread), c.batch, c.ran);
+    const plan = planBatch(this.o.rules(c.batch[0]!.thread, c.batch[0]!), c.batch, c.ran);
     for (const p of plan) {
       const live = p.events.filter((e) => !this.tooDeep(e, c.stopped, p));
       if (live.length === 0) { for (const k of p.keys) c.ran.add(k); continue; }
@@ -195,7 +214,7 @@ export class EventBus<S = undefined> {
     if (!stopped.has(`${e.id}/${p.rule}`)) {
       stopped.add(`${e.id}/${p.rule}`);
       const text = `Covey stopped a chain of events at a depth of ${MAX_CHAIN_DEPTH}: ${e.kind} was caused by ${MAX_CHAIN_DEPTH} events before it, so the rule ${p.rule} did not run ${p.label}.`;
-      this.o.warn(e.thread, text);
+      this.o.warn(e.thread, text, e);
       this.o.log?.(`events: ${text}`);
     }
     return true;
@@ -214,14 +233,15 @@ export class EventBus<S = undefined> {
     return a?.active ? a.cause : null;
   }
 
-  private journal(drafts: EventDraft[], c: Run<S>): void {
+  private journal(drafts: (EventDraft | SourceDraft)[], c: Run<S>): void {
     const at = new Date(this.o.now()).toISOString();
     const where = this.o.machine();
     for (const d of drafts) {
+      const from = "sourceId" in d ? { source: d.source, sourceId: d.sourceId, key: d.key } : { source: "covey" };
       const e = this.o.redact(d.thread, {
-        id: randomUUID(), kind: d.kind, at, source: "covey", machine: where.id, fleet: where.fleet,
-        project: this.o.project(d.thread) ?? "", thread: d.thread, batch: c.batchId, cause: d.cause ?? this.ambientCause(), links: d.links ?? [], data: d.data,
-      } as CoveyEvent);
+        id: randomUUID(), kind: d.kind, at, ...from, machine: where.id, fleet: where.fleet,
+        project: "sourceId" in d ? d.project : this.o.project(d.thread) ?? "", thread: d.thread, batch: c.batchId, cause: d.cause ?? this.ambientCause(), links: d.links ?? [], data: d.data,
+      } as unknown as CoveyEvent);
       this.o.db.insertEvent(e, []);
       c.batch.push(e);
       c.records.set(e.id, []);
@@ -250,7 +270,7 @@ export class EventBus<S = undefined> {
     const fail = (e: unknown): ActionOutcome => {
       const reason = e instanceof Error ? e.message : String(e);
       write(record("failed", reason), true);
-      this.o.warn(p.events[0]!.thread, `Covey could not run ${p.label} for the rule ${p.rule} after ${p.events[0]!.kind}: ${reason}. What covey decided stands.`);
+      this.o.warn(p.events[0]!.thread, `Covey could not run ${p.label} for the rule ${p.rule} after ${p.events[0]!.kind}: ${reason}. What covey decided stands.`, p.events[0]);
       return { state: "failed", detail: reason };
     };
     const scope = { cause: p.events[0]!.id, active: true };

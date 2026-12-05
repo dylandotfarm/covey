@@ -255,7 +255,7 @@ function onMachinePanelPick(app: AppCtx, ctx: MachinePanelCtx, id: string) {
 function extensionNotesOf(state: AppState, machineKey: string): string[] {
   const fleet = machineFleet(state, machineKey);
   const same = [...state.machines.entries()].filter(([k, m]) => m.info && machineFleet(state, k) === fleet);
-  return extensionNotes(machineKey, same.map(([k, m]) => ({ machine: k, extensions: m.info!.extensions ?? [] })));
+  return extensionNotes(machineKey, same.map(([k, m]) => ({ machine: k, id: m.info!.machineId, name: m.info!.name, away: m.conn !== "connected", extensions: m.info!.extensions ?? [] })));
 }
 
 /** A row only when there is something to say, because every row costs a row of the reader's screen. */

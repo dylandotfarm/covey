@@ -130,6 +130,44 @@ export interface ExtensionSummary {
   rev: number;
   hash: string | null;
   state: ExtensionState;
+  /** The machine that runs the sources of this extension (#248, step 5). Absent when it has none. */
+  owner?: ExtensionOwner;
+  /** The ids of its sources. */
+  sources?: string[];
+}
+
+/** The one machine that runs the sources of an extension. Every machine of the scope holds this record. */
+export interface ExtensionOwner {
+  /** `MachineInfo.machineId`. The name can change; the id does not. */
+  id: string;
+  /** What a reader calls it, and what a client says in "runs on <machine>". */
+  name: string;
+}
+
+/** Where one source stands on one machine (#248, step 5). */
+export interface SourceInfo {
+  id: string;
+  /** How often it runs, as the manifest wrote it: `5m`. */
+  every: string;
+  backfill: boolean;
+  /** The owner machine: the only one that runs it. */
+  runsOn: string;
+  /** True on the owner. */
+  runsHere: boolean;
+  /**
+   *  - `ok`: the last run printed events that passed their schema.
+   *  - `failed`: the last run did not, and `reason` says why.
+   *  - `waiting`: it runs here and has not run yet.
+   *  - `elsewhere`: the owner is another machine, and this one does not run it.
+   *  - `stopped`: it runs here, but the extension is not approved, and `reason` says why.
+   */
+  state: "ok" | "failed" | "waiting" | "elsewhere" | "stopped";
+  reason?: string;
+  lastRunAt?: string;
+  /** How many events the last run made. */
+  lastEvents?: number;
+  /** What the owner last said about an action it could not run, for a source with no thread to write to. */
+  notice?: string;
 }
 
 /**
@@ -927,6 +965,8 @@ export interface RuleTestReport {
   plan: { rule: string; action: string; events: number }[];
   /** Rules of an extension that are not in force, and why. */
   notInForce: { extension: string; why: string }[];
+  /** Set when the event is one a source prints: whose source, and the machine that runs it. */
+  from?: string;
 }
 
 export interface ExtensionInfo {
@@ -953,6 +993,10 @@ export interface ExtensionInfo {
   forge?: string[];
   /** The ids of the rules it holds (#251, step 4). */
   rules?: string[];
+  /** The machine that runs its sources, when it has any (#248, step 5). */
+  owner?: ExtensionOwner;
+  /** Its sources, and where each one stands on this machine. */
+  sources?: SourceInfo[];
 }
 
 /** The whole of one extension, for a move between machines (#248, step 1b). */
@@ -964,6 +1008,8 @@ export interface ExtensionBundle {
   hash: string;
   /** Path (inside the directory) to base64 bytes. */
   files: Record<string, string>;
+  /** The owner of its sources on the machine it was read from. A machine that holds no record takes it; one that does keeps its own. */
+  owner?: ExtensionOwner;
 }
 
 /** The manifest's name for the file and the directory of an extension. */
@@ -3591,7 +3637,9 @@ export interface RpcMethods {
    * put that would lower the rev is refused. A put approves nothing: the
    * approval stays what it was, and a changed file suspends it as usual.
    */
-  "extension.put": { params: { bundle: ExtensionBundle; rev: number | null }; result: ExtensionInfo };
+  "extension.put": { params: { bundle: ExtensionBundle; rev: number | null; owner?: ExtensionOwner }; result: ExtensionInfo };
+  /** Move the owner of an extension's sources (#248, step 5): an act of the reader, never of covey. */
+  "extension.setOwner": { params: { name: string; owner: ExtensionOwner }; result: ExtensionInfo };
   /** Live branch state, asked for when offering where a new thread should run. */
   "project.git": { params: { projectId: ProjectId }; result: ProjectGit };
   /**

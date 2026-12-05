@@ -545,6 +545,10 @@ covey admin extension approve <name> --on M[,N]
                                          asks the reader once; a machine with other files refuses and is named
 covey admin extension sync <name> --on M[,N] [--from S]
                                          put the approved set and approve its hash; asks nothing new
+covey admin extension put <name> --on M --owner O
+                                         at install, choose the machine that runs the extension's sources
+covey admin extension owner <name> --to M
+                                         move the machine that runs the sources; asks the reader first
 covey admin extensions                   every machine's extensions, and the machines that are behind
 covey threads --fleet [--all]            what every thread of every project is doing
 covey threads --fleet read <id>          what one of them said
@@ -654,6 +658,30 @@ The rules:
   refused by name. Prove a rule with `covey rule test event.json` before you ask the reader to
   approve it; nothing runs until a person approves the hash, and a changed file suspends it.
   A command that fails changes no decision of covey: the thread gets a note that names the rule.
+- **A source is a command that prints events** (`"sources": [{"id": "files", "run":
+  ["./sources/files.sh", "/some/folder"], "every": "1m"}]` in the manifest). It prints a JSON
+  array and covey checks every event: `{"kind": "new", "key": "a.txt", "links": [...], "data":
+  {"brief": "…"}}`. Covey puts the extension's name before the kind, so a rule says
+  `"on": "files.new"`. The `key` must be the same for the same thing on every run: the machine
+  that runs the source keeps what it saw, so one key is one event, also after a restart. One
+  wrong event refuses the whole run, by name, and the row of the source says why. **The first
+  run records its keys and makes no event**, so installing a source never floods a project with
+  history; `"backfill": true` on the source makes an event for everything the first run prints.
+  The command gets the same rules as a `run` action: the approved hash, no shell, a time limit
+  (`"timeout"`, 30s by default), only the secrets the manifest names.
+- **One machine runs each source: the owner.** It is the machine the extension was installed
+  from, or the one `put --owner M` named. The other machines hold the record and do not run it,
+  and say "runs on box". When the owner is away, nothing runs and the row says so. Covey never
+  moves the owner by itself: `covey admin extension owner <name> --to box` asks the reader, and
+  the new owner starts with an empty record, so its first run makes no event.
+- **The `newThread` action** makes a thread from an event: `{"newThread": {"project":
+  "acme/api"}}`. The project is a title, an id or an `owner/repo` on the machine that runs the
+  rule, and the thread's first message is `data.brief` of the event, which the source writes.
+  There are no templates. A project that is not there, an event with no brief, and a machine
+  that is not this one are failed actions that leave a note on the source's row, and never a
+  silent drop. A daemon never starts a thread on another machine, so put the source's owner or
+  the rule on the machine that holds the project. Prove a rule with `covey rule test event.json`
+  (`{"kind": "files.new", "data": {"brief": "x"}}`); it shows the rules of the source's own scope.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
   another machine) is for an extension's commands alone: a command gets it only when the
   manifest names it, and no session's environment holds it. Each machine needs its own
