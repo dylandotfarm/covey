@@ -83,6 +83,7 @@ function ProjectSummary({ state, pool, archived, width, height, tick }: { state:
         <Counts t={tally} where={` on ${pool.length} machine${pool.length === 1 ? "" : "s"}`} />
         {past > 0 && <Text color={T.faint}>  ·  {past} archived or moved</Text>}
         {p.baseBranch && <Text color={T.subtle}>  ·  from {p.baseBranch}</Text>}
+        {p.noChecksReady && <Text color={T.subtle}>  ·  merges with no checks</Text>}
         {p.kind === "local" && <Text color={T.subtle}>  ·  local · no repository</Text>}
         {p.defaultModel && <Text color={T.subtle}>  ·  {modelLabel(p.defaultModel, state.machines.get(pool[0]!.machine)?.info?.models)}</Text>}
       </Text>

@@ -156,6 +156,9 @@ test("a local thread is told it has a directory and no repository, and a reposit
   assert.equal(preambleFor({ kind: "clone" }), COVEY_PREAMBLE);
   assert.equal(preambleFor({ kind: "checkout" }), COVEY_PREAMBLE);
   assert.equal(preambleFor({}), COVEY_PREAMBLE, "a row written before the field reads as a checkout");
+  assert.equal(preambleFor({ kind: "clone" }, "github"), COVEY_PREAMBLE);
+  assert.match(preambleFor({ kind: "clone" }, "local"), /has a git repository and no forge[^]*do not run `gh`/);
+  assert.equal(preambleFor({ kind: "local" }, "local"), COVEY_LOCAL_PREAMBLE, "a local project has no loop at all");
   // Every sentence of the loop's note is false in a local project, which is
   // the whole reason there are two.
   assert.match(COVEY_LOCAL_PREAMBLE, /no git repository/);

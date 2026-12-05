@@ -5,7 +5,7 @@ import { DEFAULT_FLEET } from "@covey/client";
 import type { SidebarCell } from "../sidebar.js";
 import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
-import { hyperlinksEnabled, osc8 } from "../links.js";
+import { hyperlinksEnabled, osc8, webUrl } from "../links.js";
 import { runMemberStateLabel, runState, tallyRun, threadOnLimit, threadOnTimer, threadReviewing, type Thread } from "@covey/protocol";
 import { buildSkew } from "../build.js";
 import { PanelRows } from "./PanelRows.js";
@@ -510,7 +510,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       const title = t.issue ? `#${t.issue.number} ${t.title}` : t.title;
       const shown = truncate(title, titleW).padEnd(titleW);
       const ref = t.issue ? `#${t.issue.number}` : "";
-      const linked = ref && t.issue?.url && HYPERLINKS && shown.startsWith(ref) ? osc8(t.issue.url, ref) + shown.slice(ref.length) : shown;
+      const linked = ref && t.issue?.url && webUrl(t.issue.url) && HYPERLINKS && shown.startsWith(ref) ? osc8(t.issue.url, ref) + shown.slice(ref.length) : shown;
       return (
         <Box paddingLeft={indent} paddingRight={1} height={1} backgroundColor={bg}>
           <Text color={row.group ? T.subtle : T.awaiting}>{caret}</Text>

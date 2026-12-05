@@ -173,6 +173,12 @@ export function checksVerdict(entries: RollupEntry[]): ChecksNews {
   return { ci: "absent", checks, failed: [] };
 }
 
+/** True when the head has waited long enough for a first check that "no check ran" is the answer. */
+export function noChecksSettled(cursor: Pick<WatchCursor, "head">, now: string, graceMs: number = NO_CHECKS_GRACE_MS): boolean {
+  if (!cursor.head) return false;
+  return Date.parse(now) - Date.parse(cursor.head.seenAt) >= graceMs;
+}
+
 export interface NewsOptions {
   /** Who merges. Under `auto`, a green check against an older base is news
    *  of its own: it stands between the thread and its merge. */
@@ -192,6 +198,12 @@ export interface NewsOptions {
    * (`integrate/sign.ts`) is a comment it wrote itself, and never news to it.
    */
   self?: string;
+  /**
+   * How long a head waits for a first check before "no check ran" is the
+   * answer. Omitted reads as `NO_CHECKS_GRACE_MS`. A forge made of git alone
+   * has no check that can appear late, so it gives 0.
+   */
+  noChecksGraceMs?: number;
 }
 
 /**
@@ -260,7 +272,7 @@ export function news(
   if (role === "reviewer") return { events, cursor: next };
 
   const verdict = checksVerdict(pr.checks);
-  const old = Date.parse(now) - Date.parse(next.head.seenAt) >= NO_CHECKS_GRACE_MS;
+  const old = noChecksSettled(next, now, options.noChecksGraceMs);
   const settled = verdict.ci === "failing" || verdict.ci === "passing" || (verdict.ci === "absent" && old);
   if (settled && verdict.ci !== "pending") {
     // Under `auto`, a pass that ran against an older base is not a pass the
@@ -364,7 +376,17 @@ export function endsWatch(ev: WatchEvent): ev is Extract<WatchEvent, { kind: "me
  * check has been told the wrong thing, and the facts GitHub reports are the
  * ones a person can act on.
  */
-export function mergeReadiness(pr: PullRequestFacts, base: BaseHead | null, review?: ReviewRequirement | null): { ready: true } | { ready: false; why: string } {
+export function mergeReadiness(
+  pr: PullRequestFacts, base: BaseHead | null, review?: ReviewRequirement | null,
+  /**
+   * `noChecksReady` is the project's own word that a change with no checks may
+   * merge. It lets `absent` pass and nothing else: a failing, pending or stale
+   * check still refuses. The caller sets it only once the head has waited the
+   * grace period (`noChecksSettled`), so a check that has not started yet is
+   * never read as no check.
+   */
+  options: { noChecksReady?: boolean } = {},
+): { ready: true } | { ready: false; why: string } {
   if (pr.state !== "OPEN") return { ready: false, why: `the pull request is ${pr.state.toLowerCase()}` };
   if (pr.isDraft) return { ready: false, why: "the pull request is a draft" };
   const decision = pr.reviewDecision.toUpperCase();
@@ -373,7 +395,7 @@ export function mergeReadiness(pr: PullRequestFacts, base: BaseHead | null, revi
   if (pr.mergeable === "CONFLICTING") return { ready: false, why: "the branch conflicts with the base" };
   if (pr.mergeable !== "MERGEABLE") return { ready: false, why: "GitHub has not said yet whether the branch is mergeable" };
   const checks = summariseChecks(pr.checks, base, pr.mergeStateStatus);
-  if (checks.ci !== "passing") return { ready: false, why: checks.reason };
+  if (checks.ci !== "passing" && !(checks.ci === "absent" && options.noChecksReady)) return { ready: false, why: checks.reason };
   // GitHub's own refusal, read after the checks and not before: it answers
   // `BLOCKED` while they run as well, and "a rule is not met" is the wrong
   // sentence for a check that has not finished. A rule covey cannot name is
@@ -408,6 +430,10 @@ export interface NewsContext {
   review?: ReviewRequirement | null;
   /** The base branch the reviewer compares against, on a `reviewer` watch. */
   base?: string;
+  /** The project's setting "no checks counts as ready". */
+  noChecksReady?: boolean;
+  /** The forge of the project. A forge of git alone runs no check, and the text says so. */
+  forge?: "github" | "local";
 }
 
 /** The whole turn: one heading, one line per event. */
@@ -451,7 +477,7 @@ export function describeEvent(ev: WatchEvent, pr: PullRequestFacts, ctx: NewsCon
           : "The merge policy is manual: a person merges the pull request, or switches this thread to auto. Wait; covey sends the next review, comment or merge as a turn.";
         return `${passed} There is nothing to fix. ${then}`;
       }
-      const none = `No check ran on ${short(ev.head)} in ${Math.round(NO_CHECKS_GRACE_MS / 60_000)} minutes. The repository may have no checks for this branch. Nothing has tested the change; say so in the pull request if a check was expected.`;
+      const none = noCheckText(ev.head, ctx);
       return ev.block ? `${none} ${blockLead(ev.block)} either: ${ev.block.why}. ${describeBlock(ev.block, pr, ctx)}` : none;
     }
     case "conflict":
@@ -628,4 +654,17 @@ function quote(body: string): string {
   if (!text) return "";
   const cut = text.length > QUOTE_MAX ? `${text.slice(0, QUOTE_MAX)}\n[cut after ${QUOTE_MAX} characters]` : text;
   return cut.split("\n").map((l) => `  > ${l}`).join("\n");
+}
+
+/** What the author is told when no check ran: what it means for the merge, and what to do about it. */
+function noCheckText(head: string, ctx: NewsContext): string {
+  const ran = ctx.forge === "local"
+    ? `This project has no forge, so no check ran on ${short(head)}.`
+    : `No check ran on ${short(head)} in ${Math.round(NO_CHECKS_GRACE_MS / 60_000)} minutes. The repository may have no checks for this branch.`;
+  // A GitHub project that never asked keeps the words it always had.
+  if (!ctx.noChecksReady && ctx.forge !== "local") return `${ran} Nothing has tested the change; say so in the pull request if a check was expected.`;
+  const rule = ctx.noChecksReady
+    ? "The project counts a change with no checks as ready, so covey does not wait for one."
+    : "The project does not count a change with no checks as ready, so covey does not merge it. A person can turn on \"No checks counts as ready\" in the project settings.";
+  return `${ran} Nothing has tested the change; say so in the pull request if a check was expected. ${rule}`;
 }

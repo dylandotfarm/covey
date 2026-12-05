@@ -30,6 +30,8 @@ issue. Both end at a pull request covey watches. Pick by what the user said:
 - **The first message of the thread starts `covey review:`.** Neither loop:
   this thread reviews somebody else's change. Read *If you are the reviewer*
   below and nothing else here.
+- **The project has a repository and no forge** (your session was told so).
+  The same loops, with no `gh`. Read *A project with no forge* below.
 - **The project is a local project.** Neither loop: there is no repository, so
   there is nothing to branch, push or open. Read *A local project* below and
   nothing else here.
@@ -179,7 +181,7 @@ to say one of two things.
    so the code in front of you is the code on the pull request.
 
    ```
-   gh pr view <n>
+   gh pr view <n>                     on GitHub only; a project with no forge has no `gh`
    git diff origin/<base>...HEAD      the whole change
    git log --oneline origin/<base>..HEAD
    ```
@@ -455,6 +457,15 @@ The rules:
   laptop is not an empty project.
 - `covey threads read` gives you what was said: each tool call is one line and
   the thoughts are left out. `--limit N` reads further back.
+
+## A project with no forge
+
+Some projects have a git repository and no forge: the remote is a directory on a disk, and there is no GitHub behind it. Your session is told so before its first turn. The loop is the same, and only the tool changes. Four things differ:
+
+- **Run no `gh` command.** There is no login to use and nothing for it to read. `covey pr open`, `covey pr comment`, `covey pr status` and `covey review` work as they do anywhere. To read a change, use `git diff origin/<base>...HEAD` and `git log`.
+- **A pull request is a record in the repository's git directory.** Its link is `local://pull/N`, which is no web page. A merge is a `git merge` into the base branch, pushed to the remote. `covey pr open` refuses a branch with no commit that the base lacks, so commit first.
+- **No check runs.** Git runs no test, so the watch says that no check ran. Covey merges the change only when the project's setting "No checks counts as ready" is on, and it is off until the reader turns it on. Never tell the reader the checks passed. Run the project's own tests before you open the pull request, and say in the body how you ran them.
+- **There are no issues and no pictures on the pull request.** `covey issue take` has nothing to take, and `--attach` is refused by name. Use `covey show` to let the reader look at a file.
 
 ## A local project
 

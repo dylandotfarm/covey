@@ -102,6 +102,11 @@ function splitQuery(base: string): [string, string] {
   return i < 0 ? [base.replace(/\/$/, ""), ""] : [base.slice(0, i).replace(/\/$/, ""), base.slice(i + 1)];
 }
 
+/** The URL as a link a terminal may open, or undefined: a pull request of a project with no forge is `local://pull/1`. */
+export function webUrl(url: string | null | undefined): string | undefined {
+  return url && /^https?:\/\//i.test(url) ? url : undefined;
+}
+
 /** The web URL of a project's repository, from its normalised remote, or undefined when it is not on GitHub. */
 export function repoUrlOf(identity: string | null | undefined): string | undefined {
   if (!identity) return undefined;

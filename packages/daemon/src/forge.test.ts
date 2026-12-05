@@ -62,5 +62,6 @@ test("a run's issues and a member's pull request are read through the project's 
   assert.equal((await engine.runPullRequest(threadId))?.number, 12);
 
   assert.ok(kinds.length >= 3);
-  assert.ok(kinds.every((k) => k === "github"), "every repository is GitHub's until a second forge exists");
+  // The scratch remote is a path on a disk, which has no forge behind it.
+  assert.ok(kinds.every((k) => k === "local"), "a repository whose remote is a path has the local forge");
 });

@@ -1382,6 +1382,15 @@ export class Store {
   }
 
   /**
+   * "No checks counts as ready" for a project, on every machine of its pool.
+   * Off is the default: a change nothing tested never merges by itself.
+   */
+  async setNoChecksReady(pool: { machine: string; projectId: string }[], on: boolean): Promise<void> {
+    const errors = await Promise.all(pool.map((x) => this.threadCommand({ type: "project.update", projectId: x.projectId, noChecksReady: on }, x.machine)));
+    if (errors.every((e) => e === null)) this.notify(on ? "a change with no checks now counts as ready to merge" : "a change with no checks no longer counts as ready", "success");
+  }
+
+  /**
    * Move the folds a project had under its old key, `<machine>:<project id>`,
    * to the group key it has now, its pool key. A fold the reader made before
    * projects were pooled would otherwise open without a word, and the old key
