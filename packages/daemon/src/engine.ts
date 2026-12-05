@@ -379,13 +379,18 @@ export class Engine {
    * never a state, so the first row of a thread this daemon has seen says
    * nothing — which is also what keeps a restart from announcing history.
    */
+  /** Emit from a caller that cannot wait. A journal write that throws is logged, never an unhandled rejection. */
+  private emitQuietly(drafts: EventDraft[], opts?: Parameters<EventBus<Shared | undefined>["emit"]>[1]): void {
+    this.events.emit(drafts, opts).catch((e: unknown) => this.opts.log?.(`events: could not emit ${drafts.map((d) => d.kind).join(",")}: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
   private emitUpserted(t: Thread): number {
     const prev = this.seenThreads.get(t.id);
     this.seenThreads.set(t.id, structuredClone(t));
     const seq = this.emitShell({ kind: "thread.upserted", thread: t });
     const news = prev ? threadNews(prev, t) : null;
     const kind = news?.mark === "done" ? "thread.done" : news?.mark === "error" ? "thread.failed" : news?.mark === "approval" ? "thread.waiting" : null;
-    if (news && kind) void this.events.emit([draft(kind, t.id, { lead: news.lead, title: t.title })]);
+    if (news && kind) this.emitQuietly([draft(kind, t.id, { lead: news.lead, title: t.title })]);
     return seq;
   }
 
@@ -1484,7 +1489,7 @@ export class Engine {
         await stopProcesses(procs);
         this.closeTerminalsOf([t.id]);
         this.queues.delete(t.id);
-        this.forgetAuthFailure(t.id);
+        this.forgetAuthFailure(t.id); this.seenThreads.delete(t.id);
         // Told before the row goes: `dropReviewer` reads this thread to find the
         // author, and a thread already deleted names nobody.
         if (t.reviewOf) await this.dropReviewer(t, "somebody deleted the review thread before it decided");
@@ -4529,7 +4534,7 @@ export class Engine {
     t.status = "idle";
     this.opts.log?.(`usage limit thread=${t.id.slice(0, 8)} round=${round} in=${limitLeftLabel(limit, nowMs)} read=${plan.resetsAt !== null}`);
     // Synchronous when its actions are: the note is on the row's frame, as before.
-    void this.events.emit([draft("limit.hit", t.id, { round, dueAt: limit.dueAt, resetsAt: limit.resetsAt })], { shared: { notes: () => [{ tone: "info", text: usageLimitNote(limit, nowMs) }] } satisfies Shared });
+    this.emitQuietly([draft("limit.hit", t.id, { round, dueAt: limit.dueAt, resetsAt: limit.resetsAt })], { shared: { notes: () => [{ tone: "info", text: usageLimitNote(limit, nowMs) }] } satisfies Shared });
     return true;
   }
 
