@@ -6,6 +6,8 @@
  * JavaScript and no native module, holds the cells, and the app paints them
  * as rows of styled runs in a monospace font. Pure, so node tests it.
  */
+// First, so it runs before the library reads `navigator` as it loads.
+import "./navigatorShim";
 import { Terminal, type IBufferCell } from "@xterm/headless";
 
 /** One run of cells with one style. */

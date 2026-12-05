@@ -59,7 +59,7 @@ export function RunView({ live, onHide, onKey, onLine, onSize, bottomInset }: Pr
           <Text key={y} style={st.row} numberOfLines={1} allowFontScaling={false}>
             {row.length ? row.map((run, x) => <Text key={x} style={runStyle(run)} allowFontScaling={false}>{cells(run.text)}</Text>) : NBSP}
           </Text>
-        )) : <Text style={[st.row, { color: T.subtle }]}>attaching…</Text>}
+        )) : <Text style={[st.row, { color: live.error ? T.danger : T.subtle }]}>{live.error ?? "attaching…"}</Text>}
         </View></ScrollView>
       </View>
       {live.links.map((url) => (
