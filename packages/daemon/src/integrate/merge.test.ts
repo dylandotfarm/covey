@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { BaseHead, MergeParty, RegressionEvidence } from "@covey/protocol";
 import { mergeMember, planMerges } from "./merge.js";
 import { buildQueue, type QueueEntry } from "./queue.js";
-import { parseRevList } from "./gh.js";
+import { parseRevList } from "./git.js";
 import { fakeHost, member, pr } from "./testHost.js";
 
 const BASE: BaseHead = { oid: "21a79da", committedAt: "2026-09-16T16:00:00Z" };

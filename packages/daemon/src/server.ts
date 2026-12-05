@@ -385,7 +385,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "forge.test": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe":
         return transcribeRpc(p);
@@ -600,7 +600,9 @@ async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "ad
  * chat alone: the admin tier is the gate, and the reader is asked before an
  * approval or a removal. A client that names no thread is a person's own.
  */
-async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "forge.test", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+  // `forge.test` runs the reads of a preset and writes nothing: the socket is its gate.
+  if (method === "forge.test") return engine.forgeTest(p as unknown as Parameters<Engine["forgeTest"]>[0]);
   const name = String(p.name ?? "");
   if (method === "extension.list") return { extensions: engine.extensions.list() };
   if (method === "extension.export") return engine.extensionExport(name);

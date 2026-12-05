@@ -33,6 +33,9 @@ import {
   type ExtensionBundle, type ExtensionInfo, type ExtensionScope, type ExtensionState, type Project,
 } from "@covey/protocol";
 import { EngineError } from "./engine.js";
+import type { ForgeKind } from "./integrate/forge.js";
+import type { Preset } from "./integrate/preset.js";
+import { isVerb, VERB_NAMES, WRITE_VERBS, type VerbName } from "./integrate/verbs.js";
 import type { Db } from "./db.js";
 
 /** The most that one extension may hold. It bounds the work of a hash done before every session. */
@@ -115,11 +118,36 @@ export function changedFiles(was: Record<string, string>, now: Record<string, st
   return [...out].sort();
 }
 
+/**
+ * The forge a manifest provides (#251, step 2): one command for each verb.
+ * `./` at the start of an argument names a file of the extension.
+ */
+export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>> }
+
 /** What the manifest says, as far as this covey reads it. */
-export interface Manifest { secrets: string[]; unsupported: string[] }
+export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null }
 
 /** Manifest keys a later step runs. Declared today, they run nothing, and the approval says so. */
-const LATER_KEYS = ["sources", "rules", "forge", "panels"];
+const LATER_KEYS = ["sources", "rules", "panels"];
+
+/** The `forge` key of a manifest, or what is wrong with it. Every `./` path must be a file the hash covers. */
+export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): ForgeManifest | null | { error: string } {
+  if (raw === undefined) return null;
+  const o = raw as { kind?: unknown; verbs?: unknown };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `"forge" in ${EXTENSION_MANIFEST} must hold one object` };
+  if (o.kind !== undefined && o.kind !== "github") return { error: `"forge.kind" is ${JSON.stringify(o.kind)}, and this covey speaks the forge kind "github" only` };
+  if (!o.verbs || typeof o.verbs !== "object" || Array.isArray(o.verbs)) return { error: `"forge.verbs" in ${EXTENSION_MANIFEST} must map each verb to its command` };
+  const verbs: Partial<Record<VerbName, string[]>> = {};
+  for (const [verb, argv] of Object.entries(o.verbs)) {
+    if (!isVerb(verb)) return { error: `"${verb}" is not a forge verb; the verbs are ${VERB_NAMES.join(", ")}` };
+    if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string" || a.includes("\0"))) return { error: `the command of the forge verb ${verb} must be a list of strings: the program, then its arguments` };
+    for (const a of argv as string[]) {
+      if (a.startsWith("./") && !files.has(a.slice(2))) return { error: `the command of the forge verb ${verb} names ${a}, and the extension holds no such file` };
+    }
+    verbs[verb] = argv as string[];
+  }
+  return { kind: "github", verbs };
+}
 
 /** Read `covey-extension.json`, or say what is wrong with it. */
 export function readManifest(name: string, files: Map<string, Buffer>): Manifest | { error: string } {
@@ -132,8 +160,10 @@ export function readManifest(name: string, files: Map<string, Buffer>): Manifest
   if (o.name !== name) return { error: `${EXTENSION_MANIFEST} names "${String(o.name)}" and the directory is "${name}"` };
   const secrets = o.secrets ?? [];
   if (!Array.isArray(secrets) || secrets.some((s) => typeof s !== "string")) return { error: `"secrets" in ${EXTENSION_MANIFEST} must be a list of names` };
+  const forge = readForgeManifest(o.forge, files);
+  if (forge && "error" in forge) return forge;
   const unsupported = LATER_KEYS.filter((k) => k in o || [...files.keys()].some((f) => f === k || f.startsWith(`${k}/`) || f === `${k}.json`));
-  return { secrets: secrets as string[], unsupported };
+  return { secrets: secrets as string[], unsupported, forge };
 }
 
 /** The skills of a set of files: each `skills/<dir>/SKILL.md`, by directory name. */
@@ -206,7 +236,7 @@ export class Extensions {
     const held = new Set(this.db.secretKeys("machine", ""));
     const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
     const [state, reason] = this.stateOf(r, read, missingSecrets);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), ...manifest, ...(missingSecrets.length ? { missingSecrets } : {}) } };
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}) } };
   }
 
   private stateOf(r: ExtensionRecord, read: ExtensionFiles, missing: string[]): [ExtensionState, string?] {
@@ -266,6 +296,10 @@ export class Extensions {
       info.skills.length ? `it hands ${info.skills.length === 1 ? "this skill" : "these skills"} to every session in that scope: ${info.skills.join(", ")}` : "it holds no skills",
     ];
     if (info.secrets.length) parts.push(`it names the secrets ${info.secrets.join(", ")}, which only its own commands get, and no session's environment ever holds`);
+    if (info.forge?.length) {
+      const writes = info.forge.filter((v) => (WRITE_VERBS as string[]).includes(v));
+      parts.push(`it provides the forge of every project in that scope: ${info.forge.length} commands that run on this machine with its own logins, ${writes.length ? `of which ${writes.join(", ")} write, and run only when a person or an auto policy asked` : "none of which writes"}`);
+    }
     if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);
     return parts.join("; ");
   }
@@ -429,9 +463,16 @@ export class Extensions {
     // What the plugin must hold, byte for byte: the bytes hashed a moment ago.
     const want = new Map<string, Buffer>([[PLUGIN_JSON, Buffer.from(JSON.stringify({ name: `ext-${name}`, version: "0.0.0", description: `The skills of the covey extension ${name}.` }))]]);
     for (const f of skills) want.set(f, read.files.get(f)!);
-    // A built copy is reused only when it is exactly that. It lies in the same
-    // tree as the extension and the same user can write to it, so a copy that
-    // was edited, or that holds one file more, is thrown away and built again.
+    return this.materialise(dir, want);
+  }
+
+  /**
+   * Write `want` at `dir`, unless `dir` already holds exactly that. A built
+   * copy is reused only when it is exactly that: it lies in the same tree as
+   * the extension and the same user can write to it, so a copy that was
+   * edited, or that holds one file more, is thrown away and built again.
+   */
+  private materialise(dir: string, want: Map<string, Buffer>): string | null {
     if (this.holds(dir, want)) return dir;
     const tmp = `${dir}.tmp-${process.pid}`;
     rmSync(tmp, { recursive: true, force: true });
@@ -439,6 +480,37 @@ export class Extensions {
     rmSync(dir, { recursive: true, force: true });
     try { renameSync(tmp, dir); } catch { rmSync(tmp, { recursive: true, force: true }); return null; }
     return dir;
+  }
+
+  /**
+   * The forge an extension provides to a project (#251, step 2). The
+   * narrowest scope wins, as a model choice does. An extension that provides a
+   * forge and is not approved here gives a *refusal* and not the next forge:
+   * a project that chose its own forge must never be served another one in
+   * silence. Its commands run from a copy of the bytes that were hashed a
+   * moment ago, so a file changed after the check cannot run.
+   */
+  forgePreset(project: Project | null, fleet: string): Preset | null {
+    const ctx = { fleet, pool: project ? projectPool(project) : null };
+    const rank = (s: ExtensionScope) => (s.kind === "project" ? 3 : s.kind === "fleet" ? 2 : 1);
+    let best: { r: ExtensionRecord; info: ExtensionInfo; read: ExtensionFiles } | null = null;
+    for (const r of this.db.listExtensions()) {
+      if (!scopeReaches(r.scope, ctx)) continue;
+      const { info, read } = this.inspect(r);
+      if (!read || !info.forge) continue;
+      if (!best || rank(r.scope) > rank(best.r.scope)) best = { r, info, read };
+    }
+    if (!best) return null;
+    const { r, info, read } = best;
+    if (info.state !== "approved") return { name: r.name, source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} is ${info.state}${info.reason ? `: ${info.reason}` : ""}; a person must approve it (\`covey admin extension approve ${r.name}\` in the covey chat)` };
+    const manifest = readManifest(r.name, read.files);
+    if ("error" in manifest || !manifest.forge) return null;
+    const want = new Map(read.files);
+    const dir = this.materialise(join(this.root, ".runs", `${r.name}-${read.hash.slice(0, 16)}`), want);
+    if (!dir) return { name: r.name, source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} could not be prepared to run` };
+    const verbs: Preset["verbs"] = {};
+    for (const [verb, argv] of Object.entries(manifest.forge.verbs) as [VerbName, string[]][]) verbs[verb] = argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a));
+    return { name: r.name, source: "extension", verbs, env: this.commandEnv(r.name) };
   }
 
   /** Whether `dir` holds exactly these files with exactly these bytes. */

@@ -1,0 +1,28 @@
+{
+  "name": "github",
+  "description": "The GitHub forge, through the gh command line: the verbs that covey's loop reads and writes a pull request with.",
+  "forge": {
+    "kind": "github",
+    "verbs": {
+      "pullRequest": ["node", "./forge/github.mjs", "pullRequest"],
+      "pullRequestByNumber": ["node", "./forge/github.mjs", "pullRequestByNumber"],
+      "reviewComments": ["node", "./forge/github.mjs", "reviewComments"],
+      "issue": ["node", "./forge/github.mjs", "issue"],
+      "runIssue": ["node", "./forge/github.mjs", "runIssue"],
+      "runPullRequest": ["node", "./forge/github.mjs", "runPullRequest"],
+      "baseHead": ["node", "./forge/github.mjs", "baseHead"],
+      "repository": ["node", "./forge/github.mjs", "repository"],
+      "viewer": ["node", "./forge/github.mjs", "viewer"],
+      "itemKind": ["node", "./forge/github.mjs", "itemKind"],
+      "issueItem": ["node", "./forge/github.mjs", "issueItem"],
+      "pullRequestItem": ["node", "./forge/github.mjs", "pullRequestItem"],
+      "merge": ["node", "./forge/github.mjs", "merge"],
+      "createPullRequest": ["node", "./forge/github.mjs", "createPullRequest"],
+      "upload": ["node", "./forge/github.mjs", "upload"],
+      "comment": ["node", "./forge/github.mjs", "comment"],
+      "review": ["node", "./forge/github.mjs", "review"],
+      "close": ["node", "./forge/github.mjs", "close"],
+      "reopen": ["node", "./forge/github.mjs", "reopen"]
+    }
+  }
+}
