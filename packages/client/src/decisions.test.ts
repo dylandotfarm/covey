@@ -7,7 +7,7 @@ const d: DecisionSettings = { provider: "openrouter", baseUrl: "https://m.exampl
 
 test("a machine with no record shows every row and says what is missing", () => {
   const rows = decisionRows(null, undefined);
-  assert.deepEqual(rows.map((r) => r.id), ["provider", "baseUrl", "model", "secret", "key", "behind"]);
+  assert.deepEqual(rows.map((r) => r.id), ["provider", "baseUrl", "model", "secret", "key", "behind", "reviewPass"]);
   assert.equal(rows.find((r) => r.id === "behind")!.value, "off");
   assert.equal(decisionMissing(null, undefined), "set the base URL");
 });
