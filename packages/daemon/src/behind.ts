@@ -17,7 +17,7 @@
  *   thread.
  * - **The worktree is the thread's.** The model takes seconds to answer, and a
  *   turn can start in that time. So the daemon checks again that the thread is
- *   idle and the worktree is clean before it merges. A failed push undoes the
+ *   idle, the worktree is clean and the head has not moved before it merges. A failed push undoes the
  *   merge with `reset --keep`, never `--hard`: an edit made meanwhile stays.
  */
 import type { DecisionSettings } from "@covey/protocol";
@@ -97,6 +97,10 @@ export async function attemptBehind(i: BehindInput): Promise<BehindOutcome> {
   if (i.idle && !i.idle()) return wake("a turn started while the decision model answered", true);
   const still = await git(["status", "--porcelain"]);
   if (!still.ok || still.out !== "") return wake("the worktree changed while the decision model answered", true);
+  // A commit made meanwhile leaves the worktree clean, but it moves the head.
+  // The prediction above and the undo below both name the old head.
+  const now = await git(["rev-parse", "HEAD"]);
+  if (!now.ok || now.out !== before.out) return wake("the branch moved while the decision model answered", true);
 
   const merged = await git(["merge", "--no-edit", target], 60_000);
   if (!merged.ok) {

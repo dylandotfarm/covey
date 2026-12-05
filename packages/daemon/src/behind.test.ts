@@ -87,6 +87,20 @@ test("an edit made while the model answers stops the merge", async () => {
   assert.equal(readFileSync(join(work, "b.txt"), "utf8"), "the agent's edit\n");
 });
 
+test("a commit made while the model answers stops the merge, and the commit stays", async () => {
+  const { work } = setup(false);
+  let made = "";
+  const committing = (async () => {
+    writeFileSync(join(work, "b.txt"), "a new commit\n");
+    git(work, "commit", "-qam", "made meanwhile");
+    made = git(work, "rev-parse", "HEAD");
+    return says("do")("" as unknown as URL);
+  }) as unknown as typeof fetch;
+  const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: committing } });
+  assert.deepEqual(out, { kind: "wake", why: "the branch moved while the decision model answered", asked: true });
+  assert.equal(git(work, "rev-parse", "HEAD"), made);
+});
+
 test("a turn that starts while the model answers stops the merge", async () => {
   const { work } = setup(false);
   const head = git(work, "rev-parse", "HEAD");
