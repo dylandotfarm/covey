@@ -69,3 +69,36 @@ export function actionPrompt(action: LiveAction, machine: string): { title: stri
     detail: `The extension ${action.extension} runs it, as you approved it. The reply that offered it cannot change what it runs.`,
   };
 }
+
+/** One action link found in a piece of text. `start` and `end` hold the whole `[label](covey:run/id)`; the label is between `start + 1` and `labelEnd`. */
+export interface ActionSpan {
+  start: number;
+  end: number;
+  labelEnd: number;
+  id: string;
+}
+
+/**
+ * The live action links in a piece of text, left to right (#277). String
+ * checks only. A link is `[label](covey:run/<id>)`: the label is not empty and
+ * holds no bracket, the id is well formed, and `live` holds it. Anything else
+ * stays text. The page and the phone both call this, so they read the same.
+ */
+export function findActionLinks(text: string, live: { has(id: string): boolean }): ActionSpan[] {
+  const mid = "](" + ACTION_PREFIX;
+  const out: ActionSpan[] = [];
+  let at = 0;
+  for (;;) {
+    const open = text.indexOf("[", at);
+    if (open < 0) break;
+    const close = text.indexOf(mid, open + 1);
+    if (close < 0) break;
+    const end = text.indexOf(")", close);
+    const label = text.slice(open + 1, close);
+    const id = end < 0 ? null : actionTarget(ACTION_PREFIX + text.slice(close + mid.length, end));
+    if (id === null || label.length === 0 || label.includes("[") || !live.has(id)) { at = open + 1; continue; }
+    out.push({ start: open, end: end + 1, labelEnd: close, id });
+    at = end + 1;
+  }
+  return out;
+}

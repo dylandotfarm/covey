@@ -18,7 +18,7 @@
  * is the one thing this file gets for free that `markdownToHtml` has to work
  * for.
  */
-import { findReferences, tableAt, type Table } from "@covey/client";
+import { findActionLinks, findReferences, tableAt, type Table } from "@covey/client";
 import type { ReferenceForm } from "@covey/protocol";
 import { REF, mediaKind } from "@covey/web";
 
@@ -29,6 +29,8 @@ export type Span =
   /** Bold may hold a link, because the page's rules let it — see `PATTERNS`. */
   | { kind: "bold"; spans: Span[] }
   | { kind: "link"; spans: Span[]; url: string }
+  /** An action a reply offers (#277). It is live only for an id the caller named, and a tap asks first. */
+  | { kind: "action"; spans: Span[]; id: string }
   /** `#12`, which opens the issue or the pull request (#108). */
   | { kind: "ref"; text: string; number: number }
   | { kind: "image"; url: string; alt: string };
@@ -68,14 +70,14 @@ const SRC = /^https?:\/\/[^\s<>"']+$/;
  * leaving the content in place for the patterns after it. `treeOf` turns the
  * markers into spans at the end.
  */
-export function inlineSpans(src: string, references: readonly ReferenceForm[] = []): Span[] {
+export function inlineSpans(src: string, references: readonly ReferenceForm[] = [], actions: ActionIds = NO_ACTIONS): Span[] {
   const out: Span[] = [];
   for (const part of src.split(/(`[^`]*`)/)) {
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
       out.push({ kind: "code", text: part.slice(1, -1) });
       continue;
     }
-    out.push(...spansOf(part));
+    out.push(...spansOf(part, actions));
   }
   return references.length ? withReferences(merge(out), references) : merge(out);
 }
@@ -114,9 +116,16 @@ type Mark =
   | { kind: "ref"; text: string; number: number }
   | { kind: "image"; url: string; alt: string }
   | { kind: "bold" }
-  | { kind: "link"; url: string };
+  | { kind: "link"; url: string }
+  | { kind: "action"; id: string };
 
-function spansOf(part: string): Span[] {
+/** The ids of the live actions: a `Set` of them, or the `Map` the client reads. */
+export type ActionIds = { readonly size: number; has(id: string): boolean };
+
+/** No action is live: the default, and what a reply that is not the agent's own gets. */
+const NO_ACTIONS: ActionIds = new Set<string>();
+
+function spansOf(part: string, actions: ActionIds): Span[] {
   const marks: Mark[] = [];
   /** Claim a whole run: nothing inside it is read again. */
   const self = (m: Mark) => `${SELF}${marks.push(m) - 1}${SELF}`;
@@ -131,6 +140,7 @@ function spansOf(part: string): Span[] {
     SRC.test(url) ? self({ kind: "image", url, alt: /\balt="([^"]*)"/i.exec(tag)?.[1] ?? "" }) : tag);
   s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_m, alt: string, url: string) =>
     self({ kind: "image", url, alt }));
+  if (actions.size) s = actionMarks(s, actions, wrap);
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) =>
     wrap({ kind: "link", url }, label));
   // An address a cutter ended (`…`, `...`) is text: the real one is not here (#276).
@@ -141,6 +151,24 @@ function spansOf(part: string): Span[] {
     `${pre}${self({ kind: "ref", text: `#${n}`, number: Number(n) })}`);
 
   return treeOf(s, marks);
+}
+
+/** The page's `linkActions` over the marked string: the same finder, the same order. */
+function actionMarks(s: string, actions: ActionIds, wrap: (m: Mark, inner: string) => string): string {
+  let out = "";
+  let at = 0;
+  for (const l of findActionLinks(s, actions)) {
+    out += s.slice(at, l.start) + wrap({ kind: "action", id: l.id }, s.slice(l.start + 1, l.labelEnd));
+    at = l.end;
+  }
+  return out + s.slice(at);
+}
+
+/** The span a closed frame makes. */
+function framed(mark: Mark, spans: Span[]): Span {
+  if (mark.kind === "link") return { kind: "link", spans: merge(spans), url: mark.url };
+  if (mark.kind === "action") return { kind: "action", spans: merge(spans), id: mark.id };
+  return { kind: "bold", spans: merge(spans) };
 }
 
 /**
@@ -165,7 +193,7 @@ function treeOf(s: string, marks: Mark[]): Span[] {
     if (m[1] !== undefined) {
       const mark = marks[Number(m[1])]!;
       // A self-closing mark is already a whole span.
-      top().push(mark.kind === "bold" || mark.kind === "link" ? { kind: "text", text: "" } : mark);
+      top().push(mark.kind === "bold" || mark.kind === "link" || mark.kind === "action" ? { kind: "text", text: "" } : mark);
       continue;
     }
     if (m[2] !== undefined) { stack.push({ id: Number(m[2]), spans: [] }); continue; }
@@ -175,8 +203,7 @@ function treeOf(s: string, marks: Mark[]): Span[] {
     while (stack.length) {
       const frame = stack.pop()!;
       const mark = marks[frame.id]!;
-      const span: Span = mark.kind === "link" ? { kind: "link", spans: merge(frame.spans), url: mark.url } : { kind: "bold", spans: merge(frame.spans) };
-      top().push(span);
+      top().push(framed(mark, frame.spans));
       if (frame.id === id) break;
     }
   }
@@ -185,7 +212,7 @@ function treeOf(s: string, marks: Mark[]): Span[] {
   while (stack.length) {
     const frame = stack.pop()!;
     const mark = marks[frame.id]!;
-    top().push(mark.kind === "link" ? { kind: "link", spans: merge(frame.spans), url: mark.url } : { kind: "bold", spans: merge(frame.spans) });
+    top().push(framed(mark, frame.spans));
   }
   return root;
 }
@@ -209,7 +236,7 @@ function merge(spans: Span[]): Span[] {
  * every structural decision: a fence before a table, a table before a heading,
  * a heading before a list, and a bare media URL only after all of them.
  */
-export function markdownBlocks(text: string, references: readonly ReferenceForm[] = []): Block[] {
+export function markdownBlocks(text: string, references: readonly ReferenceForm[] = [], actions: ActionIds = NO_ACTIONS): Block[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const out: Block[] = [];
   let para: string[] = [];
@@ -217,7 +244,7 @@ export function markdownBlocks(text: string, references: readonly ReferenceForm[
 
   const flushPara = () => {
     if (!para.length) return;
-    out.push({ kind: "para", lines: para.map((l) => inlineSpans(l, references)) });
+    out.push({ kind: "para", lines: para.map((l) => inlineSpans(l, references, actions)) });
     para = [];
   };
   const closeList = () => { if (list) { out.push({ kind: "list", ...list }); list = null; } };
@@ -245,7 +272,7 @@ export function markdownBlocks(text: string, references: readonly ReferenceForm[
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flushPara(); closeList();
-      out.push({ kind: "heading", level: Math.min(heading[1]!.length, 3) as 1 | 2 | 3, spans: inlineSpans(heading[2]!, references) });
+      out.push({ kind: "heading", level: Math.min(heading[1]!.length, 3) as 1 | 2 | 3, spans: inlineSpans(heading[2]!, references, actions) });
       i++;
       continue;
     }
@@ -256,7 +283,7 @@ export function markdownBlocks(text: string, references: readonly ReferenceForm[
       const ordered = !bullet;
       if (list && list.ordered !== ordered) closeList();
       list ??= { ordered, items: [] };
-      list.items.push(inlineSpans((bullet ?? numbered)![1]!, references));
+      list.items.push(inlineSpans((bullet ?? numbered)![1]!, references, actions));
       i++;
       continue;
     }
@@ -282,7 +309,7 @@ export function markdownBlocks(text: string, references: readonly ReferenceForm[
 export function spansText(spans: Span[]): string {
   return spans.map((s) => {
     if (s.kind === "image") return s.alt;
-    if (s.kind === "bold" || s.kind === "link") return spansText(s.spans);
+    if (s.kind === "bold" || s.kind === "link" || s.kind === "action") return spansText(s.spans);
     return s.text;
   }).join("");
 }
@@ -297,7 +324,7 @@ export function flatSpans(spans: Span[]): Span[] {
   const out: Span[] = [];
   for (const s of spans) {
     out.push(s);
-    if (s.kind === "bold" || s.kind === "link") out.push(...flatSpans(s.spans));
+    if (s.kind === "bold" || s.kind === "link" || s.kind === "action") out.push(...flatSpans(s.spans));
   }
   return out;
 }

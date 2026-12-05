@@ -42,6 +42,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { threadIsBusy } from "@covey/protocol";
 import { isGitHubAttachment, mediaSrc, orderedItems, threadFileSrc, viewRows, type MediaRef } from "@covey/web";
 import { store } from "../store";
+import { askAction } from "../askAction";
 import { useStore } from "../useStore";
 import { T } from "../theme";
 import { Empty, Notice, S, Spinner, useContentInsets, useCoverScreen } from "../ui";
@@ -115,7 +116,7 @@ export function ThreadScreen({ route, navigation }: Props) {
     });
   }, [navigation, thread?.title, machine, threadId]);
 
-  const { view, references } = useThreadView(s, machine, threadId);
+  const { view, references, actions } = useThreadView(s, machine, threadId);
 
   /**
    * Everything a row needs from this screen.
@@ -132,12 +133,12 @@ export function ThreadScreen({ route, navigation }: Props) {
       const projectId = thread?.projectId;
       if (projectId) navigation.navigate("Item", { machine, projectId, number });
     },
-    onMedia: (src, alt) => navigation.navigate("Media", { src, alt }), references,
+    onMedia: (src, alt) => navigation.navigate("Media", { src, alt }), references, actions, onAction: (id) => askAction(slot?.name, actions.get(id), () => store.runAction(machine, threadId, id)),
     onToggle: store.toggleRow,
     onApproval: store.respondApproval,
     onQuestion: store.respondQuestion,
     onShowRun: (terminalId) => store.run.show(terminalId),
-  }), [slot, threadId, thread?.projectId, machine, navigation, references]);
+  }), [slot, threadId, thread?.projectId, machine, navigation, references, actions]);
 
   const rows = view ? viewRows(s, view) : [];
   // Inverted: row zero is the newest. See the note at the top of the file.

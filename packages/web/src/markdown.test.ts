@@ -128,3 +128,19 @@ test("an address that carries markup stays inside its attribute (#277)", () => {
   const evil = [{ prefix: "X", then: "digits" as const, url: 'https://e.example/"onmouseover="alert(1)/{n}' }];
   assert.ok(!markdownToHtml("X1", { references: evil }).includes('"onmouseover'));
 });
+
+const LIVE = new Map([["open-it", { id: "open-it", label: "Open it", extension: "box" }]]);
+
+test("an action link is an anchor with no address, and only for a live id (#277)", () => {
+  assert.equal(markdownToHtml("go [Open it](covey:run/open-it) now", { actions: LIVE }),
+    '<p>go <a class="action" href="#" data-action="open-it">Open it</a> now</p>');
+  // No actions given, as for a note or the reader's message: text.
+  assert.equal(markdownToHtml("[Open it](covey:run/open-it)"), "<p>[Open it](covey:run/open-it)</p>");
+  // An id that is not live, and a code span: text.
+  assert.ok(!markdownToHtml("[Open it](covey:run/other)", { actions: LIVE }).includes("<a "));
+  assert.ok(!markdownToHtml("`[Open it](covey:run/open-it)`", { actions: LIVE }).includes("<a "));
+  // A label cannot carry markup to the page.
+  const html = markdownToHtml("[<b>x</b>](covey:run/open-it)", { actions: LIVE });
+  assert.ok(!html.includes("<b>"));
+  assert.ok(!html.includes('href="covey:'));
+});

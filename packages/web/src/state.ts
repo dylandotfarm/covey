@@ -18,7 +18,7 @@ import {
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
 import type { ReferenceForm } from "@covey/protocol";
-import { DECISION_HOSTS, DEFAULT_FLEET, referenceForms, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_FLEET, liveActions, referenceForms, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -790,6 +790,14 @@ export function viewReferences(s: State, v: View): ReferenceForm[] {
   if (!m) return [];
   const p = v.thread ? m.projects.get(v.thread.projectId) : undefined;
   return referenceForms(m.info?.extensions, { fleet: machineFleet(m), pool: p ? projectPool(p) : null });
+}
+
+/** The actions the open thread's replies may offer (#277): the approved extensions of its machine that reach its project. */
+export function viewActions(s: State, v: View): Map<string, LiveAction> {
+  const m = s.machines.get(v.machine);
+  if (!m) return new Map();
+  const p = v.thread ? m.projects.get(v.thread.projectId) : undefined;
+  return liveActions(m.info?.extensions, { fleet: machineFleet(m), pool: p ? projectPool(p) : null });
 }
 
 /** The `#N` references in one piece of text, as offsets, so a renderer can split it. */
