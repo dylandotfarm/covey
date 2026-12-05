@@ -26,7 +26,7 @@ export function machinePanels(machines: Map<string, MachineState>, order: string
   return order.flatMap((k) => {
     const m = machines.get(k);
     if (!m) return [];
-    return [{ machineId: m.info?.machineId ?? m.saved.machineId ?? k, name: m.info?.name ?? m.saved.name, fleet: m.info?.settings.fleet ?? m.saved.fleet ?? null, away: m.conn !== "connected", panels: m.panels ?? [] }];
+    return [{ machineId: m.info?.machineId ?? m.saved.machineId ?? k, name: m.info?.name ?? m.saved.name, fleet: m.info?.settings?.fleet ?? m.saved.fleet ?? null, away: m.conn !== "connected", panels: m.panels ?? [] }];
   });
 }
 

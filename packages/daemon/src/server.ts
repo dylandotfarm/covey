@@ -610,7 +610,9 @@ async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | 
 function tellCurrent(engine: Engine, o: ServerOptions, send: (m: WireFromDaemon) => void): () => void {
   if (o.builder.current) send({ push: "machine.appBuild", run: o.builder.current });
   if (o.claude.current) send({ push: "machine.claudeInstall", run: o.claude.current });
-  send({ push: "panel.updated", panels: engine.panelViews() });
+  // A machine with no panel says nothing on connect, as before: a client that reads the first message as its answer is not surprised.
+  const held = engine.panelViews();
+  if (held.length > 0) send({ push: "panel.updated", panels: held });
   return engine.onPanels((panels) => send({ push: "panel.updated", panels }));
 }
 

@@ -20,8 +20,10 @@ if [ "$n" -gt 0 ]; then tone=ok; else tone=idle; fi
 printf '{"rows":[{"kind":"text","label":"time","text":"%s"},{"kind":"text","label":"files","text":"%s"},{"kind":"status","label":"folder","text":"%s","tone":"%s"}]}' "$(date +%H:%M:%S)" "$n" "$([ "$n" -gt 0 ] && echo "has files" || echo empty)" "$tone"
 `;
 
+interface Reply { ok: boolean; result?: { hash: string; rev: number; panels: PanelView[] }; error?: { message: string } }
+
 class Conn {
-  private answers = new Map<number, (v: { ok: boolean; result?: unknown; error?: { message: string } }) => void>();
+  private answers = new Map<number, (v: Reply) => void>();
   private id = 0;
   /** Every `panel.updated` push, in the order it arrived. */
   panels: PanelView[][] = [];
@@ -39,7 +41,7 @@ class Conn {
     assert.equal((await c.call("hello", { protocolVersion: 1, client: "covey-tui" })).ok, true);
     return c;
   }
-  call(method: string, params: unknown) { const id = ++this.id; return new Promise<{ ok: boolean; result?: any; error?: { message: string } }>((res) => { this.answers.set(id, res); this.ws.send(JSON.stringify({ id, method, params })); }); }
+  call(method: string, params: unknown) { const id = ++this.id; return new Promise<Reply>((res) => { this.answers.set(id, res); this.ws.send(JSON.stringify({ id, method, params })); }); }
   close() { this.ws.close(); }
   async until(fn: () => boolean, what: string, ms = 20_000) {
     const end = Date.now() + ms;
@@ -62,10 +64,10 @@ test("a client that connects later gets the last answer at once, with no request
   const d = await startDaemon({ name: "panels", home });
   const first = await Conn.open(d.port);
   try {
-    assert.deepEqual(first.panels.at(-1), [], "a machine with no extension sends an empty list at once");
+    assert.deepEqual(first.panels, [], "a machine with no panel says nothing on connect");
     const saved = await first.call("extension.save", { name: "files", scope: { kind: "covey" }, rev: null });
     assert.equal(saved.ok, true, JSON.stringify(saved));
-    const approved = await first.call("extension.approve", { name: "files", hash: saved.result.hash, rev: saved.result.rev });
+    const approved = await first.call("extension.approve", { name: "files", hash: saved.result!.hash, rev: saved.result!.rev });
     assert.equal(approved.ok, true, JSON.stringify(approved));
     await first.until(() => mine(first)?.state === "ok", "the first answer");
     assert.deepEqual(mine(first)!.rows.map((r) => (r.kind === "text" || r.kind === "status" ? r.text : "")).slice(1), ["1", "has files"]);
@@ -78,7 +80,7 @@ test("a client that connects later gets the last answer at once, with no request
       assert.equal(v.state, "ok");
       assert.equal(v.rows.length, 3);
       assert.equal(v.runsHere, true);
-      assert.deepEqual((await late.call("panel.list", {})).result.panels.map((p: PanelView) => p.id), ["files"]);
+      assert.deepEqual((await late.call("panel.list", {})).result!.panels.map((p) => p.id), ["files"]);
     } finally { late.close(); }
   } finally { first.close(); }
 });

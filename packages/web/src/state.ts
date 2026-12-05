@@ -168,7 +168,7 @@ export function addMachine(s: State, key: string, name: string, primary = false,
  */
 export function panelsOf(s: State): MachinePanels[] {
   return [...s.machines.values()].map((m) => ({
-    machineId: m.info?.machineId ?? m.key, name: m.info?.name ?? m.name, fleet: m.info?.settings.fleet ?? m.fleet ?? null,
+    machineId: m.info?.machineId ?? m.key, name: m.info?.name ?? m.name, fleet: m.info?.settings?.fleet ?? m.fleet ?? null,
     away: m.conn !== "connected", panels: m.panels ?? [],
   }));
 }
