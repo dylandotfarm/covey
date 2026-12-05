@@ -93,6 +93,9 @@ importers:
       '@types/react':
         specifier: ~19.2.0
         version: 19.2.18
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       react-native-web:
         specifier: ^0.21.2
         version: 0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
