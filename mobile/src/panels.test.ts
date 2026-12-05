@@ -93,7 +93,7 @@ test("the panel modules read no global at load", () => {
   // Not a run in React Native's globals: `react-native` and `@covey/client` do not load in a bare node context,
   // so this reads the source. A `navigator` or `process` named in these files is what the gray screen of #253 was.
   const dir = dirname(fileURLToPath(import.meta.url));
-  for (const f of ["panels.ts", "panelLoader.ts", "PanelCard.tsx", "PanelSlot.tsx"]) {
+  for (const f of ["panels.ts", "panelLoader.ts", "PanelCard.tsx", "PanelBoxView.tsx", "PanelSlot.tsx"]) {
     const src = readFileSync(join(dir, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     assert.equal(/\b(navigator|process)\b/.test(src), false, `${f} names navigator or process`);
   }

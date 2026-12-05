@@ -13,7 +13,7 @@ import { SIZE, T } from "./theme";
 const DOT = { ok: T.success, warn: T.warning, error: T.danger, idle: T.faint } as const;
 
 function Line({ line }: { line: PanelLine }) {
-  const label = line.label ? <Text style={{ color: T.subtle, fontSize: SIZE.small, minWidth: 64 }} numberOfLines={1}>{line.label}</Text> : null;
+  const label = line.label ? <Text style={{ color: T.subtle, fontSize: SIZE.small, minWidth: 64 }} numberOfLines={1}>{line.label}:</Text> : null;
   const open = line.link ? () => void Linking.openURL(line.link!.url).catch(() => {}) : undefined;
   return (
     <Pressable disabled={!open} onPress={open} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2 }}>
