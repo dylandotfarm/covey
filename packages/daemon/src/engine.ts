@@ -3824,7 +3824,7 @@ export class Engine {
   private sessionPlugins(t: Thread, p: Project, takesPlugins: boolean): { plugins?: string[]; systemPromptAppend?: string } {
     const own = this.opts.plugins ?? [];
     if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preambleFor(p), own) } : {};
-    const ext = this.extensions.useExtensions(p, fleetOf(this.machine.settings.fleet));
+    const ext = this.extensions.useExtensions(p, fleetOf(this.machine.settings.fleet), t.id);
     for (const s of ext.suspended) if (s.once) this.note(t.id, "warning", s.text);
     const plugins = [...own, ...ext.plugins];
     return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preambleFor(p) } : {}) };

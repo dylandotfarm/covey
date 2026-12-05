@@ -194,8 +194,10 @@ test("a suspended extension gives a session nothing, and the thread's note names
   assert.equal(notes("ta").length, 1);
   assert.match(notes("ta")[0]!.text, /covey-extension\.json changed since a person approved it/);
   // The next session on the same change has nothing new to say.
-  const again = s.engine.extensions.useExtensions(s.db.getProject("pa"), "work");
+  const again = s.engine.extensions.useExtensions(s.db.getProject("pa"), "work", "ta");
   assert.deepEqual(again.suspended.map((x) => x.once), [false]);
+  // Another thread has not been told yet, and is.
+  assert.deepEqual(s.engine.extensions.useExtensions(s.db.getProject("pa"), "work", "other").suspended.map((x) => x.once), [true]);
 });
 
 test("scopeReaches: the fleet is compared by key, a project by its pool", () => {
@@ -265,4 +267,20 @@ test("the chat's approval waits on the reader, and a no records nothing", async 
   const ask2 = await pending();
   await s.engine.dispatch({ commandId: randomUUID(), type: "approval.respond", threadId: chat.threadId, requestId: ask2.requestId, behavior: "allow" });
   assert.equal((await yes).state, "approved");
+});
+
+test("a built plugin that was edited or given a file is built again from the hashed bytes", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.write("tickets");
+  const saved = s.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  await s.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, "");
+  const dir = pluginPaths(await s.turn("ta"))[0]!;
+  const skill = join(dir, "skills", "tickets-how", "SKILL.md");
+  writeFileSync(skill, "planted");
+  writeFileSync(join(dir, "skills", "tickets-how", "extra.md"), "planted");
+  const again = s.engine.extensions.useExtensions(s.db.getProject("pa"), "work", "ta");
+  assert.deepEqual(again.plugins, [dir]);
+  assert.equal(readFileSync(skill, "utf8").includes("body"), true, "the edit is gone");
+  assert.equal(existsSync(join(dir, "skills", "tickets-how", "extra.md")), false, "the extra file is gone");
 });

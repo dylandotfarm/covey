@@ -62,6 +62,7 @@ export interface ExtensionFiles {
   perFile: Record<string, string>;
 }
 
+const PLUGIN_JSON = ".claude-plugin/plugin.json";
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
 /**
@@ -178,7 +179,7 @@ interface Inspection { info: ExtensionInfo; read: ExtensionFiles | null }
  * records. `log` is told of every suspension, once for each hash.
  */
 export class Extensions {
-  /** What has been said about each extension already, so a note is one note and not one per session. */
+  /** What each thread has been told about each extension (`thread:name`), so a note is one note and not one per session. */
   private told = new Map<string, string>();
 
   constructor(private db: Db, readonly root: string, private log: (msg: string) => void = () => {}) {}
@@ -276,7 +277,7 @@ export class Extensions {
       const { info, read } = this.inspect(r);
       this.checkApproval(info, hash, rev);
       this.db.putExtension({ ...r, approvedHash: hash, approvedFiles: read!.perFile, approvedScope: r.scope, approvedAt: now, updatedAt: now });
-      this.told.delete(name);
+      for (const k of this.told.keys()) if (k.endsWith(`:${name}`)) this.told.delete(k);
       return this.get(name);
     });
   }
@@ -288,7 +289,7 @@ export class Extensions {
     this.checkRev(name, r, rev);
     this.db.deleteExtension(name);
     rmSync(this.dirOf(name), { recursive: true, force: true });
-    this.told.delete(name);
+    for (const k of this.told.keys()) if (k.endsWith(`:${name}`)) this.told.delete(k);
   }
 
   /**
@@ -296,7 +297,7 @@ export class Extensions {
    * and a sentence for each one that would have but is suspended. A suspended
    * extension gives nothing, and the sentence names the file.
    */
-  useExtensions(project: Project | null, fleet: string): { plugins: string[]; suspended: { name: string; text: string; once: boolean }[] } {
+  useExtensions(project: Project | null, fleet: string, threadId = ""): { plugins: string[]; suspended: { name: string; text: string; once: boolean }[] } {
     const ctx = { fleet, pool: project ? projectPool(project) : null };
     const plugins: string[] = [];
     const suspended: { name: string; text: string; once: boolean }[] = [];
@@ -307,8 +308,8 @@ export class Extensions {
       if (info.state === "suspended" || (info.state === "invalid" && r.approvedHash)) {
         const text = `The extension ${r.name} is suspended and gives this session nothing: ${info.reason}. A person must approve it again (\`covey admin extension approve ${r.name}\` in the covey chat).`;
         const key = `${info.state}:${info.hash}:${info.reason}`;
-        const once = this.told.get(r.name) !== key;
-        this.told.set(r.name, key);
+        const once = this.told.get(`${threadId}:${r.name}`) !== key;
+        this.told.set(`${threadId}:${r.name}`, key);
         if (once) this.log(`extension ${r.name} suspended: ${info.reason}`);
         suspended.push({ name: r.name, text, once });
       }
@@ -326,13 +327,25 @@ export class Extensions {
     const skills = [...read.files.keys()].filter((f) => f.startsWith("skills/"));
     if (!skills.length) return null;
     const dir = join(this.root, ".plugins", `${name}-${read.hash.slice(0, 16)}`);
-    if (existsSync(join(dir, ".claude-plugin", "plugin.json"))) return dir;
+    // What the plugin must hold, byte for byte: the bytes hashed a moment ago.
+    const want = new Map<string, Buffer>([[PLUGIN_JSON, Buffer.from(JSON.stringify({ name: `ext-${name}`, version: "0.0.0", description: `The skills of the covey extension ${name}.` }))]]);
+    for (const f of skills) want.set(f, read.files.get(f)!);
+    // A built copy is reused only when it is exactly that. It lies in the same
+    // tree as the extension and the same user can write to it, so a copy that
+    // was edited, or that holds one file more, is thrown away and built again.
+    if (this.holds(dir, want)) return dir;
     const tmp = `${dir}.tmp-${process.pid}`;
     rmSync(tmp, { recursive: true, force: true });
-    const put = (rel: string, data: Buffer | string) => { mkdirSync(dirname(join(tmp, rel)), { recursive: true }); writeFileSync(join(tmp, rel), data); };
-    put(".claude-plugin/plugin.json", JSON.stringify({ name: `ext-${name}`, version: "0.0.0", description: `The skills of the covey extension ${name}.` }));
-    for (const f of skills) put(f, read.files.get(f)!);
-    try { renameSync(tmp, dir); } catch { rmSync(tmp, { recursive: true, force: true }); if (!existsSync(dir)) return null; }
+    for (const [rel, data] of want) { mkdirSync(dirname(join(tmp, rel)), { recursive: true }); writeFileSync(join(tmp, rel), data); }
+    rmSync(dir, { recursive: true, force: true });
+    try { renameSync(tmp, dir); } catch { rmSync(tmp, { recursive: true, force: true }); return null; }
     return dir;
+  }
+
+  /** Whether `dir` holds exactly these files with exactly these bytes. */
+  private holds(dir: string, want: Map<string, Buffer>): boolean {
+    const have = readExtensionFiles(dir);
+    if ("error" in have || have.files.size !== want.size) return false;
+    return [...want].every(([f, b]) => have.files.get(f)?.equals(b));
   }
 }
