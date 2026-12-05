@@ -37,9 +37,21 @@ export function routeIsDue(route: AskRoute | undefined, nowMs: number): boolean 
   return !!route && route.state === "supervisor" && nowMs - Date.parse(route.at) >= ROUTE_ESCALATE_MS;
 }
 
-function describeInput(input: unknown): string {
+/** The most characters of a tool's input that the supervisor's turn shows. */
+export const ASK_INPUT_CHARS = 8000;
+
+/**
+ * The input of the tool, as the supervisor reads it. The supervisor allows or
+ * denies on these words, so an input that is too long is never cut in silence:
+ * a command can hide its harmful part after a long harmless start.
+ */
+function describeInput(input: unknown): string[] {
   const text = JSON.stringify(input) ?? "";
-  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+  if (text.length <= ASK_INPUT_CHARS) return [`Input: ${text}`];
+  return [
+    `Input: ${text.slice(0, ASK_INPUT_CHARS)}…`,
+    `The input has ${text.length} characters, and this turn shows the first ${ASK_INPUT_CHARS}. Do not allow what you did not read: deny it, or let the reader decide.`,
+  ];
 }
 
 /** The turn the supervisor reads. It says what was asked and how to answer. */
@@ -57,7 +69,7 @@ export function askTurnText(member: Thread, item: AskItem): string {
       `  covey answer ${member.id.slice(0, 8)} ${id} --choice "<label>" | --text "<words>" ...`);
   } else {
     lines.push(`covey ask: ${who}, which you spawned, asks permission and waits.`, "",
-      `Tool: ${item.toolName}`, `What: ${item.summary}`, `Input: ${describeInput(item.input)}`, "",
+      `Tool: ${item.toolName}`, `What: ${item.summary}`, ...describeInput(item.input), "",
       "Decide with:", `  covey answer ${member.id.slice(0, 8)} ${id} --allow | --deny [--message "<why>"]`);
   }
   lines.push("",

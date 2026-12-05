@@ -1371,6 +1371,18 @@ export function threadAwaitsSupervisor(t: Thread): boolean {
 }
 
 /**
+ * The status that a client paints for a thread. A request for the reader
+ * makes it `waiting`. A request that the supervisor holds makes it `running`,
+ * because the reader has nothing to do (#54). Every dot, label and count reads
+ * this function, so that no client calls a quiet row loud.
+ */
+export function threadShownStatus(t: Thread): SessionStatus {
+  if (t.pendingApprovals > 0) return "waiting";
+  if (t.status === "waiting" && threadAwaitsSupervisor(t)) return "running";
+  return t.status;
+}
+
+/**
  * True when a client should leave this thread off the screen.
  *
  * `showHidden` is the reader's own switch — a device preference like the theme,

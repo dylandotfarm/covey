@@ -67,7 +67,7 @@ import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
 import { askTurnText, escalatedNote, escalatedTurnText, routeIsDue, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
-import { SETUP_TURN, claudeReady, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
+import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
 export class EngineError extends Error {
   constructor(public code: string, message: string) { super(message); }
@@ -5260,6 +5260,14 @@ export class Engine {
     const fired: string[] = [];
     for (const r of rows) {
       const item = JSON.parse(r.json) as AskItem;
+      // A request that no live session holds can never be answered: the
+      // daemon restarted under it. It expires and says nothing, because an
+      // escalation would give the reader a request that refuses every answer.
+      if (!this.sessions.get(item.threadId)?.pendingItem(item.requestId)) {
+        this.upsertItem({ ...item, status: "expired", updatedAt: new Date().toISOString() } as AskItem);
+        this.recountPending(item.threadId);
+        continue;
+      }
       const sup = this.db.getThread(item.route!.to);
       const gone = !sup || sup.archivedAt || sup.movedTo;
       if (gone) this.escalateAsk(item.threadId, item.id, "its supervisor is gone");
@@ -5289,7 +5297,8 @@ export class Engine {
         ...(project.kind ? { kind: project.kind } : {}),
         ...(project.localId ? { localId: project.localId } : {}),
         ...(project.baseBranch ? { baseBranch: project.baseBranch } : {}),
-        remoteUrl: project.remoteUrl ?? (isGitRepo(project.workspaceRoot) ? await remoteUrl(project.workspaceRoot) : null),
+        // The export goes to another machine, and a credential in the URL never does (#258).
+        remoteUrl: cleanRemote({ remoteUrl: project.remoteUrl ?? (isGitRepo(project.workspaceRoot) ? await remoteUrl(project.workspaceRoot) : null), repositoryIdentity: project.repositoryIdentity }),
       },
       thread, items: this.db.allItems(threadId), transcripts,
     };

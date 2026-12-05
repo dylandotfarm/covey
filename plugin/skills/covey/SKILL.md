@@ -610,7 +610,7 @@ retire a machine, move its threads, then delete its project with
 machine where it started: a laptop that sleeps makes a chat that wakes late.
 The move carries the conversation and the chat's files to `box`, where covey
 makes the chat project and `box`'s own daemon gives the new session its own
-admin key. Then `dylan`'s copy of the chat is deleted, with its transcript.
+admin key. Then the copy of the chat on this machine is deleted, with its transcript.
 The files stay on disk in the old directory, as for any deleted local project.
 Three things hold:
 

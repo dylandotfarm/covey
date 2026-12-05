@@ -3,7 +3,7 @@ import { Box, Text } from "ink";
 import { modelLabel, type MachineUpdate, type Project, type Thread } from "@covey/protocol";
 import type { AppState, MachineState, PoolMember, SidebarRow, ThreadTally } from "../store.js";
 import { liveThreads, byRecency, tallyThreads, permissionModeLabel, projectGroups, fleetMachines, fleetsOf, machineLabel } from "../store.js";
-import { threadIsHidden } from "@covey/protocol";
+import { threadIsHidden, threadShownStatus } from "@covey/protocol";
 import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
 import { buildLine, buildSkew } from "../build.js";
@@ -270,7 +270,7 @@ const DIFF_W = 12;
 const TIME_W = 5;
 
 function ThreadLine({ t, width, tick }: { t: Thread; width: number; tick: number }) {
-  const st = t.pendingApprovals > 0 ? "waiting" : t.status;
+  const st = threadShownStatus(t);
   const label = st === "idle" ? "" : st === "starting" ? "running" : st;
   const d = t.latestTurn?.diff;
   const diff = d && !d.unavailable && d.files.length > 0 ? `+${d.additions} −${d.deletions}` : "";

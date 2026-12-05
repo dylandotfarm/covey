@@ -6,7 +6,7 @@ import type { SidebarCell } from "../sidebar.js";
 import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
 import { hyperlinksEnabled, osc8, webUrl } from "../links.js";
-import { runMemberStateLabel, runState, tallyRun, threadOnLimit, threadOnTimer, threadReviewing, type Thread } from "@covey/protocol";
+import { runMemberStateLabel, runState, tallyRun, threadOnLimit, threadOnTimer, threadReviewing, threadShownStatus, type Thread } from "@covey/protocol";
 import { buildSkew } from "../build.js";
 import { PanelRows } from "./PanelRows.js";
 import type { PanelCell } from "../panelRows.js";
@@ -146,7 +146,7 @@ export const LIMIT_MARK = "◍";
  * cleared when the reader opens the thread.
  */
 export function threadMark(t: Thread, attention: "approval" | "done" | "error" | undefined, pulse: boolean): { glyph: string; color: string } {
-  const st = t.pendingApprovals > 0 ? "waiting" : t.status;
+  const st = threadShownStatus(t);
   if (attention === "error") return { glyph: "✗", color: T.danger };
   if (st !== "idle" || attention === "approval") return { glyph: "●", color: statusColor(st, pulse) };
   if (threadReviewing(t) > 0) return { glyph: REVIEW_MARK, color: T.awaiting };

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import type { RpcMethodName, DecisionSettings, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow, PanelView } from "@covey/protocol";
-import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
+import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, threadShownStatus, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
 import { DEFAULT_FLEET, MachineClient, chatOpenError, moveChat, planChatMove, type ChatCall, type ChatMovePlan, type ChatSide, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
@@ -3304,8 +3304,9 @@ export function tallyThreads(threads: Iterable<Thread>): ThreadTally {
   const t: ThreadTally = { total: 0, running: 0, waiting: 0, idle: 0, queued: 0, additions: 0, deletions: 0, files: 0 };
   for (const th of threads) {
     t.total++;
-    if (th.pendingApprovals > 0 || th.status === "waiting") t.waiting++;
-    else if (th.status === "running" || th.status === "starting") t.running++;
+    const shown = threadShownStatus(th);
+    if (shown === "waiting") t.waiting++;
+    else if (shown === "running" || shown === "starting") t.running++;
     else t.idle++;
     t.queued += th.queuedTurns;
     const d = th.latestTurn?.diff;
@@ -3652,8 +3653,8 @@ export function sidebarRows(s: AppState): SidebarRow[] {
         const m = s.machines.get(k)!;
         for (const run of m.runs.values()) { fbusy ||= runIsBusy(run); fwaiting ||= runNeedsPerson(s, run); }
         for (const t of liveThreads(m, undefined, s.showHidden)) {
-          fbusy ||= t.status === "running" || t.status === "starting";
-          fwaiting ||= t.status === "waiting" || t.pendingApprovals > 0;
+          fbusy ||= t.status === "running" || t.status === "starting" || threadShownStatus(t) === "running";
+          fwaiting ||= threadShownStatus(t) === "waiting";
         }
       }
       rows.push({ key: `f:${fleetKey(fleet)}`, kind: "fleet", machine: "", fleet, busy: fbusy, waiting: fwaiting, count: live.length, machineCount: keys.length, depth: 0 });
@@ -3693,8 +3694,8 @@ export function sidebarRows(s: AppState): SidebarRow[] {
         for (const run of runs) for (const mem of run.members) if (!mem.threadId && !isFinalMemberState(mem.state)) count++;
         for (const t of liveThreads(m, x.projectId, s.showHidden)) {
           count++;
-          busy ||= t.status === "running" || t.status === "starting";
-          waiting ||= t.status === "waiting" || t.pendingApprovals > 0;
+          busy ||= t.status === "running" || t.status === "starting" || threadShownStatus(t) === "running";
+          waiting ||= threadShownStatus(t) === "waiting";
           if (!inRun.has(`${x.machine}:${t.id}`)) owned.push({ machine: x.machine, projectId: x.projectId, t });
         }
       }
@@ -3853,8 +3854,8 @@ export function sidebarRows(s: AppState): SidebarRow[] {
           const m = s.machines.get(x.machine)!;
           for (const r of runsOf.get(`${x.machine}:${x.projectId}`) ?? []) { abusy ||= runIsBusy(r.run); awaiting ||= runNeedsPerson(s, r.run); }
           for (const t of liveThreads(m, x.projectId, s.showHidden)) {
-            abusy ||= t.status === "running" || t.status === "starting";
-            awaiting ||= t.status === "waiting" || t.pendingApprovals > 0;
+            abusy ||= t.status === "running" || t.status === "starting" || threadShownStatus(t) === "running";
+            awaiting ||= threadShownStatus(t) === "waiting";
           }
         }
       }
