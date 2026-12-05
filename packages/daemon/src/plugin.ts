@@ -134,10 +134,19 @@ A delete, a move that takes a thread off its machine, and a move of this chat it
  * repository, the directory for a local project, and the admin tier for the
  * covey chat.
  */
-export function preambleFor(project: Pick<Project, "kind" | "localId">): string {
+export function preambleFor(project: Pick<Project, "kind" | "localId">, forge: "github" | "local" = "github"): string {
   if (isChatProject(project)) return COVEY_CHAT_PREAMBLE;
-  return project.kind === "local" ? COVEY_LOCAL_PREAMBLE : COVEY_PREAMBLE;
+  if (project.kind === "local") return COVEY_LOCAL_PREAMBLE;
+  return forge === "local" ? `${COVEY_PREAMBLE}\n\n${COVEY_NO_FORGE_NOTE}` : COVEY_PREAMBLE;
 }
+
+/**
+ * What a session of a project with a repository and no forge is told beside
+ * the loop. The loop is the same; only the tool changes. Keep it short: it
+ * rides on every turn. The skill's *A project with no forge* section is the
+ * long form.
+ */
+export const COVEY_NO_FORGE_NOTE = `This project has a git repository and no forge: its remote is a directory on a disk, so there is no GitHub, no \`gh\` login and no checks. Use \`covey pr open\` and the rest of the loop as the skill says, and do not run \`gh\`. A pull request here is a record in the repository's git directory, \`covey pr open\` refuses a branch with no commit, and a merge is a \`git merge\` into the base branch. There are no issues; do not run \`covey issue take\`.`;
 
 /**
  * The note for an agent that takes no plugin (#250): an ACP agent such as

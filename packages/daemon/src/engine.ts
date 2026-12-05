@@ -41,7 +41,7 @@ import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT
 import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
-import { builtinGithubPreset } from "./integrate/builtin.js";
+import { builtinPreset } from "./integrate/builtin.js";
 import { presetForge, type Preset } from "./integrate/preset.js";
 import { runForgeTest } from "./forgeTest.js";
 import { forgeKind, UploadRefused, type CommentEntry, type Forge, type ForgeKind, type ForgeOptions } from "./integrate/forge.js";
@@ -51,7 +51,7 @@ import { buildQueue } from "./integrate/queue.js";
 import { findingFor } from "./integrate/audit.js";
 import { mergeMember } from "./integrate/merge.js";
 import { unwrapMarkdown } from "./integrate/reflow.js";
-import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
+import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, noChecksSettled, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
@@ -1400,37 +1400,7 @@ export class Engine {
         this.db.putProject(p);
         return this.emitShell({ kind: "project.upserted", project: p });
       }
-      case "project.update": {
-        const p = this.db.getProject(cmd.projectId);
-        if (!p) throw new EngineError("not_found", "project not found");
-        if (cmd.title !== undefined) p.title = cmd.title;
-        if (cmd.defaultModel !== undefined) p.defaultModel = cmd.defaultModel;
-        if (cmd.baseBranch !== undefined) {
-          const base = cmd.baseBranch?.trim() || null;
-          // A local project has no remote, so it has no branch to work from.
-          // Refuse by name rather than record a base nothing reads.
-          if (p.kind === "local" && base !== null) throw new EngineError("unsupported", `${p.title} is a local project: it has no repository, so it has no base branch`);
-          // Two projects of one repository on one base are one row in the
-          // sidebar, and a new thread could land on either. Refuse the move
-          // and name the project that already holds the base.
-          const clash = p.repositoryIdentity !== null && this.db.listProjects().find((q) => q.id !== p.id && q.repositoryIdentity === p.repositoryIdentity && (q.baseBranch ?? null) === base);
-          if (clash) throw new EngineError("exists", `${clash.title} already works from ${base ?? "the remote's default branch"}`);
-          if (base !== null) {
-            if (!(await isBranchName(base))) throw new EngineError("no_branch", `${base} is not a branch name`);
-            // Fetch it first: the branch may be newer than the last fetch. A
-            // fetch that fails leaves the check to what is here.
-            if (isGitRepo(p.workspaceRoot)) await fetchBranch(p.workspaceRoot, base);
-            if (!isGitRepo(p.workspaceRoot) || !(await baseBranchRef(p.workspaceRoot, base))) throw new EngineError("no_branch", `${p.repositoryIdentity ?? p.title} has no branch ${base}`);
-            p.baseBranch = base;
-          } else {
-            delete p.baseBranch;
-          }
-        }
-        p.updatedAt = now;
-        this.db.putProject(p);
-        if (cmd.defaultModel !== undefined) await this.followModels(this.db.listThreads().filter((t) => t.projectId === p.id).map((t) => t.id));
-        return this.emitShell({ kind: "project.upserted", project: p });
-      }
+      case "project.update": return this.updateProject(cmd, now);
       case "project.archive": {
         const p = this.db.getProject(cmd.projectId);
         if (!p) throw new EngineError("not_found", "project not found");
@@ -1587,7 +1557,7 @@ export class Engine {
         if (!p) throw new EngineError("not_found", "project not found");
         const host = this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot });
         const facts = await host.pullRequestByNumber(cmd.number);
-        if (!facts) throw new EngineError("not_found", `pull request #${cmd.number} was not found; gh may be logged out, or the number is wrong`);
+        if (!facts) throw new EngineError("not_found", `pull request #${cmd.number} was not found; ${this.forgeKindOf(p) === "github" ? "gh may be logged out, or " : ""}the number may be wrong`);
         t.pullRequest = { number: facts.number, url: facts.url, branch: facts.headRefName, base: facts.baseRefName, openedAt: now };
         this.startWatch(t, facts.number, { maxRounds: cmd.maxRounds, merge: cmd.merge, mergeMethod: cmd.mergeMethod });
         return this.putThreadAndEmit(t);
@@ -2086,11 +2056,47 @@ export class Engine {
     return ((await defaultBranchRef(cwd)) ?? "main").replace(/^origin\//, "");
   }
 
+  /** `project.update`: the title, the model, the base branch and the settings of a project. */
+  private async updateProject(cmd: Extract<Command, { type: "project.update" }>, now: string): Promise<number> {
+    const p = this.db.getProject(cmd.projectId);
+    if (!p) throw new EngineError("not_found", "project not found");
+    if (cmd.title !== undefined) p.title = cmd.title;
+    if (cmd.defaultModel !== undefined) p.defaultModel = cmd.defaultModel;
+    if (cmd.noChecksReady !== undefined) {
+      if (p.kind === "local") throw new EngineError("unsupported", `${p.title} is a local project: it has no pull request, so it has no checks`);
+      if (cmd.noChecksReady) p.noChecksReady = true; else delete p.noChecksReady;
+    }
+    if (cmd.baseBranch !== undefined) {
+      const base = cmd.baseBranch?.trim() || null;
+      // A local project has no remote, so it has no branch to work from.
+      // Refuse by name rather than record a base nothing reads.
+      if (p.kind === "local" && base !== null) throw new EngineError("unsupported", `${p.title} is a local project: it has no repository, so it has no base branch`);
+      // Two projects of one repository on one base are one row in the
+      // sidebar, and a new thread could land on either. Refuse the move
+      // and name the project that already holds the base.
+      const clash = p.repositoryIdentity !== null && this.db.listProjects().find((q) => q.id !== p.id && q.repositoryIdentity === p.repositoryIdentity && (q.baseBranch ?? null) === base);
+      if (clash) throw new EngineError("exists", `${clash.title} already works from ${base ?? "the remote's default branch"}`);
+      if (base !== null) {
+        if (!(await isBranchName(base))) throw new EngineError("no_branch", `${base} is not a branch name`);
+        // Fetch it first: the branch may be newer than the last fetch. A
+        // fetch that fails leaves the check to what is here.
+        if (isGitRepo(p.workspaceRoot)) await fetchBranch(p.workspaceRoot, base);
+        if (!isGitRepo(p.workspaceRoot) || !(await baseBranchRef(p.workspaceRoot, base))) throw new EngineError("no_branch", `${p.repositoryIdentity ?? p.title} has no branch ${base}`);
+        p.baseBranch = base;
+      } else {
+        delete p.baseBranch;
+      }
+    }
+    p.updatedAt = now;
+    this.db.putProject(p);
+    if (cmd.defaultModel !== undefined) await this.followModels(this.db.listThreads().filter((t) => t.projectId === p.id).map((t) => t.id));
+    return this.emitShell({ kind: "project.upserted", project: p });
+  }
+
   /** A project's forge, in a checkout: the real one, or the fake a test
    *  handed in. This is the one place the engine picks a forge (#251). */
   private forgeFor(p: Project, options: ForgeOptions): Forge {
-    const kind = forgeKind(p);
-    if (this.opts.forge) return this.opts.forge(kind, options);
+    if (this.opts.forge) return this.opts.forge(forgeKind(p), options);
     return presetForge(options, this.presetFor(p));
   }
 
@@ -2102,9 +2108,14 @@ export class Engine {
    * served another one in silence.
    */
   presetFor(p: Project): Preset {
-    return this.extensions.forgePreset(p, fleetOf(this.machine.settings.fleet)) ?? (this.builtinPreset ??= builtinGithubPreset());
+    return this.extensions.forgePreset(p, fleetOf(this.machine.settings.fleet)) ?? this.builtins[forgeKind(p)] ?? (this.builtins[forgeKind(p)] = builtinPreset(forgeKind(p)));
   }
-  private builtinPreset: Preset | null = null;
+  private builtins: Partial<Record<ForgeKind, Preset>> = {};
+
+  /** The kind of a project's forge as the loop uses it: its preset's, so a project's own extension decides. */
+  forgeKindOf(p: Project): ForgeKind {
+    return this.opts.forge ? this.opts.forge(forgeKind(p), { cwd: p.workspaceRoot }).kind : this.presetFor(p).kind;
+  }
 
   /**
    * `covey forge test` (#251): try the forge of a thread's project. The
@@ -2449,6 +2460,7 @@ export class Engine {
     const brief = reviewBrief({
       number: r.number, url: r.url, title: r.title, branch: r.branch, base: r.base,
       authorThreadId: author.id, seat: { index: r.index, of: r.of }, issue: author.issue?.number ?? null,
+      forge: this.forgeKindOf(p),
     });
     // A turn, not a note: the brief is the reviewer's instruction, and only a
     // turn starts the session that reads it.
@@ -2674,7 +2686,7 @@ export class Engine {
     const kind = await host.itemKind(number);
     if (!kind) throw new EngineError("not_found", `#${number} is not an issue or a pull request of this project`);
     const item = kind === "pull" ? await host.pullRequestItem(number) : await host.issueItem(number);
-    if (!item) throw new EngineError("gh", `could not read #${number} with gh`);
+    if (!item) throw new EngineError("gh", `could not read #${number} from the forge`);
     return item;
   }
 
@@ -2940,7 +2952,7 @@ export class Engine {
         return;
       }
       if (!facts) {
-        this.recordPoll(t.id, w.number, (x) => { x.error = `pull request #${w.number} could not be read; gh may be logged out on this machine`; x.quiet++; }, nowIso);
+        this.recordPoll(t.id, w.number, (x) => { x.error = `pull request #${w.number} could not be read${this.forgeKindOf(p) === "github" ? "; gh may be logged out on this machine" : ""}`; x.quiet++; }, nowIso);
         return;
       }
       // The base head, under either policy. Under `auto` staleness stands
@@ -2973,7 +2985,8 @@ export class Engine {
           this.opts.log?.(`watch repaired the review thread=${fresh.id.slice(0, 8)} pr=#${live.number} from the pull request`);
         }
       }
-      const { events, cursor } = news(facts, lineComments, live.cursor, nowIso, { merge: live.merge, base, role, review: live.review, self: fresh.id });
+      const noChecksGraceMs = this.forgeKindOf(p) === "local" ? 0 : undefined;
+      const { events, cursor } = news(facts, lineComments, live.cursor, nowIso, { merge: live.merge, base, role, review: live.review, self: fresh.id, noChecksGraceMs });
       live.cursor = cursor;
       live.polledAt = nowIso;
       live.error = null;
@@ -2986,7 +2999,7 @@ export class Engine {
       // The review is the one condition here that GitHub knows nothing about,
       // so it is handed in. A `reviewer` watch carries none: a reviewer never
       // merges, and the readiness of the change is the author's row to hold.
-      const ready = mergeReadiness(facts, base, live.review);
+      const ready = mergeReadiness(facts, base, live.review, { noChecksReady: p.noChecksReady === true && noChecksSettled(live.cursor, nowIso, noChecksGraceMs) });
       const wasReady = live.readiness?.ready === true;
       live.readiness = ready;
       await this.deliverPoll({ fresh, live, facts, events, ready, wasReady, role, p, nowIso, cwd: t.worktreePath ?? p.workspaceRoot });
@@ -3091,6 +3104,7 @@ export class Engine {
       branch: fresh.pullRequest?.branch ?? fresh.reviewOf?.branch ?? fresh.branch ?? "",
       rounds: live.rounds, maxRounds: live.maxRounds, merge: live.merge,
       role, review: live.review, base: fresh.reviewOf?.base ?? facts.baseRefName,
+      noChecksReady: r.p.noChecksReady === true, forge: this.forgeKindOf(r.p),
     };
     s.ctx = ctx;
     const end = events.find(endsWatch);
@@ -4221,11 +4235,11 @@ export class Engine {
    */
   private sessionPlugins(t: Thread, p: Project, takesPlugins: boolean): { plugins?: string[]; systemPromptAppend?: string } {
     const own = this.opts.plugins ?? [];
-    if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preambleFor(p), own) } : {};
+    if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preambleFor(p, this.forgeKindOf(p)), own) } : {};
     const ext = this.extensions.useExtensions(p, fleetOf(this.machine.settings.fleet), t.id);
     for (const s of ext.suspended) if (s.once) this.note(t.id, "warning", s.text);
     const plugins = [...own, ...ext.plugins];
-    return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preambleFor(p) } : {}) };
+    return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preambleFor(p, this.forgeKindOf(p)) } : {}) };
   }
 
   private async startSession(t: Thread, live: AgentSession | undefined): Promise<AgentSession> {

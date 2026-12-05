@@ -22,15 +22,29 @@ import type { BaseHead, GitHubIssue, GitHubPullRequest, MemberDiff, Project, Run
 import type { OwnerPlan } from "./attach.js";
 
 /** The forges covey can speak to. */
-export type ForgeKind = "github";
+export type ForgeKind = "github" | "local";
+
+/** The forge kinds a manifest may name. */
+export const FORGE_KINDS: readonly ForgeKind[] = ["github", "local"];
+
+/**
+ * True for a remote that is a place on a disk: `/srv/repo.git`, `../repo`,
+ * `~/repo` or `file:///srv/repo`. Such a repository has no forge behind it.
+ */
+export function isPathRemote(url: string | undefined): boolean {
+  const u = (url ?? "").trim();
+  return /^(\/|\.\.?\/|~\/|file:\/\/)/.test(u) || /^[A-Za-z]:[\\/]/.test(u);
+}
 
 /**
  * Which forge a project's loop speaks to. The one place that decides, so a
- * second forge adds its answer here and nowhere else. Every repository is
- * GitHub's today, which is what covey assumed before there was a choice.
+ * second forge adds its answer here and nowhere else. A repository whose
+ * remote is a path on a disk has no forge: its loop is git alone (`local`).
+ * Every other repository is GitHub's, which is what covey assumed before
+ * there was a choice.
  */
-export function forgeKind(_project: Pick<Project, "kind" | "remoteUrl" | "repositoryIdentity">): ForgeKind {
-  return "github";
+export function forgeKind(project: Pick<Project, "kind" | "remoteUrl" | "repositoryIdentity">): ForgeKind {
+  return project.kind !== "local" && isPathRemote(project.remoteUrl) ? "local" : "github";
 }
 
 /** The raw shape of one entry of `gh pr view --json statusCheckRollup`. */

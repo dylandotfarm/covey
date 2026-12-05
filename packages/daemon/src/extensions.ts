@@ -33,7 +33,7 @@ import {
   type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type PanelView, type Project, type ReferenceForm, type SourceInfo,
 } from "@covey/protocol";
 import { EngineError } from "./engine.js";
-import type { ForgeKind } from "./integrate/forge.js";
+import { FORGE_KINDS, type ForgeKind } from "./integrate/forge.js";
 import type { Preset } from "./integrate/preset.js";
 import { isVerb, VERB_NAMES, WRITE_VERBS, type VerbName } from "./integrate/verbs.js";
 import type { Db } from "./db.js";
@@ -143,7 +143,7 @@ export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): For
   if (raw === undefined) return null;
   const o = raw as { kind?: unknown; verbs?: unknown };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `"forge" in ${EXTENSION_MANIFEST} must hold one object` };
-  if (o.kind !== undefined && o.kind !== "github") return { error: `"forge.kind" is ${JSON.stringify(o.kind)}, and this covey speaks the forge kind "github" only` };
+  if (o.kind !== undefined && !FORGE_KINDS.includes(o.kind as ForgeKind)) return { error: `"forge.kind" is ${JSON.stringify(o.kind)}, and this covey speaks the forge kinds ${FORGE_KINDS.map((k) => `"${k}"`).join(" and ")}` };
   if (!o.verbs || typeof o.verbs !== "object" || Array.isArray(o.verbs)) return { error: `"forge.verbs" in ${EXTENSION_MANIFEST} must map each verb to its command` };
   const verbs: Partial<Record<VerbName, string[]>> = {};
   for (const [verb, argv] of Object.entries(o.verbs)) {
@@ -154,7 +154,7 @@ export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): For
     }
     verbs[verb] = argv as string[];
   }
-  return { kind: "github", verbs };
+  return { kind: (o.kind as ForgeKind | undefined) ?? "github", verbs };
 }
 
 /** Read `covey-extension.json`, or say what is wrong with it. */
@@ -601,15 +601,15 @@ export class Extensions {
     }
     if (!best) return null;
     const { r, info, read } = best;
-    if (info.state !== "approved") return { name: r.name, source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} is ${info.state}${info.reason ? `: ${info.reason}` : ""}; a person must approve it (\`covey admin extension approve ${r.name}\` in the covey chat)` };
+    if (info.state !== "approved") return { name: r.name, kind: "github", source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} is ${info.state}${info.reason ? `: ${info.reason}` : ""}; a person must approve it (\`covey admin extension approve ${r.name}\` in the covey chat)` };
     const manifest = readManifest(r.name, read.files);
     if ("error" in manifest || !manifest.forge) return null;
     const want = new Map(read.files);
     const dir = this.materialise(join(this.root, ".runs", `${r.name}-${read.hash.slice(0, 16)}`), want);
-    if (!dir) return { name: r.name, source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} could not be prepared to run` };
+    if (!dir) return { name: r.name, kind: "github", source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} could not be prepared to run` };
     const verbs: Preset["verbs"] = {};
     for (const [verb, argv] of Object.entries(manifest.forge.verbs) as [VerbName, string[]][]) verbs[verb] = argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a));
-    return { name: r.name, source: "extension", verbs, env: this.commandEnv(r.name) };
+    return { name: r.name, kind: manifest.forge.kind, source: "extension", verbs, env: this.commandEnv(r.name) };
   }
 
   /**
