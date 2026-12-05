@@ -122,6 +122,12 @@ export interface MachineInfo {
    * built before the field.
    */
   extensions?: ExtensionSummary[];
+  /**
+   * Whether the machine secret that `settings.decisions.secret` names holds a
+   * value (#206). A boolean, so a client can say "key set" and never sees a
+   * value. Absent on a daemon built before the field.
+   */
+  decisionKeySet?: boolean;
 }
 
 /** What a client needs of one extension to compare machines. */
@@ -244,6 +250,32 @@ export interface BuildInfo {
 }
 
 /**
+ * The APIs a decision model may speak (#206). The first four are *decision*
+ * APIs: a state and typed questions go in, typed answers come out (TypeSafe's
+ * Jev is one). The last two are chat APIs, which the daemon asks the same
+ * questions and reads a constrained JSON answer from. One adapter in the
+ * daemon for each.
+ */
+export const DECISION_PROVIDERS = ["typesafe", "aimlapi", "openrouter", "cloudflare", "openai", "anthropic"] as const;
+export type DecisionProvider = (typeof DECISION_PROVIDERS)[number];
+
+/**
+ * The small model of #206, set like any model: a provider, a model name and the
+ * name of a secret that holds the key. The key itself is a machine secret and
+ * never part of this record.
+ */
+export interface DecisionSettings {
+  provider: DecisionProvider;
+  /** The base URL of the API, without the path. */
+  baseUrl: string;
+  model: string;
+  /** The name of the machine secret that holds the API key. */
+  secret: string;
+  /** One switch for each decision. Off unless it is `true`. */
+  behind: boolean;
+}
+
+/**
  * Defaults that belong to the *machine*, not to the client: they hold no matter
  * which TUI opens a thread there, and survive a daemon restart (they live in
  * `daemon.json`). `null` means "no opinion" — fall back to the project's
@@ -291,6 +323,11 @@ export interface MachineSettings {
    * Off, the merge arrives as a turn and the thread stays on the screen.
    */
   archiveOnMerge?: boolean | null;
+  /**
+   * The small model that makes mechanical watch decisions (#206). Absent or
+   * `null` means off: a machine that sets none behaves as covey always did.
+   */
+  decisions?: DecisionSettings | null;
   /**
    * Which fleet this machine belongs to. Absent or `null` means the default
    * fleet, `DEFAULT_FLEET`.
@@ -3049,6 +3086,8 @@ export type Command =
       webEnabled?: boolean | null;
       /** Archive a thread when its pull request merges; `false` turns it off. */
       archiveOnMerge?: boolean | null;
+      /** The decision model (#206). The fields given are changed, the others stay; `null` clears all. */
+      decisions?: Partial<DecisionSettings> | null;
       /** Which fleet this machine belongs to; `null` or the default name puts it back in the default fleet. */
       fleet?: string | null;
       /** Listen on these addresses from now on: `loopback`, `tailnet`, `all`, or one address. */

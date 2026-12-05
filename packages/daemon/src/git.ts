@@ -8,7 +8,7 @@ import type { GitProtocol } from "./repos.js";
 const run = promisify(execFile);
 
 /** Like `git()`, but keeps git's own complaint so it can be shown to the user. */
-async function gitTry(cwd: string, args: string[], timeout = 10_000, env?: NodeJS.ProcessEnv): Promise<{ ok: true; out: string } | { ok: false; err: string }> {
+export async function gitTry(cwd: string, args: string[], timeout = 10_000, env?: NodeJS.ProcessEnv): Promise<{ ok: true; out: string } | { ok: false; err: string }> {
   try {
     const { stdout } = await run("git", args, { cwd, timeout, ...(env ? { env } : {}) });
     return { ok: true, out: stdout.trim() };
@@ -41,7 +41,7 @@ export function gitComplaint(stderr: string): string {
  * wait into an answer: git says which credential it wanted, ssh says the key
  * was refused. An `GIT_SSH_COMMAND` the user set stays as they wrote it.
  */
-function remoteEnv(): NodeJS.ProcessEnv {
+export function remoteEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",

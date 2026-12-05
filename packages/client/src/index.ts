@@ -1,3 +1,4 @@
+export { decisionRows, decisionMissing, decisionOnNote, decisionProviderLabel, DECISION_HOSTS, DEFAULT_DECISION_SECRET, type DecisionRow, type DecisionRowId } from "./decisions.js";
 export { MachineClient, TRIES, type ClientEvents, type ClientOptions, type ConnState, type SocketLike, type Dial } from "./client.js";
 export { uuid } from "./uuid.js";
 export { COVEY_COMMANDS, acceptCommand, commandLabel, commandMenu, commandToken, coveyCommand, shellCommand, shellEnd, shellFailed } from "./commands.js";

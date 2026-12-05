@@ -38,7 +38,8 @@ import { ShellRun, shellTurnText } from "./shellRun.js";
 import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
-import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
+import { DECISION_PROVIDERS, type DecisionProvider } from "@covey/protocol";
+import type { DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
 import { builtinPreset } from "./integrate/builtin.js";
@@ -51,8 +52,10 @@ import { buildQueue } from "./integrate/queue.js";
 import { findingFor } from "./integrate/audit.js";
 import { mergeMember } from "./integrate/merge.js";
 import { unwrapMarkdown } from "./integrate/reflow.js";
-import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, noChecksSettled, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
+import { attemptBehind } from "./behind.js";
+import { decisionReady } from "./decide.js";
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
+import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, noChecksSettled, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
 import { EventBus, draft, type ActionCall, type ActionOutcome, type EventDraft } from "./events.js";
@@ -122,6 +125,8 @@ const EXPIRY_MARGIN_MS = 5 * 60_000;
 const EXPIRED_NOTE = "This thread's session held an access token that is about to expire, and a resumed session cannot refresh one, so covey stopped it before it failed.";
 
 export interface EngineOptions {
+  /** The `fetch` the decision model is asked through (#206). A test hands in a stand-in. */
+  decisionFetch?: typeof fetch;
   /** The agent that does the work (#246). With none, the engine builds the
    *  Claude Code backend from `spawn`. */
   backend?: AgentBackend;
@@ -352,6 +357,32 @@ export class Engine {
     // machine's memory. So say it once now, and again whenever it changes.
     this.publishSessionBudget();
     this.publishExtensions(false);
+    this.refreshDecisionKey();
+  }
+
+  /** What changes once settings are written: the limits apply, and the key indicator follows the name. */
+  private afterSettings() {
+    this.publishSessionBudget();
+    this.sweepSessions();
+    this.refreshDecisionKey();
+  }
+
+  /**
+   * The key of the decision model, or `undefined`. The machine's own secret
+   * wins; then the secret of the thread's project, which is where a reader who
+   * works in one project sets it. Never logged, never put in a note.
+   */
+  private decisionKey(name: string, projectId: string): string | undefined {
+    return this.db.secretValues("machine", "")[name] ?? this.db.secretValues("project", projectId)[name];
+  }
+
+  /** Whether the key the decision model names is set on the machine or on any project, for the clients to say so. */
+  private refreshDecisionKey(emit = false) {
+    const name = this.machine.settings.decisions?.secret;
+    const set = !!name && (this.db.secretKeys("machine", "").includes(name) || this.db.listProjects().some((p) => this.db.secretKeys("project", p.id).includes(name)));
+    if (emit && this.machine.decisionKeySet === set) return;
+    this.machine.decisionKeySet = set;
+    if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
   }
 
   /** Where this daemon keeps its clones: what the machine reports, else the default. */
@@ -966,6 +997,7 @@ export class Engine {
    * killing it would throw the turn away — and the thread is told so.
    */
   private refreshSecrets(threadIds: string[]) {
+    this.refreshDecisionKey(true);
     for (const id of threadIds) {
       this.redactors.delete(id);
       if (!this.sessions.has(id)) continue;
@@ -1295,6 +1327,7 @@ export class Engine {
     if (cmd.type !== "machine.setSecrets") return null;
     this.writeSecrets("machine", "", cmd.secrets, new Date().toISOString());
     this.publishExtensions(false);
+    this.refreshDecisionKey();
     return this.emitShell({ kind: "machine.updated", machine: this.machine });
   }
 
@@ -1329,6 +1362,7 @@ export class Engine {
           // On is the default, so only the refusal is written down: a machine
           // that says nothing archives, and `daemon.json` holds `false` alone.
           ...(cmd.archiveOnMerge !== undefined ? { archiveOnMerge: cmd.archiveOnMerge === false ? false : null } : {}),
+          ...(cmd.decisions !== undefined ? { decisions: cmd.decisions === null ? null : mergeDecisions(this.machine.settings.decisions, cmd.decisions) } : {}),
           // The default fleet is where a machine that names none sits, so the
           // default name and `null` write the same thing: nothing.
           ...(cmd.fleet !== undefined ? { fleet: fleetSetting(cmd.fleet) } : {}),
@@ -1340,8 +1374,7 @@ export class Engine {
         if (cmd.defaultModel !== undefined) await this.followModels(this.db.listThreads().map((t) => t.id));
         // A lower limit applies to the sessions already live, not only to the
         // next one: the user asked for less memory now.
-        this.publishSessionBudget();
-        this.sweepSessions();
+        this.afterSettings();
         return this.emitShell({ kind: "machine.updated", machine: this.machine });
       }
       // `machine.fleet` is the name this command had before fleets took the
@@ -3033,6 +3066,39 @@ export class Engine {
   }
 
   /**
+   * The first decision of #206. A `behind` verdict with a clean merge is three
+   * git commands, so when the machine has a decision model and the switch is on
+   * the daemon runs them itself and takes the event out of the batch. Every
+   * other outcome leaves the batch alone, and the turn goes as it always did.
+   * The reader is told either way, in a note.
+   */
+  private async decideBehind(fresh: Thread, role: WatchRole, base: string, events: WatchEvent[]): Promise<void> {
+    const cfg = this.machine.settings.decisions;
+    if (role !== "author" || !cfg?.behind || !decisionReady(cfg)) return;
+    const at = events.findIndex((e) => e.kind === "checks" && e.block?.code === "behind");
+    if (at === -1) return;
+    const key = this.decisionKey(cfg.secret, fresh.projectId);
+    const branch = fresh.pullRequest?.branch ?? fresh.branch ?? "";
+    // A thread that works owns its worktree. The turn is sent as before.
+    if (!key || !fresh.worktreePath || !branch || threadIsBusy(fresh)) return;
+    let out: Awaited<ReturnType<typeof attemptBehind>>;
+    try {
+      out = await attemptBehind({ cwd: fresh.worktreePath, base, branch, cfg, key, ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
+    } catch (e: unknown) {
+      out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed" };
+    }
+    const model = `${cfg.model}`;
+    if (out.kind === "merged") {
+      events.splice(at, 1);
+      this.note(fresh.id, "info", redactKey(`Covey merged ${base} into ${branch} and pushed ${branch} (${out.commits} commit${out.commits === 1 ? "" : "s"} from the base, now at ${out.head}), after ${model} said to. No turn was needed. The checks run again against the new base.`, key));
+      this.opts.log?.(`decision behind merged thread=${fresh.id.slice(0, 8)} head=${out.head}`);
+    } else {
+      this.note(fresh.id, "info", redactKey(`Covey asked ${model} whether to merge ${base} into ${branch} itself, and sends the turn instead: ${out.why}.`, key));
+      this.opts.log?.(`decision behind woke thread=${fresh.id.slice(0, 8)}: ${out.why}`);
+    }
+  }
+
+  /**
    * What a poll found, as events, and what follows each one by the rule table.
    *
    * The poll decided every fact already (`news`, `mergeReadiness`). From here
@@ -3043,6 +3109,7 @@ export class Engine {
    */
   private async deliverPoll(r: PollRun): Promise<void> {
     const { fresh, live, facts, role } = r;
+    await this.decideBehind(fresh, role, facts.baseRefName, r.events);
     const links = [pullLink(facts)];
     const drafts: EventDraft[] = [];
     // A ready pull request is news once, and again for an `auto` watch while it
@@ -5517,4 +5584,21 @@ interface PollShared extends Shared {
 /** Whether a turn of the thread is running or starting: the merge waits for it. */
 function turnRunning(t: Thread): boolean {
   return t.latestTurn?.state === "running" || t.status === "running" || t.status === "starting";
+}
+
+/** A model's `why` may echo what it was sent. The key is never in a note. */
+function redactKey(text: string, key: string): string {
+  return key ? text.split(key).join("[secret]") : text;
+}
+
+/** The decision model after a patch: the fields given change, the rest stay. */
+export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: Partial<DecisionSettings>): DecisionSettings {
+  const base: DecisionSettings = cur ?? { provider: "typesafe", baseUrl: "", model: "", secret: "JEV_API_KEY", behind: false };
+  return {
+    provider: DECISION_PROVIDERS.includes(patch.provider as DecisionProvider) ? patch.provider as DecisionProvider : base.provider,
+    baseUrl: typeof patch.baseUrl === "string" ? patch.baseUrl.trim().replace(/\/+$/, "") : base.baseUrl,
+    model: typeof patch.model === "string" ? patch.model.trim() : base.model,
+    secret: typeof patch.secret === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(patch.secret.trim()) ? patch.secret.trim() : base.secret,
+    behind: typeof patch.behind === "boolean" ? patch.behind : base.behind,
+  };
 }
