@@ -51,7 +51,7 @@ A panel is a command in the manifest that prints `{"title": "…", "rows": [...]
 - The command prints JSON on stdout and nothing else. A non-zero exit is a failure, and the first line of stderr is the reason.
 - A row has a `kind` (`text`, `meter`, `status`, `link`) and only the fields of that kind. One wrong row refuses the whole answer, and covey names it.
 - Print data and never markup. No code of the extension runs in a client.
+- A reference form is `prefix`, `then` (`digits`) and `url` with `{n}`. An action is `id`, `label`, `run` and `timeout`, and takes no arguments in this version.
 - Use no path of one machine. This sample uses `os.tmpdir()` and `os.homedir()`.
 
 Change a file and the approval stops: covey suspends the extension and names the file. Save again and approve again.
-- A reference form is `prefix`, `then` (`digits`) and `url` with `{n}`. An action is `id`, `label`, `run` and `timeout`, and takes no arguments in this version.
