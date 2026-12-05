@@ -696,7 +696,21 @@
   and its key would gate nothing. A delete there is asked *here* (`admin.ask`, which raises
   the approval in the chat and runs nothing), in `describeDestructive`'s words naming the
   machine, and is sent only on a yes. Only the `hello` is bounded, never the work, because a
-  `project create --url` clones. `covey threads --fleet` is how the chat reads the fleet. Change
+  `project create --url` clones. `covey threads --fleet` is how the chat reads the fleet. **A move across machines is the CLI's too** (#258), on the same model:
+  `covey admin thread move <thread> --to <machine> [--project P]` dials the source
+  (this machine, or `--on`) and the destination (`--to`) with the fleet's token, and runs
+  `thread.export`, `thread.import` and `thread.markMoved` itself, as `Store.moveThread`
+  does — no key is shared between daemons, and no daemon dials one. **The destination
+  accepts the request because the CLI holds that fleet's token and the source's own
+  `admin.check` passed here first; the destination's admin key gates nothing**, as for
+  `--on`. The TUI's rules hold: a busy thread is refused before the reader is asked, a
+  destination project in the archive comes back first, and the reader is asked
+  (`admin.ask`) because the thread leaves its machine. **A project is copied and never
+  moved** (`covey admin project copy <project> --to <machine>`): the destination joins
+  the pool by the same `project.create` the reader would send, so nothing is taken
+  away and nobody is asked. Retiring a machine is a thread move per thread and then
+  a `project delete`, which asks. Change `packages/cli/src/adminMove.ts` with the skill.
+  Change
   `packages/cli/src/admin.ts`, `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section
   together.
 - The **first run** (#252) sets a machine up with the reader. `machine.setup` answers a

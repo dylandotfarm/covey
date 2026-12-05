@@ -511,6 +511,10 @@ covey admin thread send <thread> --text "…" | --text-file F
 covey admin thread rename <thread> <title>
 covey admin thread archive|unarchive <thread>
 covey admin thread delete <thread>       asks the reader first
+covey admin thread move <thread> --to <machine> [--project <project there>]
+                                         asks the reader first; the thread leaves its machine
+covey admin project copy <project> --to <machine>
+                                         the other machine joins the project's pool
 covey admin model <model>|default --project P | --thread T | --machine
 covey admin secret set <NAME> --project P | --thread T  --from-env VAR | --stdin
 covey admin secret unset <NAME> --project P | --thread T
@@ -524,7 +528,17 @@ covey setup                              this machine's setup checklist
 
 Put `--on <machine>` on any verb but `machines` to act on another machine of
 the fleet: `covey admin --on box projects`, or `covey admin --on box thread
-create covey --text "…"`.
+create covey --text "…"`. For `thread move` and `project copy`, `--on` names the
+machine the thing is on and `--to` names the machine it goes to.
+
+**A thread moves; a project is copied.** `thread move` refuses a thread that is
+busy, brings the destination project back from the archive first, asks the
+reader, and only then exports, imports and marks the old copy moved. Without
+`--project` the thread lands in the project of the same repository and base on
+that machine, or covey makes one there. `project copy` makes the other machine
+a member of the project's pool and takes nothing away, so it asks nobody. To
+retire a machine, move its threads, then delete its project with
+`project delete`, which asks.
 
 **Set the machine up with the reader.** On a reader's first run, covey writes
 the setup checklist into this conversation and sends a turn that starts
