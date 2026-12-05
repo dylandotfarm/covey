@@ -42,6 +42,7 @@ import {
 } from "@covey/protocol";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
 import { PEER_BUDGET_MS, withToken } from "./threads.js";
+import { copyProject, moveThread, type MoveSide } from "./adminMove.js";
 
 /** The name this command gives at `hello`. The daemon records it on what the chat makes. */
 export const ADMIN_CLIENT = "covey chat";
@@ -68,6 +69,8 @@ export type AdminVerb =
   | { kind: "thread.rename"; thread: string; title: string }
   | { kind: "thread.archive"; thread: string; archived: boolean }
   | { kind: "thread.delete"; thread: string }
+  | { kind: "thread.move"; thread: string; to: string; project?: string }
+  | { kind: "project.copy"; project: string; to: string }
   | { kind: "model"; model: string | null; scope: AdminScope }
   | { kind: "secret"; key: string; value: string | null; scope: { project: string } | { thread: string } };
 
@@ -91,6 +94,11 @@ or a project by its title.
   covey admin thread archive|unarchive <thread>
   covey admin thread delete <thread>
                              asks the reader first, in this conversation
+  covey admin thread move <thread> --to <machine> [--project <project on that machine>]
+                             asks the reader first, in this conversation. The source is this
+                             machine, or the one --on names
+  covey admin project copy <project> --to <machine>
+                             the other machine joins the project's pool; nothing leaves this one
   covey admin model <model>|default --project P | --thread T | --machine
                              default takes the choice back, so the next wider one decides
   covey admin secret set <NAME> --project P | --thread T  --from-env VAR | --stdin
@@ -102,7 +110,7 @@ Put --on <machine> on any of these to act on that machine: covey admin --on box 
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--port", "--on", "--agent"]);
+const VALUE_FLAGS = new Set(["--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -158,6 +166,7 @@ export function parseAdminArgs(
   if ("error" in read) return read;
   const verb = parseVerb(read.words, read.flags, io);
   if ("error" in verb) return verb;
+  if (read.flags.has("--to") && verb.request.kind !== "thread.move" && verb.request.kind !== "project.copy") return { error: "--to belongs to covey admin thread move and covey admin project copy" };
   const on = str(read.flags, "--on");
   if (on === undefined) return verb;
   if (verb.request.kind === "machines") return { error: "covey admin machines lists every machine of the fleet, so it takes no --on" };
@@ -192,6 +201,7 @@ function parseProject(verb: string | undefined, a: string | undefined, b: string
   if (!a) return { error: `covey admin project ${verb ?? ""} needs a project: its title, or as much of its id as names it`.replace("  ", " ") };
   if (verb === "archive" || verb === "unarchive") return { request: { kind: "project.archive", project: a, archived: verb === "archive" } };
   if (verb === "delete") return { request: { kind: "project.delete", project: a } };
+  if (verb === "copy") { const to = str(flags, "--to"); return to ? { request: { kind: "project.copy", project: a, to } } : { error: "covey admin project copy needs --to <machine>" }; }
   if (verb === "rename") return b ? { request: { kind: "project.rename", project: a, title: b } } : { error: "covey admin project rename needs the new title after the project" };
   return { error: `covey admin project does not know ${verb}` };
 }
@@ -213,6 +223,11 @@ function parseThread(
   if (verb === "rename") return b ? { request: { kind: "thread.rename", thread: a, title: b } } : { error: "covey admin thread rename needs the new title after the thread" };
   if (verb === "archive" || verb === "unarchive") return { request: { kind: "thread.archive", thread: a, archived: verb === "archive" } };
   if (verb === "delete") return { request: { kind: "thread.delete", thread: a } };
+  if (verb === "move") {
+    const to = str(flags, "--to");
+    const project = str(flags, "--project");
+    return to ? { request: { kind: "thread.move", thread: a, to, ...(project ? { project } : {}) } } : { error: "covey admin thread move needs --to <machine>" };
+  }
   return { error: `covey admin thread does not know ${verb}` };
 }
 
@@ -300,7 +315,7 @@ export interface AdminStep {
  * The commands one request sends, in order, or why it cannot. Pure: `newId`
  * makes the ids a new thread and its first turn need.
  */
-export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "machines" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
+export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
   const project = (w: string) => findProject(snap, w);
   const thread = (w: string) => findThread(snap, w);
   switch (req.kind) {
@@ -335,7 +350,7 @@ export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "mach
 
 /** The rest of `adminCommands`: a thread, a model or a secret. */
 function threadCommands(
-  req: Exclude<AdminVerb, { kind: "projects" | "machines" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
+  req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
   _snap: AdminSnapshot, newId: () => string,
   project: (w: string) => Project | { error: string }, thread: (w: string) => Thread | { error: string },
 ): AdminStep[] | { error: string } {
@@ -409,6 +424,7 @@ export async function runAdmin(
     if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened)) };
     const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
     if (target && "error" in target) return { ok: false, lines: [target.error] };
+    if (request.kind === "thread.move" || request.kind === "project.copy") return await across(request, rpc, info, target, connect, budgetMs, opened);
     return await act(request, rpc, target);
   } catch (e) {
     return { ok: false, lines: [said(e)] };
@@ -418,6 +434,28 @@ export async function runAdmin(
   }
 }
 
+/**
+ * A verb that names two machines: where the thing is (this one, or `--on`) and
+ * where it goes (`--to`). Both are read before anything is sent.
+ */
+async function across(
+  request: Extract<AdminVerb, { kind: "thread.move" | "project.copy" }>, here: Rpc, info: MachineInfo, source: Reached | null,
+  connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[],
+): Promise<LoopOutcome> {
+  const target = await reachMachine(here, info, request.to, connect, budgetMs, opened);
+  if (target && "error" in target) return { ok: false, lines: [target.error] };
+  const side = async (r: Reached | null): Promise<MoveSide> => {
+    const rpc = r?.rpc ?? here;
+    const snap = (await rpc.call("shell.snapshot", {})) as AdminSnapshot;
+    return { name: r?.name ?? info.name, rpc, info: r?.info ?? info, snap: r ? { ...snap, machine: r.name } : snap };
+  };
+  const [from, to] = [await side(source), await side(target)];
+  const line = request.kind === "thread.move"
+    ? await moveThread(here, from, to, request)
+    : await copyProject(from, to, request.project);
+  return { ok: true, lines: [line] };
+}
+
 /** One verb, on this machine (`there` null) or on the machine `there` names. */
 async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promise<LoopOutcome> {
   const on = there?.rpc ?? here;
@@ -425,6 +463,7 @@ async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promis
   if (there) snap.machine = there.name;
   if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
   if (request.kind === "machines") return { ok: false, lines: ["covey admin machines takes no --on"] };
+  if (request.kind === "thread.move" || request.kind === "project.copy") return { ok: false, lines: [`covey admin ${request.kind.replace(".", " ")} names two machines`] };
   const steps = adminCommands(request, snap, () => crypto.randomUUID());
   if ("error" in steps) return { ok: false, lines: [steps.error] };
   const done: string[] = [];

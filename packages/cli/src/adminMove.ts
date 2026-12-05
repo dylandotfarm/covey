@@ -1,0 +1,109 @@
+/**
+ * `covey admin thread move` and `covey admin project copy` (#258).
+ *
+ * A move crosses two machines, and no daemon dials another. So the CLI does
+ * what the TUI's move does (`Store.moveThread`): it asks the source for
+ * `thread.export`, gives the result to the destination's `thread.import`, and
+ * tells the source `thread.markMoved`. The source is this machine or the
+ * machine `--on` names, and the destination is the machine `--to` names. Both
+ * are dialled with the fleet's token, as `covey admin --on` dials one.
+ *
+ * Three rules come from the TUI's move and hold here:
+ *
+ *  - A thread that is busy is refused, before anything is exported.
+ *  - A destination project the reader put away is brought back first, so the
+ *    thread never lands inside a fold.
+ *  - A move takes the thread away from the source, so the reader is asked
+ *    first, in the chat, as a delete is (`admin.ask`). The move goes only on a
+ *    yes.
+ *
+ * A project is *copied*, never moved: the destination gains a member of the
+ * project's pool and the source loses nothing. See `project.copy` in CLAUDE.md.
+ */
+import { projectPool } from "@covey/client";
+import { threadIsBusy, type Command, type MachineInfo, type Project, type Thread, type ThreadExport } from "@covey/protocol";
+import { findProject, findThread, type AdminSnapshot } from "./admin.js";
+import type { Rpc } from "./loop.js";
+
+/** One machine of a move: where to speak, what it is called, what it holds. */
+export interface MoveSide {
+  name: string;
+  rpc: Rpc;
+  info: MachineInfo;
+  snap: AdminSnapshot;
+}
+
+/** What a move will do, worked out before anything is sent. */
+export interface MovePlan {
+  thread: Thread;
+  /** The project it lands in, or null when the destination makes one. */
+  project: Project | null;
+  /** The destination project is archived and comes back first. */
+  unarchive: boolean;
+  /** What the reader is asked. */
+  summary: string;
+}
+
+/**
+ * The project the thread lands in. A named one wins; otherwise the same pool
+ * (repository and base), then any project of the same repository — which is
+ * the daemon's own fallback, resolved here so an archived one is seen.
+ */
+function destinationProject(src: Project | undefined, dst: AdminSnapshot, named?: string): Project | null | { error: string } {
+  if (named) return findProject(dst, named);
+  if (!src) return null;
+  const pool = projectPool(src);
+  const mine = dst.projects;
+  if (pool) { const same = mine.find((p) => projectPool(p) === pool); if (same) return same; }
+  if (src.repositoryIdentity) return mine.find((p) => p.repositoryIdentity === src.repositoryIdentity) ?? null;
+  return null;
+}
+
+/** Pure: whether the thread may move, and the words that ask the reader. */
+export function planMove(req: { thread: string; project?: string }, from: Pick<MoveSide, "name" | "snap">, to: Pick<MoveSide, "name" | "snap">): MovePlan | { error: string } {
+  const thread = findThread(from.snap, req.thread);
+  if ("error" in thread) return thread;
+  if (thread.movedTo) return { error: `the thread ${thread.id.slice(0, 8)} was already moved` };
+  if (threadIsBusy(thread)) return { error: `the thread ${thread.id.slice(0, 8)} is busy. Wait for its turn to end, or interrupt it, and move it then` };
+  const srcProject = from.snap.projects.find((p) => p.id === thread.projectId);
+  const project = destinationProject(srcProject, to.snap, req.project);
+  if (project && "error" in project) return project;
+  const where = project ? `the project ${project.title}${project.archivedAt ? " (which is archived, and comes back)" : ""}` : "a project that covey makes there";
+  return {
+    thread, project, unarchive: !!project?.archivedAt,
+    summary: `Move the thread "${thread.title}" from ${from.name} to ${to.name}, into ${where}. ${from.name} no longer holds it`,
+  };
+}
+
+/** Move one thread. The reader is asked on `here`, the chat's own machine. */
+export async function moveThread(here: Rpc, from: MoveSide, to: MoveSide, req: { thread: string; project?: string }): Promise<string> {
+  if (from.info.machineId === to.info.machineId) throw new Error(`the thread is already on ${to.name}`);
+  const plan = planMove(req, from, to);
+  if ("error" in plan) throw new Error(plan.error);
+  await here.call("admin.ask", { summary: plan.summary, command: { type: "thread.archive", threadId: plan.thread.id, archived: true } satisfies Command });
+  if (plan.unarchive) await to.rpc.call("command", { type: "project.archive", projectId: plan.project!.id, archived: false, commandId: crypto.randomUUID() });
+  const exp = (await from.rpc.call("thread.export", { threadId: plan.thread.id })) as ThreadExport;
+  const landed = (await to.rpc.call("thread.import", { export: exp, ...(plan.project ? { projectId: plan.project.id } : {}) })) as { threadId: string };
+  await from.rpc.call("thread.markMoved", { threadId: plan.thread.id, machineId: to.info.machineId, newThreadId: landed.threadId });
+  return `moved the thread ${plan.thread.id.slice(0, 8)} (${plan.thread.title}) from ${from.name} to ${to.name}, where it is ${landed.threadId.slice(0, 8)}`;
+}
+
+/**
+ * Give a machine a copy of a project: the same repository on the same base,
+ * or the same local project by name. Nothing leaves the source, so nobody is
+ * asked. A machine that already holds it is told so and nothing is made.
+ */
+export async function copyProject(from: MoveSide, to: MoveSide, word: string): Promise<string> {
+  if (from.info.machineId === to.info.machineId) throw new Error(`the project is already on ${to.name}`);
+  const p = findProject(from.snap, word);
+  if ("error" in p) throw new Error(p.error);
+  const pool = projectPool(p);
+  const held = pool ? to.snap.projects.find((q) => projectPool(q) === pool) : undefined;
+  if (held) throw new Error(`${to.name} already holds ${p.title} as ${held.title}${held.archivedAt ? " (archived)" : ""}`);
+  const command: Command | null = p.kind === "local" && p.localId
+    ? { type: "project.create", local: p.localId, title: p.title }
+    : p.remoteUrl ? { type: "project.create", url: p.remoteUrl, title: p.title, ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}) } : null;
+  if (!command) throw new Error(`${p.title} has no remote URL to clone on ${to.name}`);
+  await to.rpc.call("command", { ...command, commandId: crypto.randomUUID() });
+  return `${to.name} now holds ${p.title}, as a member of the project's pool with ${from.name}`;
+}
