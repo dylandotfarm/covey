@@ -2380,6 +2380,23 @@ export class Store {
   }
 
   /**
+   * Run the action of a link the reader clicked and confirmed (#277). The
+   * daemon's answer is a note in the thread; this says the same on the
+   * notice line, or says why it did not run.
+   */
+  async runAction(machine: string, threadId: string, label: string, action: string): Promise<void> {
+    const client = this.clients.get(machine);
+    if (!client) { this.notify("that machine is not connected", "error"); return; }
+    this.notify(`running ${label}…`);
+    try {
+      await client.runAction(threadId, action);
+      this.notify(`${label}: done`, "success");
+    } catch (e: unknown) {
+      this.notify(e instanceof Error ? e.message : `${label} did not run`, "error");
+    }
+  }
+
+  /**
    * Send a command about a thread. The refusal is put on the notice line and
    * also returned, because a caller that says "done" afterwards must first
    * know that the command went through. Null means it did.

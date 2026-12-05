@@ -236,6 +236,8 @@ export class Engine {
   private chains = new ChainTracker();
   /** Chain sentences in flight, so a close cannot start a second query. */
   private summarising = new Map<string, AbortController>();
+  /** `thread/action` of the action links that run now (#277): a second click waits for the first. */
+  private actionsRunning = new Set<string>();
   /**
    * Threads whose last turn died on the credentials. `scheduled` holds the one
    * restart this daemon sends, so a second failure cannot make a thread talk
@@ -461,6 +463,47 @@ export class Engine {
       }
     }
     return { state: "done", detail: scrub(last).slice(0, 200) || undefined };
+  }
+
+  /**
+   * Run the action of a link the reader clicked (#277).
+   *
+   * Three things make it safe. The caller is a client the reader drives: the
+   * server refuses this from a connection that names a thread. The command
+   * comes from the manifest of an approved extension and never from the reply,
+   * which names only the id. And the run follows a `run` action's rules: a
+   * copy of the bytes that were hashed, an argument list, a time limit, the
+   * secrets the manifest names, and the output through the redactor. The
+   * click is written to the journal before the command starts, and the result
+   * is a note in the thread.
+   */
+  async runActionLink(threadId: string, actionId: string): Promise<{ extension: string; label: string; output: string }> {
+    const t = this.db.getThread(threadId);
+    if (!t || t.movedTo || t.archivedAt) throw new EngineError("not_found", "this thread is not here to run an action in");
+    const key = `${threadId}/${actionId}`;
+    if (this.actionsRunning.has(key)) throw new EngineError("conflict", `the action ${actionId} is still running in this thread`);
+    const p = this.db.getProject(t.projectId);
+    const found = this.extensions.findAction(p ?? null, fleetOf(this.machine.settings.fleet), actionId);
+    const { def } = found;
+    const prepared = this.extensions.prepareRun({ extension: found.extension, hash: found.hash }, def.run);
+    this.actionsRunning.add(key);
+    try {
+      await this.events.emit([draft("action.clicked", threadId, { extension: found.extension, action: def.id, label: def.label })], {});
+      const own = redactor(prepared.env);
+      const scrub = (text: string) => { const a = this.redact(threadId, text); return own ? own(a) : a; };
+      try {
+        const out = await runCommand({ argv: prepared.argv, cwd: prepared.cwd, env: prepared.env, stdin: "{}", timeoutMs: def.timeoutMs, maxBytes: 1024 * 1024 });
+        const line = scrub(outputLine(out.stdout)).slice(0, 200);
+        this.note(threadId, "info", `${def.label}: done${line ? ` — ${line}` : ""}`);
+        return { extension: found.extension, label: def.label, output: line };
+      } catch (e: unknown) {
+        const why = scrub(e instanceof Error ? e.message : String(e)).slice(0, 300);
+        this.note(threadId, "warning", `${def.label}: failed — ${why}`);
+        throw new EngineError("internal", `${def.label} failed: ${why}`);
+      }
+    } finally {
+      this.actionsRunning.delete(key);
+    }
   }
 
   /** A warning for a thread; for an event of a source, which has none, the row of the source says it. */
@@ -4468,7 +4511,7 @@ export class Engine {
    * approval, and to a machine secret (which can suspend one).
    */
   private publishExtensions(emit = true) {
-    this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state, ...(e.owner ? { owner: e.owner } : {}), ...(e.sources ? { sources: e.sources.map((x) => x.id) } : {}), ...(e.references ? { references: e.references } : {}) }));
+    this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state, ...(e.owner ? { owner: e.owner } : {}), ...(e.sources ? { sources: e.sources.map((x) => x.id) } : {}), ...(e.references ? { references: e.references } : {}), ...(e.actions ? { actions: e.actions } : {}) }));
     if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
     this.publishPanels();
   }
