@@ -187,6 +187,13 @@ class Store {
     }, NOTICE_MS);
   };
 
+  /** Run an action a reply offered, after the screen asked the reader (#277). The daemon writes the result as a note. */
+  runAction = (machine: string, threadId: string, action: string): void => {
+    const client = this.clients.get(machine);
+    if (!client) { this.fail(new Error(`no connection to run “${action}”`)); return; }
+    client.runAction(threadId, action).catch(this.fail);
+  };
+
   clearNotice = (): void => { this.notice = null; this.schedule(); };
 
   // ---- starting up --------------------------------------------------------

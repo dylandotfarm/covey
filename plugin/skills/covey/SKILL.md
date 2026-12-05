@@ -763,7 +763,7 @@ The rules:
 - **An action is a command a reply may offer as a link** (`"actions": [{"id": "open-workspace",
   "label": "Open the workspace", "run": ["./open.sh"], "timeout": "30s"}]` in the manifest).
   An agent writes `[click here](covey:run/open-workspace)` in its own reply, and the reader's
-  alt+click in the terminal runs it, after covey asks. The reply names the id and nothing else:
+  alt+click in the terminal, or the tap on the page or in the phone app, runs it, after covey asks. The reply names the id and nothing else:
   the command is the manifest's, so a reply cannot choose it. An action takes **no arguments** in
   this version, and an `args` field is refused by name. The command gets `{}` on stdin, the
   secrets the manifest names, and a time limit, and runs from the bytes that were approved. Its

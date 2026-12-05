@@ -1029,7 +1029,7 @@
   coloured `T.code`, which is a code span, a fenced block and a tool's detail (a path there
   still links, as before). A dot that a letter, digit, `_` or `-` follows does not end a token. The action links of #277 (`covey:run/<id>`) are the next slices
   and are not read yet. Change `referenceConfig.ts`, the finder and the skill together.
-- **Action links** (#277, slice 2: the daemon and the TUI; the page and the phone are slice 3).
+- **Action links** (#277, slices 2 and 3: the daemon, the TUI, the page and the phone).
   An action is a command in an extension's manifest (`id`, `label`, `run`, `timeout`;
   `actionConfig.ts`, and an `args` field is refused by name until a later version), and an agent's
   reply offers it as `[label](covey:run/<id>)`. Five rules, each a way a reply could run what a
@@ -1049,7 +1049,17 @@
   time for one thread and action. The click is `action.clicked` in the journal before the command
   starts, and the result is a note. The span carries `Span.action` and never `Span.link`: a link
   goes to the terminal as OSC 8, and the terminal would hand `covey:run/…` to the operating
-  system. `covey actions` and typed arguments are later steps.
+  system. **The page and the phone paint the same rule with their own parts** (slice 3): the
+  finder is `findActionLinks` in `@covey/client`, so the page's `linkActions` and the phone's
+  `actionMarks` read one text one way, and `mobile/src/markdown.test.ts` holds the phone against
+  the page. The page's anchor is `<a class="action" href="#" data-action="id">` and never has the
+  `covey:` address, or the browser could follow it; the phone's span is `Span.action` and is
+  never `Span.link`, or `Linking.openURL` would hand it to the system. Only an `assistant` item
+  asks for actions (`renderItem`, `Markdown live`): a note, a result and the reader's message do
+  not. The question is each client's own and its words are `actionPrompt` — `confirm` on the
+  page, `Alert` on the phone (`askAction`) — and the run is `MachineClient.runAction`. A failure
+  goes where every other failure on that client goes. `covey actions` and typed arguments are
+  later steps.
 - **The forge is a preset of verbs** (#251, step 2), and `githubForge` is gone. A forge is
   one command for each verb covey owns (`integrate/verbs.ts`), and each command prints JSON.
   GitHub is the built-in preset, an extension that lives in covey's own install at

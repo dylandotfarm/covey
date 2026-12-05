@@ -3,7 +3,7 @@
  * inline code, bold, and links. The same subset the TUI paints. Everything is
  * escaped first, so a reply cannot put markup on the page.
  */
-import { findReferences, tableAt, type Table } from "@covey/client";
+import { findActionLinks, findReferences, tableAt, type LiveAction, type Table } from "@covey/client";
 import type { ReferenceForm } from "@covey/protocol";
 import { REF, mediaKind } from "./state.js";
 
@@ -16,6 +16,8 @@ export interface MarkdownOptions {
   media?: (url: string) => string;
   /** The reference forms of this conversation (#277): `ABC-123` becomes a link. */
   references?: readonly ReferenceForm[];
+  /** The live actions of this conversation (#277), for the agent's own reply only: `[label](covey:run/<id>)` becomes a link to click. */
+  actions?: ReadonlyMap<string, LiveAction>;
 }
 
 /** An inline image, sized by the style sheet, that opens full size on a tap. */
@@ -52,6 +54,7 @@ export function inline(s: string, o: MarkdownOptions = {}): string {
     });
     let t = escapeHtml(held);
     t = t.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, url) => image(url, alt, o));
+    if (o.actions?.size) t = linkActions(t, o.actions);
     t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) => `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>`);
     // An address a cutter ended (`…`, `...`) is text: the real one is not here (#276).
     t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => /(?:…|\.{3,})$/.test(url) ? pre + url : `${pre}<a href="${url}" target="_blank" rel="noreferrer">${url}</a>`);
@@ -64,6 +67,23 @@ export function inline(s: string, o: MarkdownOptions = {}): string {
     out += t;
   }
   return out;
+}
+
+/**
+ * The action links of a piece of escaped text (#277): `[label](covey:run/<id>)`
+ * where the id is live. It is string work and no pattern. The anchor has no
+ * address, so the browser can never follow it: the page's own click handler
+ * reads `data-action` and asks the reader first. A link whose id is not live
+ * stays text.
+ */
+export function linkActions(t: string, actions: ReadonlyMap<string, LiveAction>): string {
+  let out = "";
+  let at = 0;
+  for (const l of findActionLinks(t, actions)) {
+    out += t.slice(at, l.start) + `<a class="action" href="#" data-action="${l.id}">${t.slice(l.start + 1, l.labelEnd)}</a>`;
+    at = l.end;
+  }
+  return out + t.slice(at);
 }
 
 /**

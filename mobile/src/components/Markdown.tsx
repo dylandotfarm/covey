@@ -17,6 +17,7 @@ import { memo } from "react";
 import { Dimensions, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import type { ReferenceForm } from "@covey/protocol";
+import type { LiveAction } from "@covey/client";
 import { markdownBlocks, type Block, type Span } from "../markdown";
 import { MONO, SIZE, T } from "../theme";
 import { Icon } from "../Icon";
@@ -31,6 +32,10 @@ export interface MarkdownContext {
   onMedia?: (src: string, alt: string) => void;
   /** The reference forms of this conversation (#277): `ABC-123` is a link. */
   references?: ReferenceForm[];
+  /** The live actions of this conversation (#277). Only a reply that asks for them (`live`) paints them. */
+  actions?: ReadonlyMap<string, LiveAction>;
+  /** An action link was tapped. The screen asks the reader before anything runs. */
+  onAction?: (id: string) => void;
 }
 
 /** 40% of the screen, the cap the page's style sheet uses. */
@@ -65,6 +70,13 @@ function Spans({ spans, ctx, bold }: { spans: Span[]; ctx: MarkdownContext; bold
           case "link":
             return (
               <Text key={key} style={{ color: T.accent }} onPress={() => void Linking.openURL(s.url).catch(() => {})}>
+                <Spans spans={s.spans} ctx={ctx} bold={bold} />
+              </Text>
+            );
+          case "action":
+            // Never a URL: the tap goes to the screen, which asks first (#277).
+            return (
+              <Text key={key} style={{ color: T.accent, textDecorationLine: "underline" }} onPress={ctx.onAction ? () => ctx.onAction!(s.id) : undefined} accessibilityRole="button">
                 <Spans spans={s.spans} ctx={ctx} bold={bold} />
               </Text>
             );
@@ -167,12 +179,15 @@ function BlockView({ block, ctx }: { block: Block; ctx: MarkdownContext }) {
 /**
  * A reply.
  *
+ * `live` is the agent's own reply: a note, a result and the reader's message never
+ * paint an action link (#277).
+ *
  * Memoised on the text and nothing else that changes per frame: a turn re-sends
  * a streaming item every few tens of milliseconds, and re-parsing every reply in
  * the transcript on each of those is the whole frame budget.
  */
-export const Markdown = memo(function Markdown({ text, ctx }: { text: string; ctx: MarkdownContext }) {
-  const blocks = markdownBlocks(text, ctx.references);
+export const Markdown = memo(function Markdown({ text, ctx, live }: { text: string; ctx: MarkdownContext; live?: boolean }) {
+  const blocks = markdownBlocks(text, ctx.references, live ? ctx.actions : undefined);
   return (
     <View style={{ gap: 2 }}>
       {blocks.map((b, i) => <BlockView key={i} block={b} ctx={ctx} />)}

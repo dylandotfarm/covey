@@ -241,7 +241,7 @@ function ItemView({ item, open, ctx, onToggle }: {
         </View>
       );
 
-    case "assistant": return <Markdown text={item.text} ctx={ctx} />;
+    case "assistant": return <Markdown text={item.text} ctx={ctx} live />;
 
     case "thinking":
       // A thought folds away and its text is never sent to the summariser, but
