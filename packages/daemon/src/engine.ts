@@ -35,7 +35,7 @@ import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
 import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
-import { reviewStanding } from "@covey/protocol";
+import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
 import { builtinGithubPreset } from "./integrate/builtin.js";
 import { presetForge, type Preset } from "./integrate/preset.js";
@@ -51,8 +51,10 @@ import { news, emptyCursor, describeNews, describeArchive, type NewsContext, ask
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
-import { EventBus, draft, type ActionOutcome, type EventDraft } from "./events.js";
-import { rulesFor } from "./rules.js";
+import { EventBus, draft, type ActionCall, type ActionOutcome, type EventDraft } from "./events.js";
+import { matches, planBatch, rulesFor, type Rule } from "./rules.js";
+import { mergeRules } from "./ruleConfig.js";
+import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
@@ -360,8 +362,8 @@ export class Engine {
     return new EventBus<Shared | undefined>({
       db: this.db,
       now: () => this.now(),
-      rules: () => rulesFor(this.machine.settings),
-      handlers: actions,
+      rules: (id) => this.rulesOf(id),
+      handlers: { ...actions, run: (call) => this.runAction(call) },
       machine: () => ({ id: this.machine.machineId, fleet: this.machine.settings.fleet ?? null }),
       project: (id) => {
         const t = this.db.getThread(id);
@@ -372,6 +374,61 @@ export class Engine {
       redact: (id, v) => this.redact(id, v),
       log: this.opts.log,
     });
+  }
+
+  /**
+   * The rule table in force for one thread (#251, step 4): the default table
+   * with the machine's settings read in, then the approved rules of each scope
+   * that reaches the thread's project, the narrowest winning for each id.
+   */
+  private rulesOf(threadId: string): Rule[] {
+    const base = rulesFor(this.machine.settings);
+    const t = this.db.getThread(threadId);
+    const p = t && this.db.getProject(t.projectId);
+    if (!p) return base;
+    return mergeRules(base, this.extensions.rulesFor(p, fleetOf(this.machine.settings.fleet)).sets);
+  }
+
+  /**
+   * The `run` action: one command of an approved extension, once for each
+   * event the rule matched. The event goes on stdin as JSON and no value goes
+   * into a string a shell reads. What the command prints goes through the
+   * thread's redactor before anything is written. A failure throws, and the
+   * bus leaves covey's decision standing and writes the note.
+   */
+  private async runAction(call: ActionCall<Shared | undefined>): Promise<ActionOutcome> {
+    const { run, source } = call.planned;
+    if (!run || !source) return { state: "skipped", detail: "the rule gave no command" };
+    const prepared = this.extensions.prepareRun(source, run.run);
+    const thread = call.events[0]!.thread;
+    // The thread's own secrets, and the machine secrets this command was given.
+    const own = redactor(prepared.env);
+    const scrub = (text: string) => { const a = this.redact(thread, text); return own ? own(a) : a; };
+    let last = "";
+    for (const ev of call.events) {
+      try {
+        const out = await runCommand({ argv: prepared.argv, cwd: prepared.cwd, env: prepared.env, stdin: JSON.stringify(ev), timeoutMs: run.timeoutMs ?? COMMAND_TIMEOUT_MS, maxBytes: 1024 * 1024 });
+        last = outputLine(out.stdout);
+      } catch (e: unknown) {
+        throw new Error(scrub(e instanceof Error ? e.message : String(e)));
+      }
+    }
+    return { state: "done", detail: scrub(last).slice(0, 200) || undefined };
+  }
+
+  /** `covey rule test`: which rules match one event, and which acts would run. Nothing runs. */
+  ruleTest(threadId: string, e: { kind: string; data?: Record<string, unknown> }): RuleTestReport {
+    const t = this.db.getThread(threadId);
+    const p = t && this.db.getProject(t.projectId);
+    if (!t || !p) throw new EngineError("not_found", `no thread ${threadId}`);
+    if (!(COVEY_EVENT_KINDS as readonly string[]).includes(e.kind)) throw new EngineError("bad_request", `${e.kind} is not an event kind; the kinds are ${COVEY_EVENT_KINDS.join(", ")}`);
+    const where = this.machine;
+    const ev = { id: "rule-test", kind: e.kind, at: new Date(this.now()).toISOString(), source: "covey", machine: where.machineId, fleet: where.settings.fleet ?? null, project: projectPool(p) ?? p.id, thread: t.id, batch: "rule-test", cause: null, links: [], data: e.data ?? {} } as unknown as CoveyEvent;
+    const found = this.extensions.rulesFor(p, fleetOf(where.settings.fleet));
+    const table = mergeRules(rulesFor(where.settings), found.sets);
+    const matched = table.filter((r) => matches(r, ev)).map((r) => ({ rule: r.id, source: r.source ? `the extension ${r.source.extension}` : "the default table", actions: r.do.map((a) => (typeof a === "string" ? a : `run ${a.run.join(" ")}`)) }));
+    const plan = planBatch(table, [ev], new Set()).map((a) => ({ rule: a.rule, action: a.label, events: a.events.length }));
+    return { event: { kind: e.kind, data: (e.data ?? {}) as Record<string, unknown> }, matched, plan, notInForce: found.notInForce };
   }
 
   /**
@@ -2843,7 +2900,10 @@ export class Engine {
     // A ready pull request is news once, and again for an `auto` watch while it
     // still has a merge to try: a refusal that is held by a running turn is
     // tried on the next poll, as it always was.
-    if (facts.state === "OPEN" && r.ready.ready && (!r.wasReady || (live.merge === "auto" && live.cursor.mergeTried !== facts.headRefOid))) {
+    // A merge that a running turn holds is one row when the hold starts and the
+    // merge's own row when it ends: the polls between write none.
+    const holding = live.merge === "auto" && live.cursor.mergeHeld === facts.headRefOid && turnRunning(fresh);
+    if (facts.state === "OPEN" && r.ready.ready && (!r.wasReady || (live.merge === "auto" && live.cursor.mergeTried !== facts.headRefOid && !holding))) {
       drafts.push(draft("pr.ready", fresh.id, { role, policy: live.merge, head: facts.headRefOid, method: live.mergeMethod }, links));
     }
     for (const e of r.events) drafts.push(eventOf(fresh.id, role, e, links));
@@ -2882,9 +2942,9 @@ export class Engine {
     if (!(live.merge === "auto" && facts.state === "OPEN" && !events.some((e) => asksForWork(e, role)) && live.cursor.mergeTried !== facts.headRefOid)) {
       return { state: "skipped", detail: "nothing to merge: the policy, the batch or an earlier try says no" };
     }
-    const running = fresh.latestTurn?.state === "running" || fresh.status === "running" || fresh.status === "starting";
     if (!r.ready.ready) return { state: "skipped", detail: r.ready.why };
-    if (running) {
+    if (turnRunning(fresh)) {
+      live.cursor = { ...live.cursor, mergeHeld: facts.headRefOid };
       this.opts.log?.(`watch holds the merge thread=${fresh.id.slice(0, 8)} pr=#${live.number}: a turn is running`);
       return { state: "skipped", detail: "a turn is running; the next poll tries again" };
     }
@@ -2896,7 +2956,7 @@ export class Engine {
       this.opts.log?.(`watch merged thread=${fresh.id.slice(0, 8)} pr=#${live.number} method=${live.mergeMethod}`);
       return { state: "done", emit: [draft("pr.merged", fresh.id, { role, by: "covey", method: live.mergeMethod }, links)] };
     } catch (e: any) {
-      live.cursor = { ...live.cursor, mergeTried: facts.headRefOid };
+      live.cursor = { ...live.cursor, mergeTried: facts.headRefOid, mergeHeld: null };
       const error = String(e?.stderr ?? e?.message ?? e).trim().split("\n")[0] ?? "gh failed";
       events.push({ kind: "mergeFailed", error } satisfies WatchEvent);
       return { state: "failed", detail: error, emit: [draft("pr.mergeFailed", fresh.id, { role, error }, links)] };
@@ -5209,4 +5269,9 @@ interface PollShared extends Shared {
   finished: boolean;
   reviewerSpent: boolean;
   budgetNotes: NoteLine[];
+}
+
+/** Whether a turn of the thread is running or starting: the merge waits for it. */
+function turnRunning(t: Thread): boolean {
+  return t.latestTurn?.state === "running" || t.status === "running" || t.status === "starting";
 }

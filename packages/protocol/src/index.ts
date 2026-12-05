@@ -917,6 +917,18 @@ export interface ForgeTestReport {
   answer?: unknown;
 }
 
+/** What `covey rule test` answers. */
+export interface RuleTestReport {
+  /** The kind and the data that were tested, with what the event would have carried. */
+  event: { kind: string; data: Record<string, unknown> };
+  /** Each rule that matched, and where it came from. */
+  matched: { rule: string; source: string; actions: string[] }[];
+  /** The acts in the order they would run. */
+  plan: { rule: string; action: string; events: number }[];
+  /** Rules of an extension that are not in force, and why. */
+  notInForce: { extension: string; why: string }[];
+}
+
 export interface ExtensionInfo {
   name: string;
   scope: ExtensionScope;
@@ -939,6 +951,8 @@ export interface ExtensionInfo {
   unsupported: string[];
   /** The forge verbs this extension provides (#251), when its manifest has a `forge`. */
   forge?: string[];
+  /** The ids of the rules it holds (#251, step 4). */
+  rules?: string[];
 }
 
 /** The whole of one extension, for a move between machines (#248, step 1b). */
@@ -1701,6 +1715,12 @@ export interface WatchCursor {
   conflict: string | null;
   /** The head the daemon last tried, and failed, to merge. One try per head. */
   mergeTried: string | null;
+  /**
+   * The head whose merge a running turn is holding. The hold is one row in the
+   * journal when it starts and the merge is one when it ends, and the polls
+   * between them write none.
+   */
+  mergeHeld?: string | null;
   /** Review ids already delivered. */
   reviews: string[];
   /** Comment ids already delivered, conversation and line comments alike. */
@@ -3532,6 +3552,11 @@ export interface RpcMethods {
    * writes, and the socket is its whole gate, as it is for `forge.test`.
    */
   "events.list": { params: EventsQuery; result: { events: JournalEntry[] } };
+  /**
+   * `covey rule test` (#251, step 4): which rules match one event and which
+   * actions would run. It runs nothing.
+   */
+  "rule.test": { params: { threadId: string; event: { kind: string; data?: Record<string, unknown> } }; result: RuleTestReport };
   "forge.test": { params: { threadId: string; verb?: string; args?: Record<string, unknown>; pr?: number; issue?: number; branch?: string }; result: ForgeTestReport };
   /**
    * Record an extension directory as a set at a scope. A write is a

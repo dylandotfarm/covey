@@ -974,7 +974,32 @@
   after a start says nothing. The journal is redacted per string, keeps 72 hours and 20 000
   rows, and `covey events` reads it (`events.list`, gated by the socket alone, as
   `forge.test` is). Change `packages/cli/src/events.ts` and the skill together. Rules in
-  config, the `run` action, sources, `newThread` and panels are later steps.
+  config and the `run` action are step 4 (below); sources, `newThread` and panels are later steps.
+- **Rules in config** (#251, step 4). The rules of a scope are the `rules` key of an extension's
+  manifest, or its `rules.json`, read only from an extension a person approved at that hash
+  (`Extensions.rulesFor`); the table of a thread is the default table, then covey, fleet and
+  project scope, and the narrowest wins for each id (`mergeRules`, pure, `ruleConfig.ts`).
+  `{"id": …, "off": true}` switches off one rule and no other. The bus asks for the table of the
+  batch's thread (`BusOptions.rules(thread)`), so a rule of one project never fires in another.
+  **A rule the review gate needs is never switched off or replaced**: a default rule with
+  `locked` is refused by name where the files are read (`save`, `put`, and so `approve`),
+  `reviewer.pushed.turn` first — it was part of `news.turn` and is its own rule now, and
+  `planBatch` joins two rules that both want a turn into one, so one batch is still one turn.
+  **The `run` action** (`Engine.runAction`) starts one command for each event the rule matched,
+  from an argument list and never a shell: the event JSON on stdin, a time limit
+  (`"timeout": "30s"`, default 30 s, at most 10 m), its own process group so the limit ends what
+  the script started, and the secrets its manifest names (`commandEnv`) and no others. It runs
+  from a copy of the bytes that were hashed (`prepareRun`, `.runs/<name>-<hash>`; a file that
+  starts `#!` is made executable, because the hash carries no mode) and in `.data/<name>`, which
+  is where `events.log` of the test lands; it refuses when the hash is no longer the one the rule
+  was read at. The command's output and its failure go through the thread's redactor and the
+  command's own secrets before they are written. A failure throws; the bus leaves covey's decision
+  standing and writes the note naming the rule and the command. A restart marks a `started` run
+  `interrupted`, writes a note to the thread (`interruptEventActions`), and never runs it again.
+  `covey rule test <event.json>` (`rule.test`, `packages/cli/src/rule.ts`) plans and runs nothing.
+  A held merge writes one `pr.ready` row when the hold starts and none while the turn runs
+  (`WatchCursor.mergeHeld`); the merge's row is the one after it ends. Change `rule.ts`,
+  `adminExtension.ts` and the skill's *The covey chat* section together.
 - A project's URL names the *repository*; how to reach it is each machine's own business
   (#157). The client sends one URL to the whole pool, and every daemon works out its own
   clone URL with `cloneUrlsFor` — two machines may be set up for different styles of

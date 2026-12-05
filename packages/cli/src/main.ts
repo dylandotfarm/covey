@@ -8,6 +8,7 @@ import { runDaemon, installStopHandlers, dataDir, loadDaemonConfig, webAddresses
 import { daemonArgs } from "./daemonArgs.js";
 import { parseLoopArgs, runLoop, LOOP_USAGE } from "./loop.js";
 import { parseEnvArgs, runEnv, ENV_USAGE } from "./env.js";
+import { RULE_USAGE, parseRuleArgs, runRule } from "./rule.js";
 import { FORGE_USAGE, parseForgeArgs, runForge } from "./forge.js";
 import { EVENTS_USAGE, parseEventsArgs, runEvents } from "./events.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
@@ -107,7 +108,7 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": case "timer": case "setup": case "admin": case "show": case "forge": case "events":
+    case "threads": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule":
       return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -135,7 +136,7 @@ async function main() {
 }
 
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
-function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" | "forge" | "events"): Promise<never> {
+function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule"): Promise<never> {
   switch (name) {
     // The other threads of this thread's project, wherever in the fleet they
     // run. This one dials the other machines itself, which is what a
@@ -161,6 +162,8 @@ function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" 
     case "forge": return agentCommand(parseForgeArgs(argv), FORGE_USAGE, (r) => runForge(r, agentEnv()));
     // The journal of events (#251): what happened here, and what each rule did.
     case "events": return agentCommand(parseEventsArgs(argv), EVENTS_USAGE, (r) => runEvents(r, agentEnv()));
+    // Which rules match an event, and what would run (#251, step 4). Runs nothing.
+    case "rule": return agentCommand(parseRuleArgs(argv), RULE_USAGE, (r) => runRule(r, agentEnv()));
   }
 }
 
@@ -217,6 +220,7 @@ ${LOOP_USAGE}
 ${SHOW_USAGE}
 ${FORGE_USAGE}
 ${EVENTS_USAGE}
+${RULE_USAGE}
 ${THREADS_USAGE}
 ${TIMER_USAGE}
 ${ENV_USAGE}
