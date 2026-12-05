@@ -14,8 +14,9 @@ import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
 import type { ChainRow, TimelineRow } from "@covey/client";
+import type { ReferenceForm } from "@covey/protocol";
 
 export interface Actions {
   openThread(machine: string, threadId: string): void;
@@ -158,7 +159,7 @@ export class Renderer {
   private lightbox: HTMLElement;
   private lightboxImg: HTMLImageElement;
   /** How markdown loads its media: a GitHub attachment through the daemon, with the page's token. */
-  private markdown: { media: (url: string) => string };
+  private markdown: { media: (url: string) => string; references?: ReferenceForm[] };
   /**
    * Where the bytes of a file dropped on the open thread are (#135). Set at
    * each paint, because it names the daemon that holds the thread on screen,
@@ -876,6 +877,7 @@ export class Renderer {
       h("button", { class: "opts", type: "button", "aria-label": "Conversation settings", disabled: !t, onclick: () => this.a.openSheet({ kind: "thread", machine: v.machine, threadId: v.threadId }) }, "⋮"),
     );
     this.refScope = () => (t ? { machine: v.machine, projectId: t.projectId } : null);
+    this.markdown.references = viewReferences(s, v);
     const busy = t ? threadIsBusy(t) : false;
     this.stopBtn.classList.toggle("hidden", !busy || (t?.pendingApprovals ?? 0) > 0);
     this.composer.placeholder = busy ? "Message (queues behind the turn)" : "Message";
@@ -907,7 +909,7 @@ export class Renderer {
     let cursor: Node | null = this.timeline.firstChild;
     for (const tr of viewRows(s, v)) {
       seen.add(tr.key);
-      const sig = rowSignature(tr);
+      const sig = rowSignature(tr) + (this.markdown.references?.length ? "|" + JSON.stringify(this.markdown.references) : "");
       let row = this.rows.get(tr.key);
       if (!row || row.sig !== sig) {
         const el = this.renderRow(tr);
@@ -1137,7 +1139,7 @@ function splitKey(key: string): [string, string] {
   return [key.slice(0, i), key.slice(i + 1)];
 }
 
-function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string }, fileSrc: (threadId: string, path: string) => string): HTMLElement {
+function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: ReferenceForm[] }, fileSrc: (threadId: string, path: string) => string): HTMLElement {
   switch (item.kind) {
     case "user":
       return h("div", { class: `msg user${item.queued ? " queued" : ""}` },
