@@ -341,3 +341,16 @@ test("a move that fails after the project came back says what it already did", a
   assert.equal(out.ok, false);
   assert.match(out.lines[0]!, /clone failed\. box brought the project Notes back from the archive, and it stays out of it/);
 });
+
+test("covey admin decisions sends machine.settings with the decisions field alone", () => {
+  assert.deepEqual(commands("admin decisions --provider typesafe --base-url https://api.typesafe.ai --model jev-latest --secret JEV_API_KEY --behind on --review-pass off"), [
+    { type: "machine.settings", decisions: { provider: "typesafe", baseUrl: "https://api.typesafe.ai", model: "jev-latest", secret: "JEV_API_KEY", behind: true, reviewPass: false } },
+  ]);
+  assert.deepEqual(commands("admin decisions off"), [{ type: "machine.settings", decisions: null }]);
+});
+
+test("covey admin decisions refuses a wrong word by name", () => {
+  for (const line of ["admin decisions", "admin decisions --provider nope", "admin decisions --behind maybe", "admin decisions --secret PATH"]) {
+    assert.ok(error(line).length > 0, line);
+  }
+});

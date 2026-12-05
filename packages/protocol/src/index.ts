@@ -958,7 +958,7 @@ export type SetupCause = "not-installed" | "logged-out" | "expired" | "not-runni
 export const ADMIN_COMMANDS = [
   "project.create", "project.update", "project.archive", "project.delete", "project.setSecrets", "machine.setSecrets",
   "thread.create", "thread.rename", "thread.archive", "thread.delete", "thread.setModel", "thread.setSecrets",
-  "model.apply", "turn.send",
+  "model.apply", "turn.send", "machine.settings",
 ] as const satisfies readonly Command["type"][];
 
 /**

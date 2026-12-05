@@ -58,7 +58,12 @@ export function adminRefusal(callerThread: string): string {
 }
 
 /** Why a command is not one the chat may send, or `null` when it is. */
-export function adminCommandError(type: string): string | null {
+export function adminCommandError(type: string, cmd?: object): string | null {
+  if (type === "machine.settings" && cmd) {
+    // Only the decision model: a bind address or a web switch is the reader's own.
+    const other = Object.keys(cmd).filter((k) => !["type", "commandId", "decisions"].includes(k));
+    if (other.length > 0 || !("decisions" in cmd)) return `the covey chat may change the decision model on a machine and nothing else (not ${other.join(", ") || "this"})`;
+  }
   if ((ADMIN_COMMANDS as readonly string[]).includes(type)) return null;
   return `${type} is not an admin command. The admin commands are ${ADMIN_COMMANDS.join(", ")}`;
 }
