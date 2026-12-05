@@ -240,6 +240,8 @@ test("a connection that names a thread cannot change an extension unless it is t
   assert.deepEqual(listed.extensions, [], "reading is open");
   await assert.rejects(rpc("extension.save", { name: "tickets", scope: { kind: "covey" }, rev: null }), (e: { code?: string }) => e.code === "forbidden");
   await assert.rejects(rpc("extension.approve", { name: "tickets", hash: "x", rev: 1 }), (e: { code?: string }) => e.code === "forbidden");
+  // Writing files a daemon may run is as much a change as a save, so a thread's agent cannot put them.
+  await assert.rejects(rpc("extension.put", { bundle: { name: "tickets", scope: { kind: "covey" }, rev: 1, hash: "x", files: {} }, rev: null }), (e: { code?: string }) => e.code === "forbidden");
   assert.deepEqual(s.db.listExtensions(), []);
 });
 
@@ -283,4 +285,101 @@ test("a built plugin that was edited or given a file is built again from the has
   assert.deepEqual(again.plugins, [dir]);
   assert.equal(readFileSync(skill, "utf8").includes("body"), true, "the edit is gone");
   assert.equal(existsSync(join(dir, "skills", "tickets-how", "extra.md")), false, "the extra file is gone");
+});
+
+// ---- step 1b: the fleet route and the machine secrets -----------------------
+
+const secrets = (e: Engine, w: { key: string; value: string | null }[]) =>
+  e.dispatch({ commandId: randomUUID(), type: "machine.setSecrets", secrets: w });
+
+test("put writes the files, scope and rev of another machine, and approves nothing", async (t) => {
+  const a = setup(); const b = setup();
+  t.after(a.cleanup); t.after(b.cleanup);
+  a.write("tickets");
+  const saved = a.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  await a.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, "");
+  const bundle = a.engine.extensionExport("tickets");
+  const put = b.engine.extensionPut({ bundle, rev: null });
+  assert.equal(put.hash, saved.hash);
+  assert.equal(put.rev, 1);
+  assert.equal(put.state, "unapproved");
+  // The receiving daemon hashes its own files and records the approval only when they are equal.
+  await assert.rejects(b.engine.extensionApprove({ name: "tickets", hash: "0".repeat(64), rev: 1 }, ""), (e: EngineError) => e.code === "conflict");
+  assert.equal(b.engine.extensions.get("tickets").state, "unapproved");
+  assert.equal((await b.engine.extensionApprove({ name: "tickets", hash: bundle.hash, rev: 1 }, "")).state, "approved");
+});
+
+test("a machine whose files differ refuses the approval, and the other machine's approval does not reach it", async (t) => {
+  const a = setup(); const b = setup();
+  t.after(a.cleanup); t.after(b.cleanup);
+  a.write("tickets"); b.write("tickets", { "skills/tickets-how/SKILL.md": "other" });
+  const ha = a.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null }).hash!;
+  b.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  await assert.rejects(b.engine.extensionApprove({ name: "tickets", hash: ha, rev: 1 }, ""), (e: EngineError) => e.code === "conflict" && /not to the/.test(e.message));
+  assert.equal(b.engine.extensions.get("tickets").approvedHash, null);
+});
+
+test("put is a compare-and-set, refuses to lower a rev, and keeps an approval only for the same hash", async (t) => {
+  const a = setup(); const b = setup();
+  t.after(a.cleanup); t.after(b.cleanup);
+  a.write("tickets");
+  a.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  const one = a.engine.extensionExport("tickets");
+  b.engine.extensionPut({ bundle: one, rev: null });
+  await b.engine.extensionApprove({ name: "tickets", hash: one.hash, rev: 1 }, "");
+  a.write("tickets", { "skills/tickets-how/SKILL.md": "second" });
+  a.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: 1 });
+  const two = a.engine.extensionExport("tickets");
+  assert.equal(two.rev, 2);
+  await assert.rejects(async () => b.engine.extensionPut({ bundle: two, rev: 9 }), (e: EngineError) => e.code === "conflict" && /rev 1/.test(e.message));
+  const put = b.engine.extensionPut({ bundle: two, rev: 1 });
+  // The approval names the old hash, so the new files are suspended and not run.
+  assert.equal(put.rev, 2);
+  assert.equal(put.state, "suspended");
+  await assert.rejects(async () => b.engine.extensionPut({ bundle: one, rev: 2 }), (e: EngineError) => /newer than the rev 1/.test(e.message));
+  // Putting the approved files back makes the old approval good again.
+  const back = b.engine.extensionPut({ bundle: { ...one, rev: 3 }, rev: 2 });
+  assert.equal(back.state, "approved");
+});
+
+test("a bundle is refused for a path outside the directory and for a hash that is not its files", (t) => {
+  const a = setup(); const b = setup();
+  t.after(a.cleanup); t.after(b.cleanup);
+  a.write("tickets");
+  a.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  const bundle = a.engine.extensionExport("tickets");
+  for (const path of ["../evil", "/etc/passwd", "a//b", "a/../../b", "skills\\x"]) {
+    const files = { ...bundle.files, [path]: Buffer.from("x").toString("base64") };
+    const h = hashFiles(new Map(Object.entries(files).map(([p, v]) => [p, Buffer.from(v, "base64")]))).hash;
+    assert.throws(() => b.engine.extensionPut({ bundle: { ...bundle, files, hash: h }, rev: null }), (e: EngineError) => e.code === "bad_request", path);
+  }
+  assert.throws(() => b.engine.extensionPut({ bundle: { ...bundle, hash: "0".repeat(64) }, rev: null }), (e: EngineError) => /nothing was written/.test(e.message));
+  assert.equal(existsSync(join(b.dir, "extensions", "tickets")), false);
+  assert.equal(b.engine.extensions.list().length, 0);
+});
+
+test("a machine secret goes to a command that names it and to nothing else", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.write("tickets", { "covey-extension.json": JSON.stringify({ name: "tickets", secrets: ["JIRA_TOKEN"] }) });
+  const saved = s.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  await s.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, "");
+  // No value: it does not run with an empty one, and the reason names the secret and the machine.
+  const missing = s.engine.extensions.get("tickets");
+  assert.equal(missing.state, "suspended");
+  assert.match(missing.reason!, /JIRA_TOKEN is not set on test/);
+  assert.throws(() => s.engine.extensions.commandEnv("tickets"), (e: EngineError) => e.code === "not_approved");
+  await secrets(s.engine, [{ key: "JIRA_TOKEN", value: "tok-123456" }, { key: "OTHER", value: "unnamed-value" }]);
+  assert.equal(s.engine.extensions.get("tickets").state, "approved");
+  assert.deepEqual(s.engine.extensions.commandEnv("tickets"), { JIRA_TOKEN: "tok-123456" });
+  assert.deepEqual(s.engine.secretsList({ machine: true }).map((x) => x.key), ["JIRA_TOKEN", "OTHER"]);
+  // Never in a session's environment, and never in the list a thread reads.
+  assert.deepEqual(s.engine.secretsEnv("ta"), {});
+  const opts = await s.turn("ta");
+  assert.ok(!JSON.stringify(opts.env ?? {}).includes("tok-123456"));
+  assert.ok(!JSON.stringify(s.engine.secretsList({ threadId: "ta" })).includes("JIRA"));
+  // The summary a client reads moves with it.
+  assert.equal(s.engine.machine.extensions?.find((e) => e.name === "tickets")?.state, "approved");
+  await secrets(s.engine, [{ key: "JIRA_TOKEN", value: null }]);
+  assert.equal(s.engine.machine.extensions?.find((e) => e.name === "tickets")?.state, "suspended");
 });

@@ -30,7 +30,7 @@ import { dirname, join } from "node:path";
 import { fleetKey, projectPool } from "@covey/client";
 import {
   EXTENSION_MANIFEST, extensionNameError,
-  type ExtensionInfo, type ExtensionScope, type ExtensionState, type Project,
+  type ExtensionBundle, type ExtensionInfo, type ExtensionScope, type ExtensionState, type Project,
 } from "@covey/protocol";
 import { EngineError } from "./engine.js";
 import type { Db } from "./db.js";
@@ -182,7 +182,7 @@ export class Extensions {
   /** What each thread has been told about each extension (`thread:name`), so a note is one note and not one per session. */
   private told = new Map<string, string>();
 
-  constructor(private db: Db, readonly root: string, private log: (msg: string) => void = () => {}) {}
+  constructor(private db: Db, readonly root: string, private log: (msg: string) => void = () => {}, private machineName: () => string = () => "this machine") {}
 
   dirOf(name: string): string { return join(this.root, name); }
 
@@ -203,13 +203,20 @@ export class Extensions {
     if ("error" in read) return { read: null, info: { ...base, hash: null, state: "invalid", reason: read.error, skills: [], secrets: [], unsupported: [] } };
     const manifest = readManifest(r.name, read.files);
     if ("error" in manifest) return { read: null, info: { ...base, hash: read.hash, state: "invalid", reason: manifest.error, skills: [], secrets: [], unsupported: [] } };
-    const [state, reason] = this.stateOf(r, read);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), ...manifest } };
+    const held = new Set(this.db.secretKeys("machine", ""));
+    const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
+    const [state, reason] = this.stateOf(r, read, missingSecrets);
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), ...manifest, ...(missingSecrets.length ? { missingSecrets } : {}) } };
   }
 
-  private stateOf(r: ExtensionRecord, read: ExtensionFiles): [ExtensionState, string?] {
+  private stateOf(r: ExtensionRecord, read: ExtensionFiles, missing: string[]): [ExtensionState, string?] {
     if (!r.approvedHash) return ["unapproved"];
-    if (r.approvedHash === read.hash && sameScope(r.approvedScope, r.scope)) return ["approved"];
+    if (r.approvedHash === read.hash && sameScope(r.approvedScope, r.scope)) {
+      // It does not run with an empty value: a secret its manifest names and
+      // this machine does not hold suspends it here, and only here.
+      if (missing.length) return ["suspended", `the secret ${missing.join(", ")} is not set on ${this.machineName()}`];
+      return ["approved"];
+    }
     if (r.approvedHash !== read.hash) {
       const files = changedFiles(r.approvedFiles ?? {}, read.perFile);
       return ["suspended", `${files.length ? files.join(", ") : "a file"} changed since a person approved it`];
@@ -258,7 +265,7 @@ export class Extensions {
       `Approve the extension ${name} for ${describeScope(info.scope)} (rev ${info.rev}, hash ${hash.slice(0, 12)})`,
       info.skills.length ? `it hands ${info.skills.length === 1 ? "this skill" : "these skills"} to every session in that scope: ${info.skills.join(", ")}` : "it holds no skills",
     ];
-    if (info.secrets.length) parts.push(`it names the secrets ${info.secrets.join(", ")}, which this version of covey does not give to anything`);
+    if (info.secrets.length) parts.push(`it names the secrets ${info.secrets.join(", ")}, which only its own commands get, and no session's environment ever holds`);
     if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);
     return parts.join("; ");
   }
@@ -293,6 +300,89 @@ export class Extensions {
   }
 
   /**
+   * The environment of one command of an extension: the machine secrets its
+   * manifest names, and nothing else. This is the only reader of a machine
+   * secret's value. It throws when the extension is not approved here or
+   * when a named secret has no value, so a command never runs with an empty
+   * one.
+   */
+  commandEnv(name: string): Record<string, string> {
+    const info = this.get(name);
+    if (info.state !== "approved") throw new EngineError("not_approved", `${name} is ${info.state} on this machine${info.reason ? `: ${info.reason}` : ""}`);
+    const all = this.db.secretValues("machine", "");
+    const env: Record<string, string> = {};
+    for (const k of info.secrets) env[k] = all[k]!;
+    return env;
+  }
+
+  /** The files of one extension, ready to be written on another machine. No secret value is in it. */
+  exportBundle(name: string): ExtensionBundle {
+    const r = this.db.getExtension(name);
+    if (!r) throw new EngineError("not_found", `this machine holds no extension named ${name}`);
+    const read = readExtensionFiles(this.dirOf(name));
+    if ("error" in read) throw new EngineError("bad_request", read.error);
+    const files: Record<string, string> = {};
+    for (const [p, b] of read.files) files[p] = b.toString("base64");
+    return { name, scope: r.scope, rev: r.rev, hash: read.hash, files };
+  }
+
+  /**
+   * Write the files, the scope and the rev that another machine sent, in one
+   * step. The files are written aside, hashed, and compared with the hash the
+   * sender gave before they replace anything. The approval is left as it was:
+   * it names a hash, and a directory at another hash is suspended.
+   */
+  put(bundle: ExtensionBundle, rev: number | null, now: string): ExtensionInfo {
+    const name = String(bundle?.name ?? "");
+    const bad = extensionNameError(name);
+    if (bad) throw new EngineError("bad_request", bad);
+    const scope = readScope(bundle.scope);
+    if (!Number.isInteger(bundle.rev) || bundle.rev < 1) throw new EngineError("bad_request", "the bundle carries no rev");
+    const files = this.decodeBundle(bundle);
+    if (files.hash !== bundle.hash) throw new EngineError("conflict", `the files of ${name} hash to ${files.hash} here, not to the ${bundle.hash} that was sent, so nothing was written`);
+    return this.db.transaction(() => {
+      const was = this.db.getExtension(name);
+      this.checkRev(name, was, rev);
+      if (was && bundle.rev < was.rev) throw new EngineError("conflict", `${name} is at rev ${was.rev} on this machine, newer than the rev ${bundle.rev} that was sent`);
+      if (was && bundle.rev === was.rev && was.hash !== files.hash) throw new EngineError("conflict", `${name} is at rev ${was.rev} on this machine with other files than the ones sent at that rev; read both and save one as the next rev`);
+      this.replaceFiles(name, files.files);
+      this.db.putExtension({
+        approvedHash: null, approvedFiles: null, approvedScope: null, approvedAt: null, ...was,
+        name, scope, rev: bundle.rev, hash: files.hash, updatedAt: now,
+      });
+      return this.get(name);
+    });
+  }
+
+  /** The bytes of a bundle, with every path checked: a plain relative path inside the directory, and no more than the bounds. */
+  private decodeBundle(bundle: ExtensionBundle): ExtensionFiles {
+    const entries = Object.entries(bundle.files ?? {});
+    if (entries.length > MAX_EXTENSION_FILES) throw new EngineError("bad_request", `the extension holds more than ${MAX_EXTENSION_FILES} files`);
+    const files = new Map<string, Buffer>();
+    let bytes = 0;
+    for (const [path, b64] of entries) {
+      const parts = path.split("/");
+      if (!path || path.includes("\\") || path.includes("\0") || parts.some((x) => x === "" || x === "." || x === "..")) throw new EngineError("bad_request", `"${path}" is not a path inside an extension`);
+      const data = Buffer.from(String(b64), "base64");
+      bytes += data.length;
+      if (bytes > MAX_EXTENSION_BYTES) throw new EngineError("bad_request", `the extension holds more than ${MAX_EXTENSION_BYTES} bytes`);
+      files.set(path, data);
+    }
+    return { files, ...hashFiles(files) };
+  }
+
+  /** Put `files` where the directory of `name` is, and take whatever else stood there away. */
+  private replaceFiles(name: string, files: Map<string, Buffer>): void {
+    const dir = this.dirOf(name);
+    const tmp = `${dir}.tmp-${process.pid}`;
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    for (const [rel, data] of files) { mkdirSync(dirname(join(tmp, rel)), { recursive: true }); writeFileSync(join(tmp, rel), data); }
+    rmSync(dir, { recursive: true, force: true });
+    renameSync(tmp, dir);
+  }
+
+  /**
    * The plugin directories of the approved extensions that reach a session,
    * and a sentence for each one that would have but is suspended. A suspended
    * extension gives nothing, and the sentence names the file.
@@ -306,7 +396,10 @@ export class Extensions {
       const { info, read } = this.inspect(r);
       if (info.state === "approved" && read) { const dir = this.pluginFor(r.name, read); if (dir) plugins.push(dir); continue; }
       if (info.state === "suspended" || (info.state === "invalid" && r.approvedHash)) {
-        const text = `The extension ${r.name} is suspended and gives this session nothing: ${info.reason}. A person must approve it again (\`covey admin extension approve ${r.name}\` in the covey chat).`;
+        const again = info.missingSecrets?.length && info.approvedHash === info.hash
+          ? `A person must set it on this machine (\`covey admin secret set NAME --machine\` in the covey chat).`
+          : `A person must approve it again (\`covey admin extension approve ${r.name}\` in the covey chat).`;
+        const text = `The extension ${r.name} is suspended and gives this session nothing: ${info.reason}. ${again}`;
         const key = `${info.state}:${info.hash}:${info.reason}`;
         const once = this.told.get(`${threadId}:${r.name}`) !== key;
         this.told.set(`${threadId}:${r.name}`, key);

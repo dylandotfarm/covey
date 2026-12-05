@@ -19,7 +19,7 @@ import { acpAgent } from "./acpAgents.js";
 import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
 import { Extensions, readScope } from "./extensions.js";
-import type { ExtensionInfo } from "@covey/protocol";
+import type { ExtensionBundle, ExtensionInfo, SecretScope } from "@covey/protocol";
 import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
 import { keepFilePaths, redactDeep, redactor, unredactor } from "./redact.js";
@@ -290,7 +290,7 @@ export class Engine {
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
-    this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m));
+    this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name);
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
       const queued = db.flaggedUserItems(t.id, "queued");
@@ -319,6 +319,7 @@ export class Engine {
     // "the default" and cannot name it: the live ceiling comes from this
     // machine's memory. So say it once now, and again whenever it changes.
     this.publishSessionBudget();
+    this.publishExtensions(false);
   }
 
   /** Where this daemon keeps its clones: what the machine reports, else the default. */
@@ -673,12 +674,13 @@ export class Engine {
   }
 
   /** The names in force, and where each comes from. Never a value. */
-  secretsList(p: { threadId?: string; projectId?: string }): SecretEntry[] {
+  secretsList(p: { threadId?: string; projectId?: string; machine?: boolean }): SecretEntry[] {
     if (p.threadId) {
       const t = this.db.getThread(p.threadId);
       if (!t) throw new EngineError("not_found", "thread not found");
       return threadSecretList(this.db, t.projectId, t.id);
     }
+    if (p.machine) return this.db.secretRows("machine", "").map((r) => ({ key: r.key, scope: "machine" as const, updatedAt: r.updatedAt }));
     if (p.projectId) {
       if (!this.db.getProject(p.projectId)) throw new EngineError("not_found", "project not found");
       return projectSecretList(this.db, p.projectId);
@@ -690,7 +692,7 @@ export class Engine {
    * Store one scope's writes and answer with the names it holds afterwards. A
    * name the rules refuse stops the whole command, before anything is written.
    */
-  private writeSecrets(scope: "project" | "thread", ownerId: string, writes: SecretWrite[], at: string): string[] {
+  private writeSecrets(scope: SecretScope, ownerId: string, writes: SecretWrite[], at: string): string[] {
     if (!Array.isArray(writes)) throw new EngineError("bad_request", "secrets must be a list");
     try {
       return applySecretWrites(this.db, scope, ownerId, writes, at);
@@ -873,17 +875,32 @@ export class Engine {
    */
   async extensionApprove(p: { name: string; hash: string; rev: number }, caller: string, signal?: AbortSignal): Promise<ExtensionInfo> {
     if (caller) await this.adminAsk(caller, this.extensions.describeApproval(p.name, p.hash, p.rev), { type: "extension.approve", ...p }, signal);
-    return this.extensions.approve(p.name, p.hash, p.rev, new Date().toISOString());
+    const info = this.extensions.approve(p.name, p.hash, p.rev, new Date().toISOString());
+    this.publishExtensions();
+    return info;
   }
 
   /** `extension.remove`: a delete, so a thread's connection asks the reader first. */
   async extensionRemove(p: { name: string; rev: number }, caller: string, signal?: AbortSignal): Promise<void> {
     if (caller) await this.adminAsk(caller, `Delete the extension ${p.name} and its files from this machine`, { type: "extension.remove", ...p }, signal);
     this.extensions.remove(p.name, p.rev);
+    this.publishExtensions();
+  }
+
+  /** `extension.export`: the files of one set, for another machine. */
+  extensionExport(name: string) { return this.extensions.exportBundle(name); }
+
+  /** `extension.put`: the files, scope and rev of another machine. It approves nothing. */
+  extensionPut(p: { bundle: ExtensionBundle; rev: number | null }): ExtensionInfo {
+    const info = this.extensions.put(p.bundle, p.rev === null || p.rev === undefined ? null : Number(p.rev), new Date().toISOString());
+    this.publishExtensions();
+    return info;
   }
 
   extensionSave(p: { name: string; scope: unknown; rev: number | null }): ExtensionInfo {
-    return this.extensions.save(String(p.name ?? ""), readScope(p.scope), p.rev === null || p.rev === undefined ? null : Number(p.rev), new Date().toISOString());
+    const info = this.extensions.save(String(p.name ?? ""), readScope(p.scope), p.rev === null || p.rev === undefined ? null : Number(p.rev), new Date().toISOString());
+    this.publishExtensions();
+    return info;
   }
 
   /**
@@ -966,9 +983,22 @@ export class Engine {
   async dispatch(cmd: CommandEnvelope, client = "", caller = ""): Promise<number> {
     const prior = this.db.receipt(cmd.commandId);
     if (prior !== null) return prior;
-    const seq = this.answerAsk(cmd) ?? await this.apply(cmd, client, caller);
+    const seq = this.answerAsk(cmd) ?? this.machineSecrets(cmd) ?? await this.apply(cmd, client, caller);
     this.db.putReceipt(cmd.commandId, seq);
     return seq;
+  }
+
+  /**
+   * `machine.setSecrets` (#248). A machine secret is an extension's: it
+   * touches no thread, so there is no redactor to rebuild and no session to
+   * release, because no session ever holds one. Not in `apply`, which is a
+   * switch that only grows.
+   */
+  private machineSecrets(cmd: Command): number | null {
+    if (cmd.type !== "machine.setSecrets") return null;
+    this.writeSecrets("machine", "", cmd.secrets, new Date().toISOString());
+    this.publishExtensions(false);
+    return this.emitShell({ kind: "machine.updated", machine: this.machine });
   }
 
   private async apply(cmd: Command, client = "", caller = ""): Promise<number> {
@@ -3925,6 +3955,16 @@ export class Engine {
    * the settings themselves do: it is the same object the server hands to every
    * `hello`, so a client connecting next reads the new figures.
    */
+  /**
+   * Restate the extensions on `MachineInfo`, so a client can compare the revs
+   * of the machines of a fleet. Runs after every change to the set, to its
+   * approval, and to a machine secret (which can suspend one).
+   */
+  private publishExtensions(emit = true) {
+    this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state }));
+    if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
+  }
+
   private publishSessionBudget() {
     this.machine.sessionBudget = {
       idleMinutes: this.idleLimitMinutes(),

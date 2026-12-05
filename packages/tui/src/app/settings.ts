@@ -2,7 +2,7 @@ import { LOD_ORDER, LOD_LABEL, type Lod, KNOWN_MODELS, modelLabel, type Permissi
 import { THEMES, themeFor } from "../theme.js";
 import { buildSkew, buildLine } from "../build.js";
 import { type PickOption, permissionModeLabel, machineFleet, isLoopbackUrl, type AppState, type MachineState } from "../store.js";
-import { liveValueLabel, sessionMemoryLabel, idleValueLabel, claudeValueLabel, claudeNotice, liveChoices, budgetValue, idleChoices, claudeChoices, claudeValue, CLAUDE_UPDATE, type BudgetChoice, type HiddenPanel, hiddenPanel } from "@covey/client";
+import { extensionNotes, liveValueLabel, sessionMemoryLabel, idleValueLabel, claudeValueLabel, claudeNotice, liveChoices, budgetValue, idleChoices, claudeChoices, claudeValue, CLAUDE_UPDATE, type BudgetChoice, type HiddenPanel, hiddenPanel } from "@covey/client";
 import type { AppCtx } from "./model.js";
 import { runningTurns } from "./projects.js";
 import { openModelFlow } from "./models.js";
@@ -193,6 +193,7 @@ function machinePanelOptions(app: AppCtx, ctx: MachinePanelCtx): PickOption[] {
     // does not name (#132).
     { id: "claude", label: `Claude Code: ${claudeValueLabel(info.claudeInstall)}`, hint: claudeNotice(info.claudeInstall) ?? "claude update" },
   ];
+  opts.push(...extensionRow(state, machineKey));
   if (m.update) opts.push({ id: "log", label: "Show the last update's log", hint: m.update.state });
   // The same for a `claude update`. Without it the only account of a failed
   // update is the notice, which `barNotice` elides from the middle.
@@ -246,7 +247,21 @@ function onMachinePanelPick(app: AppCtx, ctx: MachinePanelCtx, id: string) {
     case "log": { store.setOverlay({ kind: "update", machine: machineKey }); return; }
     case "claudeLog": { store.setOverlay({ kind: "update", machine: machineKey, claude: true }); return; }
     case "settings": return settingsPanel(app);
+    case "extensions": return void store.notify(extensionNotesOf(state, machineKey).join("; "), "warning");
   }
+}
+
+/** What this machine's extensions say about it next to the rest of its fleet: "rules at rev 3, the fleet is at rev 5". */
+function extensionNotesOf(state: AppState, machineKey: string): string[] {
+  const fleet = machineFleet(state, machineKey);
+  const same = [...state.machines.entries()].filter(([k, m]) => m.info && machineFleet(state, k) === fleet);
+  return extensionNotes(machineKey, same.map(([k, m]) => ({ machine: k, extensions: m.info!.extensions ?? [] })));
+}
+
+/** A row only when there is something to say, because every row costs a row of the reader's screen. */
+function extensionRow(state: AppState, machineKey: string): PickOption[] {
+  const notes = extensionNotesOf(state, machineKey);
+  return notes.length ? [{ id: "extensions", label: `Extensions: ${notes[0]}`, hint: notes.length > 1 ? `and ${notes.length - 1} more` : "covey admin extension sync" }] : [];
 }
 
 /** The picker for the permission mode new threads on one machine start in. */

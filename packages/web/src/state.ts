@@ -17,7 +17,7 @@ import {
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
-import { DEFAULT_FLEET, cleanFleet, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DEFAULT_FLEET, cleanFleet, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -1240,7 +1240,18 @@ export function sheetNote(s: State, sheet: SheetState): string {
   // every thread on the machine, and to the ones running now.
   if (sheet.page === "live") return `How much memory ${name} may hold in live sessions. A session is about 250 MB.`;
   if (sheet.page === "idle") return `When ${name} stops the session of a thread nobody is using. The next message resumes it from the transcript.`;
-  return `Every new thread on ${name} starts with this. A thread that runs keeps what it has.`;
+  const base = `Every new thread on ${name} starts with this. A thread that runs keeps what it has.`;
+  const behind = sheet.page === "" ? machineExtensionNotes(s, sheet.target.machine) : [];
+  return behind.length ? `${base} Extensions: ${behind.join("; ")}.` : base;
+}
+
+/** What this machine's extensions say beside the rest of its fleet, as the terminal says it. */
+export function machineExtensionNotes(s: State, key: string): string[] {
+  const m = s.machines.get(key);
+  if (!m) return [];
+  const fleet = machineFleet(m);
+  const same = [...s.machines.values()].filter((o) => o.info && machineFleet(o) === fleet);
+  return extensionNotes(key, same.map((o) => ({ machine: o.key, extensions: o.info!.extensions ?? [] })));
 }
 
 /**

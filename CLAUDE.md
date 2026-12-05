@@ -840,9 +840,36 @@
   that names none it is the reader's own and does not — the daemon cannot tell the two
   apart on the wire, and says so (the token already opens a shell here). A manifest may name
   `secrets`, `sources`, `rules`, `forge` and `panels`; this version runs none of them and the
-  approval says so. This is one machine only: the fleet route (`--on`, `extension sync`) and
-  machine secrets are step 1b. Change `packages/cli/src/adminExtension.ts` and the skill's
+  approval says so. Change `packages/cli/src/adminExtension.ts` and the skill's
   *The covey chat* section together.
+  **The fleet route** (step 1b) is the CLI's, as `--on` is for every admin verb: no daemon
+  dials a daemon. `extension put <name> --on M` reads the source with `extension.export`
+  (this machine, or `--from`) and writes the target with `extension.put`; the bundle carries
+  the files, the scope and the **source's rev**, so the machines of a fleet can be compared,
+  and the write is a compare-and-set on the rev the target held (a put that would lower the
+  rev, or give other files at the same rev, is refused by name). Every path of a bundle is
+  checked, the files are written aside and hashed, and the hash the sender gave must equal
+  the receiver's own, before anything replaces the directory. **A put approves nothing**: the
+  approval names a hash, so files at another hash are suspended and files back at the approved
+  hash are approved again. `extension approve <name> --on M,N` reads each machine's files
+  first, leaves out and names the one whose hash differs, asks the reader **once, here**
+  (`admin.ask`, naming the machines and what runs), then sends `extension.approve <hash>` to
+  each; the daemon hashes its own files and records only an equal hash, which is the real gate
+  and the preflight is only courtesy. `extension sync <name> --on M` is put and then approve
+  of the hash the source already holds approved, and asks nothing new; it refuses a source
+  that is not approved. **Covey never pushes on reconnect**: a machine that was away keeps
+  the set it has and runs it, and `extensionNotes` in `@covey/client` — read by the TUI's
+  machine panel, the page's machine sheet and `covey admin extensions` from
+  `MachineInfo.extensions` — says "rules at rev 3, the fleet is at rev 5". The phone paints
+  none of it yet.
+  **A machine secret** is a third `secrets` scope (`machine`, owner empty) set with
+  `covey admin secret set NAME --machine` and the command `machine.setSecrets`. It is
+  an extension's: `Extensions.commandEnv` is its one reader and gives a command exactly the
+  names its manifest lists, and `threadEnv`, `secrets.env` and every session's environment
+  never read the scope. Each machine holds its own value and it never crosses (an
+  `ExtensionBundle` has none). An approved extension whose manifest names a secret this machine
+  holds no value for is **suspended here**, with the secret and the machine in the reason; it
+  does not run with an empty one. Step 1b still runs no command, so nothing reads them yet.
 - A project's URL names the *repository*; how to reach it is each machine's own business
   (#157). The client sends one URL to the whole pool, and every daemon works out its own
   clone URL with `cloneUrlsFor` — two machines may be set up for different styles of
