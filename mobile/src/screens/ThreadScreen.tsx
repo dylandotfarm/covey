@@ -45,6 +45,7 @@ import { store } from "../store";
 import { useStore } from "../useStore";
 import { T } from "../theme";
 import { Empty, Notice, S, Spinner, useContentInsets, useCoverScreen } from "../ui";
+import { useThreadView } from "../useThreadView";
 import { TimelineRowView, type RowContext } from "../components/TimelineRowView";
 import { Composer } from "../components/Composer";
 import { ThreadRun } from "../components/RunView";
@@ -114,7 +115,7 @@ export function ThreadScreen({ route, navigation }: Props) {
     });
   }, [navigation, thread?.title, machine, threadId]);
 
-  const view = s.view?.machine === machine && s.view.threadId === threadId ? s.view : null;
+  const { view, references } = useThreadView(s, machine, threadId);
 
   /**
    * Everything a row needs from this screen.
@@ -131,12 +132,12 @@ export function ThreadScreen({ route, navigation }: Props) {
       const projectId = thread?.projectId;
       if (projectId) navigation.navigate("Item", { machine, projectId, number });
     },
-    onMedia: (src, alt) => navigation.navigate("Media", { src, alt }),
+    onMedia: (src, alt) => navigation.navigate("Media", { src, alt }), references,
     onToggle: store.toggleRow,
     onApproval: store.respondApproval,
     onQuestion: store.respondQuestion,
     onShowRun: (terminalId) => store.run.show(terminalId),
-  }), [slot, threadId, thread?.projectId, machine, navigation]);
+  }), [slot, threadId, thread?.projectId, machine, navigation, references]);
 
   const rows = view ? viewRows(s, view) : [];
   // Inverted: row zero is the newest. See the note at the top of the file.

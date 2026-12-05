@@ -137,6 +137,8 @@ export interface ExtensionSummary {
   sources?: string[];
   /** The ids of its panels (#249). */
   panels?: string[];
+  /** Its reference forms (#277), which every client reads to link a token in a reply. */
+  references?: ReferenceForm[];
 }
 
 /** The one machine that runs the sources of an extension. Every machine of the scope holds this record. */
@@ -1010,6 +1012,19 @@ export interface ExtensionInfo {
   sources?: SourceInfo[];
   /** Its panels, and where each one stands on this machine (#249). */
   panels?: PanelView[];
+  /** The reference forms it defines (#277): a short token in a reply that links to an address. */
+  references?: ReferenceForm[];
+}
+
+/**
+ * A reference form (#277): a prefix and a shape, never a pattern. `ABC-` then
+ * digits is the token `ABC-123`, and `url` is the address it opens, with `{n}`
+ * where the digits go. Only `digits` is a shape today.
+ */
+export interface ReferenceForm {
+  prefix: string;
+  then: "digits";
+  url: string;
 }
 
 /** The whole of one extension, for a move between machines (#248, step 1b). */
