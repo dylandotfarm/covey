@@ -1,5 +1,6 @@
 import { questionAnswers, questionAsks, type ShellRunItem, type TimelineItem, type ToolCallItem } from "@covey/protocol";
 import { noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
+import { actionTarget } from "@covey/client";
 import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
 
@@ -22,6 +23,13 @@ export interface Span {
    * columns by `width()` below, and the wrap would be wrong.
    */
   link?: string;
+  /**
+   * The id of an action a click on this span runs (#277), from a reply's
+   * `[label](covey:run/<id>)`. It is never a `link`: a terminal would hand
+   * the scheme to the operating system, and an action runs only when covey
+   * asks the reader first.
+   */
+  action?: string;
   /**
    * Blank columns the renderer added to draw a block, not content: the run
    * that pushes a message to the right edge, and the block's own padding
@@ -261,8 +269,10 @@ function inline(s: string, base: Partial<Span>, links?: LinkContext): Span[] {
     // A markdown link hides its target, so the label is coloured to say that
     // there is one. `[text](url)` used to render as its own raw source.
     else if (m[4] !== undefined) {
-      const uri = links ? targetUri(m[5]!, links) : null;
-      spans.push(uri ? { ...base, text: m[4], color: T.info, link: uri } : { ...base, text: m[4], color: T.info });
+      const action = links?.actions ? actionTarget(m[5]!) : null;
+      const uri = links && !action ? targetUri(m[5]!, links) : null;
+      if (action && links!.actions!.has(action)) spans.push({ ...base, text: m[4], color: T.accent, bold: true, action });
+      else spans.push(uri ? { ...base, text: m[4], color: T.info, link: uri } : { ...base, text: m[4], color: T.info });
     }
     else spans.push({ ...base, text: m[0].slice(2, -2), bold: true, color: T.text });
     last = m.index + m[0].length;
@@ -320,9 +330,18 @@ function indent(n: number): Span[] {
   return n > 0 ? [{ text: " ".repeat(n), pad: true }] : [];
 }
 
+/**
+ * Only the agent's own reply paints a live action link (#277). A note, a tool
+ * result and the reader's message hold text that a page or a person wrote, and
+ * a `covey:run/…` there is text.
+ */
+function agentOnlyActions(item: TimelineItem, o: RenderOpts): RenderOpts {
+  return o.links?.actions && item.kind !== "assistant" ? { ...o, links: { ...o.links, actions: undefined } } : o;
+}
+
 /** Render one item to lines, including its trailing blank line. */
 export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
-  const w = Math.max(20, o.width);
+  const w = Math.max(20, o.width); o = agentOnlyActions(item, o);
   switch (item.kind) {
     case "user": {
       const system = isSystemMessage(item);
@@ -736,6 +755,17 @@ export function colToIndex(line: Line, col: number): number {
     }
   }
   return i;
+}
+
+/** The action under a display column, for alt+click (#277). The same arithmetic as `linkAt`. */
+export function actionAt(line: Line, col: number): string | undefined {
+  let w = 0;
+  for (const sp of line) {
+    const next = w + width(sp.text);
+    if (col >= w && col < next) return sp.action;
+    w = next;
+  }
+  return undefined;
 }
 
 /**

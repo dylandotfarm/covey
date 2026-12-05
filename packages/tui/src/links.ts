@@ -33,7 +33,7 @@
  * route, so a ctrl+click opens a screenshot made on a machine anywhere in the
  * reader's own browser.
  */
-import { findReferences } from "@covey/client";
+import { findReferences, type LiveAction } from "@covey/client";
 import type { ReferenceForm } from "@covey/protocol";
 import type { Span } from "./lines.js";
 import { T } from "./theme.js";
@@ -68,6 +68,12 @@ export interface LinkContext {
    * (#277), so `ABC-123` links to the address its extension builds.
    */
   references?: ReferenceForm[];
+  /**
+   * The actions an agent's reply may offer as a link (#277), by id. Absent
+   * for every item but the agent's own reply, so a `covey:run/<id>` anywhere
+   * else is plain text.
+   */
+  actions?: Map<string, LiveAction>;
 }
 
 /**
@@ -238,7 +244,7 @@ export function linkSpans(spans: Span[], ctx: LinkContext | undefined): Span[] {
   for (const sp of spans) {
     // A link set by the caller is the better one: a tool row takes its target
     // from the tool input, which is not truncated.
-    if (sp.link || !sp.text) { out.push(sp); continue; }
+    if (sp.link || sp.action || !sp.text) { out.push(sp); continue; }
     // Code is a thing the reader copies, so a reference form is not read in it (#277). A path still links there, as before.
     const hits = findTargets(sp.text, sp.color === T.code && ctx.references ? { ...ctx, references: undefined } : ctx);
     if (hits.length === 0) { out.push(sp); continue; }

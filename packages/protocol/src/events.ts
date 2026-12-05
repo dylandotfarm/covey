@@ -64,6 +64,8 @@ export interface EventDataMap {
   "thread.waiting": { lead: string; title: string };
   /** The archive. */
   "thread.archived": { title: string };
+  /** A reader clicked an action link in a reply (#277). It is written before the command runs. */
+  "action.clicked": { extension: string; action: string; label: string };
 }
 
 export type CoveyEventKind = keyof EventDataMap;
@@ -72,7 +74,7 @@ export type CoveyEventKind = keyof EventDataMap;
 export const COVEY_EVENT_KINDS: readonly CoveyEventKind[] = [
   "pr.opened", "pr.checks", "pr.ready", "pr.conflict", "pr.pushed", "pr.review", "pr.comment", "pr.merged", "pr.closed", "pr.mergeFailed",
   "review.signedOff", "review.changesRequested", "review.dropped", "watch.budgetSpent", "issue.taken", "timer.fired",
-  "limit.hit", "limit.reset", "thread.done", "thread.failed", "thread.waiting", "thread.archived",
+  "limit.hit", "limit.reset", "thread.done", "thread.failed", "thread.waiting", "thread.archived", "action.clicked",
 ];
 
 /** One event, whatever its kind. */

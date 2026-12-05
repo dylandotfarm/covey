@@ -176,6 +176,20 @@ test("the chat's session holds the admin key and its own note, and no other sess
   assert.equal(preambleFor(s.db.getProject(chat.projectId)!), COVEY_CHAT_PREAMBLE);
 });
 
+test("a thread's own connection never clicks an action link for the reader (#277)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  const open = await socket(s.engine, t);
+  const agent = await open();
+  await agent.rpc("hello", { protocolVersion: 1, client: "covey cli", threadId: "t1" });
+  await assert.rejects(agent.rpc("action.run", { threadId: "t1", action: "open-workspace" }), (e: RpcError) => e.code === "forbidden" && /a thread cannot run one/.test(e.message));
+  // A client that names no thread is the reader's: the route answers, here that no extension defines the action.
+  const reader = await open();
+  await reader.rpc("hello", { protocolVersion: 1, client: "covey tui" });
+  await assert.rejects(reader.rpc("action.run", { threadId: "t1", action: "open-workspace" }), (e: RpcError) => e.code === "not_found");
+});
+
 test("an ordinary thread that runs an admin command is refused by name", async (t) => {
   const s = setup();
   t.after(s.cleanup);

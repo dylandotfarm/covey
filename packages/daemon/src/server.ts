@@ -387,8 +387,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "forge.test": case "events.list": case "rule.test": case "panel.list": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
-      case "transcribe":
-        return transcribeRpc(p);
+      case "transcribe": return transcribeRpc(p);
+      case "action.run": return actionRpc(engine, p, callerThread);
       case "secrets.env":
         // The one call that answers with a value, and the one that a token
         // does not open (#126). A secret belongs to the machine that runs the
@@ -660,6 +660,16 @@ function readOwner(v: unknown): ExtensionOwner {
 function extensionPut(engine: Engine, p: { bundle?: unknown; rev?: unknown; owner?: unknown }) {
   if (p.rev !== null && p.rev !== undefined && typeof p.rev !== "number") throw new EngineError("bad_request", "extension.put takes the rev that was read, or null");
   return engine.extensionPut({ bundle: p.bundle as ExtensionBundle, rev: typeof p.rev === "number" ? p.rev : null, ...(p.owner !== undefined ? { owner: readOwner(p.owner) } : {}) });
+}
+
+/**
+ * The reader's click on an action link (#277). A thread's own connection never
+ * clicks for the reader, as it never deletes for them: the agent offers the
+ * link, and a person presses it in a client.
+ */
+function actionRpc(engine: Engine, p: { threadId?: unknown; action?: unknown }, callerThread: string) {
+  if (callerThread) throw new EngineError("forbidden", "an action runs when the reader clicks its link in a client; a thread cannot run one");
+  return engine.runActionLink(String(p.threadId ?? ""), String(p.action ?? ""));
 }
 
 /**

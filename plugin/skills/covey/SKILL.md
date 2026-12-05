@@ -712,6 +712,17 @@ The rules:
   client reads the forms of the approved extensions that reach the thread's project, so an
   unapproved or changed extension links nothing. A token in code, in a link, or cut by `…` stays text, and so does
   `ABC-1.5`, where a dot joins the token to the next word.
+- **An action is a command a reply may offer as a link** (`"actions": [{"id": "open-workspace",
+  "label": "Open the workspace", "run": ["./open.sh"], "timeout": "30s"}]` in the manifest).
+  An agent writes `[click here](covey:run/open-workspace)` in its own reply, and the reader's
+  alt+click in the terminal runs it, after covey asks. The reply names the id and nothing else:
+  the command is the manifest's, so a reply cannot choose it. An action takes **no arguments** in
+  this version, and an `args` field is refused by name. The command gets `{}` on stdin, the
+  secrets the manifest names, and a time limit, and runs from the bytes that were approved. Its
+  last line of output and its failure go to the thread as a note, and the click is the event
+  `action.clicked`. Only the agent's own reply paints a live link: a tool result, a note and the
+  reader's message show the text. Write the extension's skill so that it lists its action ids,
+  because an agent offers an id it was told. An id that two extensions define is live in neither.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
   another machine) is for an extension's commands alone: a command gets it only when the
   manifest names it, and no session's environment holds it. Each machine needs its own
