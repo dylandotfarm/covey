@@ -239,3 +239,12 @@ test("crossed markup reads oddly and never throws", () => {
     assert.ok(Array.isArray(markdownBlocks(nasty)));
   }
 });
+
+test("an address a cutter ended is text, not a link, as on the page (#276)", () => {
+  for (const s of ["see https://example.com/some/long/pat…", "see https://example.com/some/long/pat..."]) {
+    assert.ok(!markdownToHtml(s).includes("<a "), "the page: " + s);
+    assert.ok(!inlineSpans(s).some((sp) => sp.kind === "link"), "the phone: " + s);
+    assert.equal(spansText(inlineSpans(s)), s);
+  }
+  assert.ok(inlineSpans("see https://example.com/x").some((sp) => sp.kind === "link"));
+});
