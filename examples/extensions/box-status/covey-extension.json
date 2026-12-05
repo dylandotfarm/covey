@@ -1,7 +1,13 @@
 {
   "name": "box-status",
-  "description": "A sample panel: host, time, load, disk and memory of the machine that runs it, one row of every kind, and a switch that makes it fail.",
+  "description": "A sample panel: host, time, load, disk and memory of the machine that runs it, one row of every kind, and a switch that makes it fail. It also holds an action link and a reference form.",
   "panels": [
     { "id": "box", "title": "Box status", "place": "sidebar", "run": ["node", "./panel.mjs"], "every": "1m", "timeout": "10s" }
+  ],
+  "actions": [
+    { "id": "box-load", "label": "Show the load", "run": ["node", "./load.mjs"], "timeout": "10s" }
+  ],
+  "references": [
+    { "prefix": "BOX-", "then": "digits", "url": "https://example.com/boxes/BOX-{n}" }
   ]
 }

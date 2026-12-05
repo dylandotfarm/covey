@@ -23,6 +23,8 @@ test("the sample reads as an extension with one sidebar panel", () => {
   const m = manifest as Exclude<typeof manifest, { error: string }>;
   assert.deepEqual(m.panels.map((p) => [p.id, p.place]), [["box", "sidebar"]]);
   assert.deepEqual(m.secrets, []);
+  assert.deepEqual(m.actions.map((a) => a.id), ["box-load"]);
+  assert.deepEqual(m.references.map((r) => r.prefix), ["BOX-"]);
   assert.equal(existsSync(join(dir, "README.md")), true);
 });
 
@@ -33,8 +35,13 @@ test("the sample prints rows of every kind and every tone, and names no path of 
   const rows = (answer as { rows: { kind: string; tone?: string }[] }).rows;
   assert.deepEqual([...new Set(rows.map((r) => r.kind))].sort(), ["link", "meter", "status", "text"]);
   assert.deepEqual([...new Set(rows.filter((r) => r.tone).map((r) => r.tone))].sort(), ["error", "idle", "ok", "warn"]);
-  const files = ["panel.mjs", "covey-extension.json", "README.md"].map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
+  const files = ["panel.mjs", "load.mjs", "covey-extension.json", "README.md"].map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
   assert.doesNotMatch(files, /\/home\/|\/Users\//, "no path of one machine");
+});
+
+test("the sample action prints one line and takes no argument", () => {
+  const out = execFileSync(process.execPath, [join(dir, "load.mjs")], { encoding: "utf8" });
+  assert.match(out, /^load on .+: \d+\.\d\d \d+\.\d\d \d+\.\d\d\n$/);
 });
 
 test("the failure flag makes the sample fail with its reason on stderr", () => {
