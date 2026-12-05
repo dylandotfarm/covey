@@ -6,7 +6,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { builtinPreset } from "./builtin.js";
@@ -112,6 +112,12 @@ test("a lock left by a command that was killed does not stop the next write", as
   assert.ok(Date.now() - started < 5_000, "the write does not wait out the lock of a process that is gone");
   assert.equal((await forge.pullRequestByNumber(1))!.comments.length, 1);
   assert.ok(!existsSync(lock), "the write gave its own lock back");
+
+  // A command killed between the `mkdir` of the lock and the write of its pid leaves a lock with no name.
+  mkdirSync(lock);
+  utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  await forge.commentPullRequest!(1, "after a kill with no pid");
+  assert.equal((await forge.pullRequestByNumber(1))!.comments.length, 2);
 });
 
 test("the manifest of the built-in preset names its kind and no verb it has not got", () => {

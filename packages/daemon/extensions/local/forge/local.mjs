@@ -24,7 +24,7 @@
 // This file holds no decision. Covey decides news, review, readiness and
 // signatures; this only reads and acts.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -108,6 +108,34 @@ function gone(pid) {
   try { process.kill(pid, 0); return false; } catch (e) { return e?.code === "ESRCH"; }
 }
 
+/** A lock that names no process is stale only once it is older than the moment between `mkdir` and the write of its pid. */
+const UNNAMED_LOCK_MS = 2_000;
+
+/** True when the lock is stale: its process is gone, or it never named one and is old. */
+function stale(lock) {
+  const owner = lockOwner(lock);
+  if (owner !== null) return gone(owner);
+  try { return Date.now() - statSync(lock).mtimeMs > UNNAMED_LOCK_MS; } catch { return false; }
+}
+
+/**
+ * Remove a stale lock, and say whether the caller may try again. The lock is
+ * first renamed to a name of this process alone, so two waiters can never
+ * both remove it: the second rename fails. The lock is judged again under
+ * the new name. When another command took it between the test and the
+ * rename, it is put back. If a third command took the lock in that moment as
+ * well, the put-back fails and two commands hold the record; that needs three
+ * commands inside a few microseconds, after one was killed.
+ */
+function breakStale(lock) {
+  if (!stale(lock)) return false;
+  const grave = `${lock}.stale-${process.pid}-${Date.now()}`;
+  try { renameSync(lock, grave); } catch { return true; }
+  if (stale(grave)) { rmSync(grave, { recursive: true, force: true }); return true; }
+  try { renameSync(grave, lock); } catch { /* see above */ }
+  return false;
+}
+
 /**
  * A lock that a second command waits for, so two threads never lose a write.
  * The lock names the process that holds it. The runner kills a command at its
@@ -123,9 +151,7 @@ async function withState(change) {
   for (;;) {
     try { mkdirSync(lock); writeFileSync(join(lock, "pid"), String(process.pid)); break; } catch (e) {
       if (e?.code !== "EEXIST") throw e;
-      // Read the owner twice, so a lock that another command took a moment ago is never removed.
-      const owner = lockOwner(lock);
-      if (owner !== null && gone(owner) && lockOwner(lock) === owner) { rmSync(lock, { recursive: true, force: true }); continue; }
+      if (breakStale(lock)) continue;
       if (Date.now() > until) throw new Error(`another command holds ${lock}; remove it if no covey command runs`);
       await new Promise((r) => setTimeout(r, 50));
     }
