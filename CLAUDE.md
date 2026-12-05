@@ -819,6 +819,30 @@
   its own `width`. Never let two children of that row both want more than there is: what
   flex settles there depends on a cached text measurement, which is how the width the
   client *mounted* at used to change this row and no other.
+- **Extensions** (#248, step 1a) make covey the reader's own without a change to its code.
+  An extension is a directory of plain files at `<COVEY_HOME>/extensions/<name>/`
+  (`covey-extension.json`, `skills/` in Claude Code's plugin format), and **it never lives
+  in a repository** and is never read from a worktree or from `.covey/`: an agent can write
+  there, and a clone brings code of an unknown author. Three facts are kept apart in
+  `packages/daemon/src/extensions.ts`. The files are the reader's user's and are trusted
+  for nothing. The *scope record* (`extensions` table: covey, fleet or project, the `rev`,
+  the approval) is the daemon's, so a file cannot change its own scope or approve itself.
+  The *approval* is the hash of every file plus the hash of each one, and the scope it was
+  given for; before each use the daemon hashes again, and a difference gives the session
+  nothing and writes a note that names the file — `Extensions.useExtensions` reads the bytes
+  once, hashes those bytes and builds the plugin (`<root>/.plugins/<name>-<hash>`) from the
+  same bytes, so a file changed between the check and the copy cannot reach a session. A
+  link in the directory is refused, never followed. A write is a compare-and-set on `rev`
+  (`checkRev`): a stale writer is refused by name, a save that changes nothing is not an edit,
+  and an approval carries the `rev` as well as the hash, so a scope change between the
+  question and the answer cannot be approved by the old yes. `extension.approve` from a
+  connection that names a thread is the chat's and asks the reader (`adminAsk`); from a client
+  that names none it is the reader's own and does not — the daemon cannot tell the two
+  apart on the wire, and says so (the token already opens a shell here). A manifest may name
+  `secrets`, `sources`, `rules`, `forge` and `panels`; this version runs none of them and the
+  approval says so. This is one machine only: the fleet route (`--on`, `extension sync`) and
+  machine secrets are step 1b. Change `packages/cli/src/adminExtension.ts` and the skill's
+  *The covey chat* section together.
 - A project's URL names the *repository*; how to reach it is each machine's own business
   (#157). The client sends one URL to the whole pool, and every daemon works out its own
   clone URL with `cloneUrlsFor` — two machines may be set up for different styles of
