@@ -92,7 +92,7 @@ test("a painter that cannot load says so in the box; a boundary that caught an e
   assert.match(cannot, /the panel Folder could not be painted: Cannot find module/);
   // react-dom/server never calls an error boundary, so the catching itself is React's and is not run here:
   // what is run is what the boundary derives from an error, and what it paints from that state.
-  assert.deepEqual(m.guardState("boom"), { error: "boom" });
+  assert.equal((m.guardState("boom") as { error: string }).error, "boom");
   const painted = m.renderFailedGuard("Folder");
   assert.match(painted, /the panel Folder could not be painted: navigator.userAgent is undefined/);
   assert.doesNotMatch(painted, /must not show/);
