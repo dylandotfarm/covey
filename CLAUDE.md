@@ -745,7 +745,7 @@
   plans again, and moves. It holds no state, which is the reason it is not a field on the
   thread row: no daemon dials a daemon, so the daemon could not do the work at the end of
   the turn anyway, and a process that dies leaves the chat whole with nothing copied. A
-  failure goes to the chat as a message, because nobody reads the output. The TUI refuses
+  failure goes to the chat as a message, because nobody reads the output. The step is expected to die at its last call: it carries the chat's `COVEY_THREAD_ID` and `CLAUDECODE=1`, so `thread.delete` stops it as a process the thread left running, after the move is complete and before it can print. That is why the new chat's "Moved here" note, and not the step's output, is the record. The TUI refuses
   a busy chat instead of waiting. Change `packages/cli/src/adminChat.ts`, `chatMove.ts`,
   `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section together.
   Change
