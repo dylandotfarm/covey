@@ -463,3 +463,27 @@ test("the wait is a minute of the clock and not of the turn", async (t) => {
   s.cli.refusal = null;
   assert.deepEqual(await s.tick(), ["t1"]);
 });
+
+// ---- the journal of events (#251, step 3) -------------------------------------
+
+test("a limit that hits and one that resets are events, and their rules are the note and the turn", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1");
+  s.cli.refusal = REFUSED;
+  await s.send("t1", "write the tests");
+  const [hit] = s.db.listEvents({ kind: "limit.hit" });
+  assert.equal((hit!.event.data as { round: number }).round, 1);
+  assert.equal((hit!.event.data as { resetsAt: string }).resetsAt, s.thread("t1").usageLimit!.resetsAt);
+  assert.deepEqual(hit!.actions.map((a) => `${a.rule}/${a.action}:${a.state}`), ["limit.note/note:done"]);
+  assert.match(s.notes("t1").at(-1)!, /Nothing is needed from you/, "the note the reader saw before");
+  assert.deepEqual(s.db.listEvents({ kind: "thread.failed" }), [], "a held limit is not a failure");
+
+  s.cli.refusal = null;
+  s.advance(RESET - START + 2 * MINUTE);
+  await s.tick();
+  const [reset] = s.db.listEvents({ kind: "limit.reset" });
+  assert.deepEqual(reset!.event.data, { round: 1 });
+  assert.deepEqual(reset!.actions.map((a) => `${a.rule}/${a.action}:${a.state}`), ["limit.turn/turn:done"]);
+  assert.ok(s.turns("t1").length >= 2, "the work was sent again");
+});

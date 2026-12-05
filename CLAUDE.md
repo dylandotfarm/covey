@@ -947,6 +947,34 @@
   silence. `git` stays covey's own (`integrate/git.ts`: `revList` and the push), as no forge
   owns a commit range. Change `forge/github.mjs`, `verbs.ts` and the skill's *The covey chat*
   section together. The loop's events, rules and the `run` action are step 3 and later.
+- **Events and the rule table** (#251, step 3; the design is the comment on #248). A decision
+  becomes an event, the event is written to the `events` table, and a rule table says what
+  follows. `@covey/protocol` holds one `data` type for each kind (`events.ts`);
+  `daemon/src/events.ts` is the bus, `rules.ts` the pure table (`DEFAULT_RULES`, today's
+  behaviour in code), `eventActions.ts` the five built-in actions and `eventsOf.ts` the
+  mapping from `news`. Six rules, each a way the step could change what a reader sees.
+  **The journal comes first**: every event of a batch is written before any action runs, each
+  action is `started` before and recorded after, and a restart marks what it cut short
+  `interrupted` and never runs it again. **Each kind has one decider and one daemon**; the
+  decider calls `emit` and the rules do the act, so never write `this.note`, `archiveWhenIdle`
+  or a turn *beside* an `emit` for the same event. **A decision that needs the whole batch is
+  `settle`** (`settlePoll`: the end of the watch, the round budget): it runs after `merge`
+  — the one action that decides — and before the acts, and may add events. **One batch is one
+  turn** — a rule's action runs once per `emit`, over every event it matched. `exclusive`
+  drops the non-exclusive actions not yet run: a merge that archives writes one note carrying
+  the rest of the batch, so no turn follows, and a reviewer out of rounds makes none either.
+  **`cause` is automatic**: an event made while an action runs has that action's event as its
+  cause (`AsyncLocalStorage`, ended when the action ends, so a callback from a session an
+  action started is nobody's effect), and a chain stops at a depth of three with a note that
+  names the rule. **`emit` stays synchronous when its actions are** — `armUsageLimit` writes
+  its note on the row's own frame, and an `await` of a ready value would not — so never make
+  `EventBus.emit` an `async` function. `pr.ready` is news when it becomes true, and again for
+  an `auto` watch with a merge still to try, never on every poll. `threadNews` runs in
+  `emitUpserted`, over the thread as the clients last saw it (`seenThreads`), so the first row
+  after a start says nothing. The journal is redacted per string, keeps 72 hours and 20 000
+  rows, and `covey events` reads it (`events.list`, gated by the socket alone, as
+  `forge.test` is). Change `packages/cli/src/events.ts` and the skill together. Rules in
+  config, the `run` action, sources, `newThread` and panels are later steps.
 - A project's URL names the *repository*; how to reach it is each machine's own business
   (#157). The client sends one URL to the whole pool, and every daemon works out its own
   clone URL with `cloneUrlsFor` — two machines may be set up for different styles of
