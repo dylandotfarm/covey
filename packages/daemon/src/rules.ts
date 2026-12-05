@@ -14,13 +14,27 @@ import type { CoveyEvent, CoveyEventKind } from "@covey/protocol";
 
 /** The built-in actions. `merge` decides and the rest act. */
 export type ActionName = "turn" | "note" | "archive" | "review" | "merge";
+export const ACTION_NAMES: readonly ActionName[] = ["turn", "note", "archive", "review", "merge"];
+
+/**
+ * The `run` action (#251, step 4): one command of an extension. The program
+ * and its arguments are a list, and covey never joins them into a string for
+ * a shell. An argument that starts `./` names a file of the extension.
+ */
+export interface RunAction { run: string[]; timeoutMs?: number }
+
+/** What a rule does: a built-in action by name, or a command. */
+export type RuleAction = ActionName | RunAction;
+
+/** Where a rule from config came from: the extension, and the hash its files had when it was read. */
+export interface RuleSource { extension: string; hash: string; rank: 1 | 2 | 3 }
 
 export interface Rule {
   id: string;
   on: CoveyEventKind | CoveyEventKind[];
   /** Exact values of fields of `data`. There is no expression language. */
   match?: Record<string, string | number | boolean | null>;
-  do: ActionName[];
+  do: RuleAction[];
   /**
    * When this rule matches a batch, the actions of rules that are not
    * exclusive and have not run yet are dropped. A merge that archives the
@@ -31,6 +45,8 @@ export interface Rule {
   off?: boolean;
   /** Why a reader may not switch this rule off, when they may not. */
   locked?: string;
+  /** Set on a rule that an extension wrote. The default table has none. */
+  source?: RuleSource;
 }
 
 /**
@@ -42,28 +58,32 @@ export const DEFAULT_RULES: readonly Rule[] = [
   // the rest: no work in the batch, one try for each head, never under a turn.
   { id: "ready.merge", on: "pr.ready", match: { policy: "auto" }, do: ["merge"] },
   // A pull request that opened gets its reviewers.
-  { id: "opened.review", on: "pr.opened", do: ["review"] },
+  { id: "opened.review", on: "pr.opened", do: ["review"], locked: "it starts the reviewers of every pull request" },
   { id: "issue.note", on: "issue.taken", do: ["note"] },
   { id: "limit.note", on: "limit.hit", do: ["note"] },
   { id: "limit.turn", on: "limit.reset", do: ["turn"] },
   { id: "timer.turn", on: "timer.fired", do: ["turn"] },
-  { id: "signedoff.note", on: "review.signedOff", do: ["note", "archive"] },
+  { id: "signedoff.note", on: "review.signedOff", do: ["note", "archive"], locked: "it ends a review that signed off" },
   { id: "changes.note", on: "review.changesRequested", do: ["note"] },
-  { id: "dropped.turn", on: "review.dropped", match: { watching: true }, do: ["turn"] },
-  { id: "dropped.note", on: "review.dropped", match: { watching: false }, do: ["note"] },
+  { id: "dropped.turn", on: "review.dropped", match: { watching: true }, do: ["turn"], locked: "it tells the author that a review ended with no verdict" },
+  { id: "dropped.note", on: "review.dropped", match: { watching: false }, do: ["note"], locked: "it tells the reader that a review ended with no verdict" },
   // A reviewer whose budget is spent ends there: the author is told by
   // `review.dropped`, and the batch makes no turn for the reviewer.
-  { id: "budget.reviewer", on: "watch.budgetSpent", match: { role: "reviewer" }, do: ["note"], exclusive: true },
+  { id: "budget.reviewer", on: "watch.budgetSpent", match: { role: "reviewer" }, do: ["note"], exclusive: true, locked: "it ends a review that is out of rounds without a turn" },
   { id: "budget.note", on: "watch.budgetSpent", match: { role: "author" }, do: ["note"] },
   // The merge archives the thread and writes one note, which carries the rest
   // of the batch. `archiveOnMerge` switches this rule off, and then the news
   // of the merge is a turn like any other.
   { id: "merged.archive", on: "pr.merged", do: ["note", "archive"], exclusive: true },
   // One batch is one turn, whichever of its events matched.
-  { id: "news.turn", on: ["pr.checks", "pr.conflict", "pr.pushed", "pr.review", "pr.comment", "pr.merged", "pr.closed", "pr.mergeFailed"], do: ["turn"] },
+  { id: "news.turn", on: ["pr.checks", "pr.conflict", "pr.review", "pr.comment", "pr.merged", "pr.closed", "pr.mergeFailed"], do: ["turn"] },
+  // A reviewer hears a push and reads the change again. Without this turn the
+  // reviewer never reads it and the author waits for ever. It is the one turn
+  // of the table that a reader may not switch off.
+  { id: "reviewer.pushed.turn", on: "pr.pushed", match: { role: "reviewer" }, do: ["turn"], locked: "a reviewer reads a push only through this turn, and the author waits for ever without it" },
   // A closed pull request ends a reviewer the way a merge does. Only a close:
   // the author may reopen it.
-  { id: "reviewer.closed.archive", on: "pr.closed", match: { role: "reviewer" }, do: ["archive"] },
+  { id: "reviewer.closed.archive", on: "pr.closed", match: { role: "reviewer" }, do: ["archive"], locked: "it ends a review of a pull request that closed" },
 ];
 
 /** What the machine's settings change in the table. */
@@ -89,12 +109,18 @@ export function matches(rule: Rule, ev: CoveyEvent): boolean {
 /** One planned act: the rule, the action, and the events of the batch that matched. */
 export interface PlannedAction {
   rule: string;
-  action: ActionName;
+  action: ActionName | "run";
+  /** What `ran` remembers: `rule/action`, or `rule/run:N` for the Nth action of a rule. */
+  key: string;
+  /** What a reader is told: `turn`, or `run ./mail.py`. */
+  label: string;
   events: CoveyEvent[];
+  run?: RunAction;
+  source?: RuleSource;
 }
 
 /** `merge` decides, so it runs before the settle step; every other action runs after. */
-export function phaseOf(action: ActionName): 0 | 1 {
+export function phaseOf(action: ActionName | "run"): 0 | 1 {
   return action === "merge" ? 0 : 1;
 }
 
@@ -108,14 +134,26 @@ export function planBatch(rules: readonly Rule[], batch: readonly CoveyEvent[], 
   const exclusive = hits.some((h) => h.rule.exclusive);
   const planned: PlannedAction[] = [];
   for (const h of hits) {
-    for (const action of h.rule.do) {
-      const key = `${h.rule.id}/${action}`;
-      if (ran.has(key)) continue;
+    h.rule.do.forEach((act, i) => {
+      const key = actionKey(h.rule.id, act, i);
+      if (ran.has(key)) return;
       // An exclusive match drops what is yet to run in rules that are not exclusive.
-      if (exclusive && !h.rule.exclusive) continue;
-      planned.push({ rule: h.rule.id, action, events: h.events });
-    }
+      if (exclusive && !h.rule.exclusive) return;
+      const p: PlannedAction = typeof act === "string"
+        ? { rule: h.rule.id, action: act, key, label: act, events: h.events }
+        : { rule: h.rule.id, action: "run", key, label: `run ${act.run.join(" ")}`, events: h.events, run: act, ...(h.rule.source ? { source: h.rule.source } : {}) };
+      // One batch is one turn, whichever rule asked: a second rule that wants
+      // a turn adds its events to the first one's.
+      const twin = p.action === "turn" ? planned.find((q) => q.action === "turn") : undefined;
+      if (twin) twin.events = [...twin.events, ...p.events.filter((e) => !twin.events.includes(e))];
+      else planned.push(p);
+    });
   }
   // `sort` is stable, so the table's order holds inside a phase.
   return planned.sort((a, b) => phaseOf(a.action) - phaseOf(b.action));
+}
+
+/** The name a planned act is journaled under and remembered by: a run has an index, because a rule may hold several. */
+export function actionKey(rule: string, act: RuleAction, index: number): string {
+  return typeof act === "string" ? `${rule}/${act}` : `${rule}/run:${index}`;
 }

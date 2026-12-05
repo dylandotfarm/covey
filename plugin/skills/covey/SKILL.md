@@ -644,6 +644,16 @@ The rules:
   <id>` of a thread of that project. A project's own approved preset replaces the built-in
   GitHub one; an unapproved or changed one is refused by name and is never replaced in
   silence.
+- **Rules are part of an extension.** A `"rules"` list in `covey-extension.json` (or a `rules.json`)
+  says what covey does when an event happens: `{"id": "mail", "on": "pr.merged", "do": [{"run":
+  ["./mail.sh"], "timeout": "30s"}]}`. A project's own extension takes the project's rules; a
+  rule with the id of a default rule replaces it for that scope, and `{"id": "merged.archive",
+  "off": true}` switches that one off and no other. The `run` command gets the event as JSON on
+  stdin, only the secrets the manifest names, and a time limit; it never gets a shell. A rule the
+  review gate needs (for example `reviewer.pushed.turn`) cannot be switched off, and the save is
+  refused by name. Prove a rule with `covey rule test event.json` before you ask the reader to
+  approve it; nothing runs until a person approves the hash, and a changed file suspends it.
+  A command that fails changes no decision of covey: the thread gets a note that names the rule.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
   another machine) is for an extension's commands alone: a command gets it only when the
   manifest names it, and no session's environment holds it. Each machine needs its own
@@ -759,6 +769,8 @@ covey threads get <id> <path> [--out F]
                               one file out of it
 covey events [--mine] [--kind K] [--batch B] [--since 2h] [--limit N] [--json]
                               the journal of events on this machine, and what each rule did
+covey rule test <event.json>  which rules match one event ({"kind":"timer.fired","data":{}}) and which
+                              actions would run, for this thread's project. It runs nothing
 covey env                     the secrets this thread can use, by name
 covey env exec -- <cmd>       run one command with those secrets in its environment
 covey forge test [--verb V [--args JSON]] [--pr N] [--issue N]

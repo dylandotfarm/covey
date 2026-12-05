@@ -25,7 +25,7 @@
  * cannot reach a session.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fleetKey, projectPool } from "@covey/client";
 import {
@@ -37,6 +37,8 @@ import type { ForgeKind } from "./integrate/forge.js";
 import type { Preset } from "./integrate/preset.js";
 import { isVerb, VERB_NAMES, WRITE_VERBS, type VerbName } from "./integrate/verbs.js";
 import type { Db } from "./db.js";
+import { readRules, type ScopedRules } from "./ruleConfig.js";
+import type { Rule } from "./rules.js";
 
 /** The most that one extension may hold. It bounds the work of a hash done before every session. */
 export const MAX_EXTENSION_FILES = 500;
@@ -125,10 +127,10 @@ export function changedFiles(was: Record<string, string>, now: Record<string, st
 export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>> }
 
 /** What the manifest says, as far as this covey reads it. */
-export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null }
+export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[] }
 
 /** Manifest keys a later step runs. Declared today, they run nothing, and the approval says so. */
-const LATER_KEYS = ["sources", "rules", "panels"];
+const LATER_KEYS = ["sources", "panels"];
 
 /** The `forge` key of a manifest, or what is wrong with it. Every `./` path must be a file the hash covers. */
 export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): ForgeManifest | null | { error: string } {
@@ -162,8 +164,10 @@ export function readManifest(name: string, files: Map<string, Buffer>): Manifest
   if (!Array.isArray(secrets) || secrets.some((s) => typeof s !== "string")) return { error: `"secrets" in ${EXTENSION_MANIFEST} must be a list of names` };
   const forge = readForgeManifest(o.forge, files);
   if (forge && "error" in forge) return forge;
+  const rules = readRules(o, files);
+  if ("error" in rules) return rules;
   const unsupported = LATER_KEYS.filter((k) => k in o || [...files.keys()].some((f) => f === k || f.startsWith(`${k}/`) || f === `${k}.json`));
-  return { secrets: secrets as string[], unsupported, forge };
+  return { secrets: secrets as string[], unsupported, forge, rules };
 }
 
 /** The skills of a set of files: each `skills/<dir>/SKILL.md`, by directory name. */
@@ -174,6 +178,11 @@ export function skillsOf(files: Map<string, Buffer>): string[] {
     if (m) out.add(m[1]!);
   }
   return [...out].sort();
+}
+
+/** A file that starts with `#!` is a script: `./log.sh` as a command needs the bit, and the hash does not carry a mode. */
+function markScripts(dir: string, files: Map<string, Buffer>): void {
+  for (const [rel, data] of files) if (data.subarray(0, 2).toString("latin1") === "#!") chmodSync(join(dir, rel), 0o755);
 }
 
 const sameScope = (a: ExtensionScope | null, b: ExtensionScope) => !!a && JSON.stringify(a) === JSON.stringify(b);
@@ -236,7 +245,7 @@ export class Extensions {
     const held = new Set(this.db.secretKeys("machine", ""));
     const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
     const [state, reason] = this.stateOf(r, read, missingSecrets);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}) } };
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}) } };
   }
 
   private stateOf(r: ExtensionRecord, read: ExtensionFiles, missing: string[]): [ExtensionState, string?] {
@@ -300,6 +309,7 @@ export class Extensions {
       const writes = info.forge.filter((v) => (WRITE_VERBS as string[]).includes(v));
       parts.push(`it provides the forge of every project in that scope: ${info.forge.length} commands that run on this machine with its own logins, ${writes.length ? `of which ${writes.join(", ")} write, and run only when a person or an auto policy asked` : "none of which writes"}`);
     }
+    if (info.rules?.length) parts.push(this.describeRules(name, info.rules));
     if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);
     return parts.join("; ");
   }
@@ -373,6 +383,10 @@ export class Extensions {
     const scope = readScope(bundle.scope);
     if (!Number.isInteger(bundle.rev) || bundle.rev < 1) throw new EngineError("bad_request", "the bundle carries no rev");
     const files = this.decodeBundle(bundle);
+    // The rules in a bundle are read the way a save reads them, so an edit that
+    // switches off a rule the review gate needs is refused here by name too.
+    const manifest = readManifest(name, files.files);
+    if ("error" in manifest && /review gate/.test(manifest.error)) throw new EngineError("bad_request", manifest.error);
     if (files.hash !== bundle.hash) throw new EngineError("conflict", `the files of ${name} hash to ${files.hash} here, not to the ${bundle.hash} that was sent, so nothing was written`);
     return this.db.transaction(() => {
       const was = this.db.getExtension(name);
@@ -473,10 +487,11 @@ export class Extensions {
    * edited, or that holds one file more, is thrown away and built again.
    */
   private materialise(dir: string, want: Map<string, Buffer>): string | null {
-    if (this.holds(dir, want)) return dir;
+    if (this.holds(dir, want)) { markScripts(dir, want); return dir; }
     const tmp = `${dir}.tmp-${process.pid}`;
     rmSync(tmp, { recursive: true, force: true });
     for (const [rel, data] of want) { mkdirSync(dirname(join(tmp, rel)), { recursive: true }); writeFileSync(join(tmp, rel), data); }
+    markScripts(tmp, want);
     rmSync(dir, { recursive: true, force: true });
     try { renameSync(tmp, dir); } catch { rmSync(tmp, { recursive: true, force: true }); return null; }
     return dir;
@@ -511,6 +526,63 @@ export class Extensions {
     const verbs: Preset["verbs"] = {};
     for (const [verb, argv] of Object.entries(manifest.forge.verbs) as [VerbName, string[]][]) verbs[verb] = argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a));
     return { name: r.name, source: "extension", verbs, env: this.commandEnv(r.name) };
+  }
+
+  /**
+   * The rules of the approved extensions that reach a project, with the hash
+   * their files had when they were read (#251, step 4). An extension that is
+   * not approved gives none: a person has not read it. `notInForce` names
+   * each one that holds rules and gives none.
+   */
+  rulesFor(project: Project | null, fleet: string): { sets: ScopedRules[]; notInForce: { extension: string; why: string }[] } {
+    const ctx = { fleet, pool: project ? projectPool(project) : null };
+    const sets: ScopedRules[] = [];
+    const notInForce: { extension: string; why: string }[] = [];
+    for (const r of this.db.listExtensions()) {
+      if (!scopeReaches(r.scope, ctx)) continue;
+      const { info, read } = this.inspect(r);
+      if (info.state === "approved" && read) {
+        const m = readManifest(r.name, read.files);
+        if (!("error" in m) && m.rules.length) sets.push({ extension: r.name, hash: read.hash, rank: r.scope.kind === "project" ? 3 : r.scope.kind === "fleet" ? 2 : 1, rules: m.rules });
+      } else if (info.state !== "approved" && (info.rules?.length || r.approvedHash)) {
+        notInForce.push({ extension: r.name, why: `it is ${info.state}${info.reason ? `: ${info.reason}` : ""}` });
+      }
+    }
+    return { sets, notInForce };
+  }
+
+  /** The sentence that says what the rules of an extension would do, for the question the reader answers. */
+  private describeRules(name: string, ids: string[]): string {
+    const read = readExtensionFiles(this.dirOf(name));
+    const m = "error" in read ? null : readManifest(name, read.files);
+    if (!m || "error" in m) return `it holds the rules ${ids.join(", ")}`;
+    const each = m.rules.map((r) => {
+      if (r.off) return `${r.id} switches off the rule of that name`;
+      const on = Array.isArray(r.on) ? r.on.join(" or ") : r.on;
+      const acts = r.do.map((a) => (typeof a === "string" ? a : `runs \`${a.run.join(" ")}\` on this machine (limit ${Math.round((a.timeoutMs ?? 30_000) / 1000)}s)`)).join(", then ");
+      return `${r.id}: on ${on}, ${acts}`;
+    });
+    return `it holds ${m.rules.length} rule${m.rules.length === 1 ? "" : "s"} that act whenever a thread in that scope has the event (${each.join("; ")})`;
+  }
+
+  /**
+   * What a `run` action starts, from a copy of the bytes that were hashed a
+   * moment ago: the program and its arguments with every `./` made a path in
+   * the copy, the directory the command works in, and the secrets its manifest
+   * names. It refuses when the extension is not approved now, and when its
+   * files are not the ones the rule was read from.
+   */
+  prepareRun(source: { extension: string; hash: string }, argv: string[]): { argv: string[]; cwd: string; env: Record<string, string> } {
+    const r = this.db.getExtension(source.extension);
+    if (!r) throw new EngineError("not_found", `this machine holds no extension named ${source.extension}`);
+    const { info, read } = this.inspect(r);
+    if (info.state !== "approved" || !read) throw new EngineError("not_approved", `${source.extension} is ${info.state}${info.reason ? `: ${info.reason}` : ""}; a person must approve it again`);
+    if (read.hash !== source.hash) throw new EngineError("conflict", `the files of ${source.extension} changed after this rule was read; the next event reads the rules again`);
+    const dir = this.materialise(join(this.root, ".runs", `${source.extension}-${read.hash.slice(0, 16)}`), new Map(read.files));
+    if (!dir) throw new EngineError("internal", `the extension ${source.extension} could not be prepared to run`);
+    const cwd = join(this.root, ".data", source.extension);
+    mkdirSync(cwd, { recursive: true });
+    return { argv: argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a)), cwd, env: this.commandEnv(source.extension) };
   }
 
   /** Whether `dir` holds exactly these files with exactly these bytes. */

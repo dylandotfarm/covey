@@ -26,6 +26,9 @@ import type { CoveyEvent, CoveyEventKind, EventActionRecord, EventDataMap, Event
 import type { Db } from "./db.js";
 import { planBatch, type ActionName, type PlannedAction, type Rule } from "./rules.js";
 
+/** The name an action handler is found by: the built-in actions and `run`. */
+export type HandlerName = ActionName | "run";
+
 /** An event before the bus gives it an id, a time and a batch. */
 export interface EventDraft<K extends CoveyEventKind = CoveyEventKind> {
   kind: K;
@@ -50,7 +53,9 @@ export interface ActionOutcome {
 
 export interface ActionCall<S> {
   rule: string;
-  action: ActionName;
+  action: HandlerName;
+  /** The planned act, which holds a `run` action's command and where its rule came from. */
+  planned: PlannedAction;
   /** The events of the batch that the rule matched. */
   events: CoveyEvent[];
   /** The whole batch so far, with what earlier actions added. */
@@ -64,8 +69,9 @@ export type ActionHandler<S = unknown> = (call: ActionCall<S>) => ActionOutcome 
 export interface BusOptions<S> {
   db: Db;
   now: () => number;
-  rules: () => readonly Rule[];
-  handlers: Partial<Record<ActionName, ActionHandler<S>>>;
+  /** The table in force for one thread: the rules of its project and fleet are in it. */
+  rules: (thread: string) => readonly Rule[];
+  handlers: Partial<Record<HandlerName, ActionHandler<S>>>;
   /** Where an event is from: this machine's id and fleet. */
   machine: () => { id: string; fleet: string | null };
   /** The `projectPool` key of the thread's project, or null for a thread that is gone. */
@@ -121,8 +127,10 @@ export class EventBus<S = undefined> {
 
   /** Write down what a restart cut short, and trim the journal. Call once at start. */
   start(): void {
-    const n = this.o.db.interruptEventActions(new Date(this.o.now()).toISOString());
-    if (n) this.o.log?.(`events: ${n} row${n === 1 ? "" : "s"} had an action that a restart cut short`);
+    const cut = this.o.db.interruptEventActions(new Date(this.o.now()).toISOString());
+    if (cut.rows) this.o.log?.(`events: ${cut.rows} row${cut.rows === 1 ? "" : "s"} had an action that a restart cut short`);
+    // A command may have run in part. Covey never runs it again, and says so.
+    for (const c of cut.runs) this.o.warn(c.thread, `The daemon restarted while the rule ${c.rule} was running ${c.action} after ${c.kind}. Covey does not run it again: it may have run in part, and a person has to look.`);
     this.prune(true);
   }
 
@@ -160,7 +168,7 @@ export class EventBus<S = undefined> {
     for (;;) {
       const next = this.nextAction(c, phase);
       if (!next) return;
-      c.ran.add(`${next.rule}/${next.action}`);
+      c.ran.add(next.key);
       const out = this.run(next, c);
       const added = (o: ActionOutcome) => {
         if (o.emit?.length) this.journal(o.emit.map((d) => ({ ...d, cause: d.cause ?? next.events[0]!.id })), c);
@@ -172,10 +180,10 @@ export class EventBus<S = undefined> {
 
   /** The first action of the plan that may run, or null. Events past the depth limit are named once and skipped. */
   private nextAction(c: Run<S>, phase: 0 | 1): PlannedAction | null {
-    const plan = planBatch(this.o.rules(), c.batch, c.ran);
+    const plan = planBatch(this.o.rules(c.batch[0]!.thread), c.batch, c.ran);
     for (const p of plan) {
       const live = p.events.filter((e) => !this.tooDeep(e, c.stopped, p));
-      if (live.length === 0) { c.ran.add(`${p.rule}/${p.action}`); continue; }
+      if (live.length === 0) { c.ran.add(p.key); continue; }
       if ((p.action === "merge" ? 0 : 1) !== phase) continue;
       return { ...p, events: live };
     }
@@ -186,7 +194,7 @@ export class EventBus<S = undefined> {
     if (this.depth(e) < MAX_CHAIN_DEPTH) return false;
     if (!stopped.has(`${e.id}/${p.rule}`)) {
       stopped.add(`${e.id}/${p.rule}`);
-      const text = `Covey stopped a chain of events at a depth of ${MAX_CHAIN_DEPTH}: ${e.kind} was caused by ${MAX_CHAIN_DEPTH} events before it, so the rule ${p.rule} did not run ${p.action}.`;
+      const text = `Covey stopped a chain of events at a depth of ${MAX_CHAIN_DEPTH}: ${e.kind} was caused by ${MAX_CHAIN_DEPTH} events before it, so the rule ${p.rule} did not run ${p.label}.`;
       this.o.warn(e.thread, text);
       this.o.log?.(`events: ${text}`);
     }
@@ -221,7 +229,7 @@ export class EventBus<S = undefined> {
   }
 
   private run(p: PlannedAction, c: Run<S>): ActionOutcome | Promise<ActionOutcome> {
-    const record = (state: EventActionRecord["state"], detail: string | null): EventActionRecord => ({ rule: p.rule, action: p.action, state, detail, at: new Date(this.o.now()).toISOString() });
+    const record = (state: EventActionRecord["state"], detail: string | null): EventActionRecord => ({ rule: p.rule, action: p.label, state, detail, at: new Date(this.o.now()).toISOString() });
     const write = (r: EventActionRecord, replace: boolean) => {
       for (const e of p.events) {
         const list = c.records.get(e.id) ?? [];
@@ -242,12 +250,12 @@ export class EventBus<S = undefined> {
     const fail = (e: unknown): ActionOutcome => {
       const reason = e instanceof Error ? e.message : String(e);
       write(record("failed", reason), true);
-      this.o.warn(p.events[0]!.thread, `Covey could not run ${p.action} for the rule ${p.rule} after ${p.events[0]!.kind}: ${reason}. What covey decided stands.`);
+      this.o.warn(p.events[0]!.thread, `Covey could not run ${p.label} for the rule ${p.rule} after ${p.events[0]!.kind}: ${reason}. What covey decided stands.`);
       return { state: "failed", detail: reason };
     };
     const scope = { cause: p.events[0]!.id, active: true };
     try {
-      const out = running.run(scope, () => handler({ rule: p.rule, action: p.action, events: p.events, batch: c.batch, shared: c.shared }));
+      const out = running.run(scope, () => handler({ rule: p.rule, action: p.action, planned: p, events: p.events, batch: c.batch, shared: c.shared }));
       if (!(out instanceof Promise)) { scope.active = false; return settle(out); }
       return out.then((o) => { scope.active = false; return settle(o); }, (e) => { scope.active = false; return fail(e); });
     } catch (e) {

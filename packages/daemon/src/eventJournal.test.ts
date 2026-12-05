@@ -257,9 +257,14 @@ test("a merge that is held for a running turn is recorded as skipped, and tried 
   await s.poll();
   const [held] = journal(s, "pr.ready");
   assert.deepEqual(held!.actions.map((a) => [a.state, a.detail]), [["skipped", "a turn is running; the next poll tries again"]]);
+  // The polls between the start of the hold and its end write nothing.
+  await s.poll();
+  await s.poll();
+  assert.equal(journal(s, "pr.ready").length, 1, "one row when the hold starts, and none for each poll of about 30 seconds");
+  assert.deepEqual(s.host.merges, []);
   await s.release();
   await s.poll();
-  assert.equal(journal(s, "pr.ready").length, 2, "an auto watch offers the merge again");
+  assert.equal(journal(s, "pr.ready").length, 2, "the merge's own row when the hold ends");
   assert.deepEqual(s.host.merges, [{ number: 101, method: "merge" }]);
 });
 

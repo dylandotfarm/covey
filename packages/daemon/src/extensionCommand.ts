@@ -58,12 +58,18 @@ export function runCommand(spec: CommandSpec): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(program === "node" ? process.execPath : program, args, {
       cwd: spec.cwd, env: { ...baseEnv(), ...spec.env }, stdio: ["pipe", "pipe", "pipe"],
+      // Its own process group, so the time limit ends what the command started
+      // too: a script's `sleep` would else hold the pipe open past the limit.
+      detached: true,
     });
     const out: Buffer[] = [];
     let bytes = 0;
     let err = "";
     let failure: string | null = null;
-    const stop = (why: string) => { failure ??= why; child.kill("SIGKILL"); };
+    const stop = (why: string) => {
+      failure ??= why;
+      try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    };
     const timer = setTimeout(() => stop(`${program} did not finish in ${Math.round(timeoutMs / 1000)} seconds`), timeoutMs);
     child.stdout.on("data", (b: Buffer) => {
       bytes += b.length;

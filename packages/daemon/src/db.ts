@@ -256,13 +256,23 @@ export class Db {
    * An action that was `started` when the daemon stopped did not finish, and
    * covey does not know how far it got. It is marked, and never run again.
    */
-  interruptEventActions(at: string): number {
-    const rows = this.sql.prepare("SELECT id, actions FROM events WHERE actions LIKE '%\"started\"%'").all() as { id: string; actions: string }[];
+  /**
+   * Mark what a restart cut short. Returns the count of rows, and each `run`
+   * action among them, because a command may have run in part and the reader
+   * is told.
+   */
+  interruptEventActions(at: string): { rows: number; runs: { thread: string; rule: string; action: string; kind: string }[] } {
+    const rows = this.sql.prepare("SELECT id, thread_id, kind, actions FROM events WHERE actions LIKE '%\"started\"%'").all() as { id: string; thread_id: string; kind: string; actions: string }[];
+    const runs: { thread: string; rule: string; action: string; kind: string }[] = [];
     for (const r of rows) {
-      const next = (JSON.parse(r.actions) as EventActionRecord[]).map((a) => (a.state === "started" ? { ...a, state: "interrupted" as const, detail: "the daemon stopped before this action finished", at } : a));
+      const next = (JSON.parse(r.actions) as EventActionRecord[]).map((a) => {
+        if (a.state !== "started") return a;
+        if (a.action.startsWith("run ")) runs.push({ thread: r.thread_id, rule: a.rule, action: a.action, kind: r.kind });
+        return { ...a, state: "interrupted" as const, detail: "the daemon stopped before this action finished", at };
+      });
       this.setEventActions(r.id, next);
     }
-    return rows.length;
+    return { rows: rows.length, runs };
   }
 
   // ---- extensions (#248) --------------------------------------------------
