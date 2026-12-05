@@ -69,6 +69,8 @@ Load the \`covey\` skill (\`covey:covey\`) and follow it for that work. Load it 
 
 Nothing wakes this thread but a message. So when a turn has to end while work you started is still running — a build, a deploy, a long test run — run \`covey timer 10m --note "…"\` and stop the turn, and covey wakes you when the time is up. Never \`sleep\` and never poll to wait it out.
 
+A \`covey ask:\` message means a spawned thread needs your answer: use \`covey answer\`.
+
 A message that starts \`covey review:\` means this thread reviews another thread's change. Read that message and the skill's reviewer section; never commit, push or merge on that branch.
 
 Two rules hold before you read the skill, because a person cannot take either act back:
@@ -102,7 +104,7 @@ export const COVEY_LOCAL_PREAMBLE = `This session runs inside a covey thread of 
 
 There is no branch, no pull request and no issue here. Do not look for a git repository, do not run \`covey issue\` or \`covey pr\`, and do not offer to open one; covey refuses them for this project.
 
-Four commands of the \`covey\` skill (\`covey:covey\`) do work here, and you may load it for any of them: \`covey show <file>\` puts a picture or a video in this conversation, \`covey env\` names the secrets this thread may use, \`covey threads\` lists the other threads of this project, on this machine and on every other machine of the fleet, so you can read what they said and the files they wrote, and \`covey timer 10m --note "…"\` wakes this thread with a turn later — the way to end a turn while work you started is still running, in place of a \`sleep\` or a poll. Use a secret by writing \`$NAME\`, and never print its value.`;
+Five commands of the \`covey\` skill (\`covey:covey\`) do work here, and you may load it for any of them: \`covey show <file>\` puts a picture or a video in this conversation, \`covey env\` names the secrets this thread may use, \`covey threads\` lists the other threads of this project, on this machine and on every other machine of the fleet, so you can read what they said and the files they wrote, and \`covey timer 10m --note "…"\` wakes this thread with a turn later — the way to end a turn while work you started is still running, in place of a \`sleep\` or a poll. A \`covey ask:\` message is a spawned thread that needs your answer: use \`covey answer\`. Use a secret by writing \`$NAME\`, and never print its value.`;
 
 /**
  * What the covey chat is told instead (#247).
@@ -132,10 +134,19 @@ A delete, a move that takes a thread off its machine, and a move of this chat it
  * repository, the directory for a local project, and the admin tier for the
  * covey chat.
  */
-export function preambleFor(project: Pick<Project, "kind" | "localId">): string {
+export function preambleFor(project: Pick<Project, "kind" | "localId">, forge: "github" | "local" = "github"): string {
   if (isChatProject(project)) return COVEY_CHAT_PREAMBLE;
-  return project.kind === "local" ? COVEY_LOCAL_PREAMBLE : COVEY_PREAMBLE;
+  if (project.kind === "local") return COVEY_LOCAL_PREAMBLE;
+  return forge === "local" ? `${COVEY_PREAMBLE}\n\n${COVEY_NO_FORGE_NOTE}` : COVEY_PREAMBLE;
 }
+
+/**
+ * What a session of a project with a repository and no forge is told beside
+ * the loop. The loop is the same; only the tool changes. Keep it short: it
+ * rides on every turn. The skill's *A project with no forge* section is the
+ * long form.
+ */
+export const COVEY_NO_FORGE_NOTE = `This project has a git repository and no forge: its remote is a directory on a disk, so there is no GitHub, no \`gh\` login and no checks. Use \`covey pr open\` and the rest of the loop as the skill says, and do not run \`gh\`. A pull request here is a record in the repository's git directory, \`covey pr open\` refuses a branch with no commit, and a merge is a \`git merge\` into the base branch. There are no issues; do not run \`covey issue take\`.`;
 
 /**
  * The note for an agent that takes no plugin (#250): an ACP agent such as

@@ -1,6 +1,5 @@
-import { questionAnswers, questionAsks, type ShellRunItem, type TimelineItem, type ToolCallItem } from "@covey/protocol";
-import { noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
-import { actionTarget } from "@covey/client";
+import { questionAnswers, questionAsks, type ApprovalItem, type QuestionItem, type ShellRunItem, type TimelineItem, type ToolCallItem } from "@covey/protocol";
+import { actionTarget, askRouteLabel, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
 import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
 
@@ -454,7 +453,7 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
       const pending = item.status === "pending";
       const color = pending ? T.warning : item.status === "allowed" ? T.success : T.subtle;
       const label = pending ? "needs approval" : item.status;
-      const lines = wrapSpans([{ text: "  " }, { text: "⚠", color }, { text: ` ${item.toolName}: `, color: T.text, bold: pending }, { text: item.summary, color: T.muted }, { text: `  ${label}`, color }], w);
+      const lines = [...wrapSpans([{ text: "  " }, { text: "⚠", color }, { text: ` ${item.toolName}: `, color: T.text, bold: pending }, { text: item.summary, color: T.muted }, { text: `  ${label}`, color }], w), ...routeLines(item, w)];
       if (pending) {
         const detail = item.toolName === "Bash" ? String((item.input as any)?.command ?? "") : JSON.stringify(item.input);
         for (const l of detail.split("\n").slice(0, 12)) lines.push(...wrapSpans([{ text: "    " + l, color: T.code }], w, o.links));
@@ -472,7 +471,7 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
       // The question being answered now. Past the end once the last answer is
       // in and the round trip to the daemon has not landed yet.
       const current = pending ? answered.length : -1;
-      const lines: Line[] = [];
+      const lines: Line[] = [...routeLines(item, w)];
       asks.forEach((ask, qi) => {
         // Questions ahead of the current one stay hidden: the user cannot act
         // on them yet, and the counter already says they are coming. A settled
@@ -996,4 +995,10 @@ export class ItemLines {
 
   /** How many items are held, for a test. */
   get size() { return this.cached.size; }
+}
+
+/** The line under a request that went to the supervisor first (#54). */
+function routeLines(item: ApprovalItem | QuestionItem, w: number): Line[] {
+  const text = item.status === "pending" ? askRouteLabel(item.route) : null;
+  return text ? wrapSpans([{ text: "    " + text, color: item.route?.state === "escalated" ? T.warning : T.faint }], w) : [];
 }

@@ -41,7 +41,7 @@ import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT
 import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
-import { builtinGithubPreset } from "./integrate/builtin.js";
+import { builtinPreset } from "./integrate/builtin.js";
 import { presetForge, type Preset } from "./integrate/preset.js";
 import { runForgeTest } from "./forgeTest.js";
 import { forgeKind, UploadRefused, type CommentEntry, type Forge, type ForgeKind, type ForgeOptions } from "./integrate/forge.js";
@@ -51,7 +51,7 @@ import { buildQueue } from "./integrate/queue.js";
 import { findingFor } from "./integrate/audit.js";
 import { mergeMember } from "./integrate/merge.js";
 import { unwrapMarkdown } from "./integrate/reflow.js";
-import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
+import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, noChecksSettled, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
@@ -61,6 +61,7 @@ import { mergeRules } from "./ruleConfig.js";
 import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
+import { askTurnText, escalatedNote, escalatedTurnText, routeIsDue, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
 import { SETUP_TURN, claudeReady, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
@@ -346,7 +347,7 @@ export class Engine {
     // and with no timer of its own: it is a row to read, a timer is a minute
     // at its shortest, and a second interval would wake a sleeping daemon
     // every few seconds to find nothing.
-    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireLimits(); void this.fireSources(); void this.firePanels(); }, WATCH_TICK_MS);
+    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireRoutes(); void this.fireLimits(); void this.fireSources(); void this.firePanels(); }, WATCH_TICK_MS);
     this.watchTimer.unref?.();
     // What the two session limits resolve to here. A client reads `null` as
     // "the default" and cannot name it: the live ceiling comes from this
@@ -1442,37 +1443,7 @@ export class Engine {
         this.db.putProject(p);
         return this.emitShell({ kind: "project.upserted", project: p });
       }
-      case "project.update": {
-        const p = this.db.getProject(cmd.projectId);
-        if (!p) throw new EngineError("not_found", "project not found");
-        if (cmd.title !== undefined) p.title = cmd.title;
-        if (cmd.defaultModel !== undefined) p.defaultModel = cmd.defaultModel;
-        if (cmd.baseBranch !== undefined) {
-          const base = cmd.baseBranch?.trim() || null;
-          // A local project has no remote, so it has no branch to work from.
-          // Refuse by name rather than record a base nothing reads.
-          if (p.kind === "local" && base !== null) throw new EngineError("unsupported", `${p.title} is a local project: it has no repository, so it has no base branch`);
-          // Two projects of one repository on one base are one row in the
-          // sidebar, and a new thread could land on either. Refuse the move
-          // and name the project that already holds the base.
-          const clash = p.repositoryIdentity !== null && this.db.listProjects().find((q) => q.id !== p.id && q.repositoryIdentity === p.repositoryIdentity && (q.baseBranch ?? null) === base);
-          if (clash) throw new EngineError("exists", `${clash.title} already works from ${base ?? "the remote's default branch"}`);
-          if (base !== null) {
-            if (!(await isBranchName(base))) throw new EngineError("no_branch", `${base} is not a branch name`);
-            // Fetch it first: the branch may be newer than the last fetch. A
-            // fetch that fails leaves the check to what is here.
-            if (isGitRepo(p.workspaceRoot)) await fetchBranch(p.workspaceRoot, base);
-            if (!isGitRepo(p.workspaceRoot) || !(await baseBranchRef(p.workspaceRoot, base))) throw new EngineError("no_branch", `${p.repositoryIdentity ?? p.title} has no branch ${base}`);
-            p.baseBranch = base;
-          } else {
-            delete p.baseBranch;
-          }
-        }
-        p.updatedAt = now;
-        this.db.putProject(p);
-        if (cmd.defaultModel !== undefined) await this.followModels(this.db.listThreads().filter((t) => t.projectId === p.id).map((t) => t.id));
-        return this.emitShell({ kind: "project.upserted", project: p });
-      }
+      case "project.update": return this.updateProject(cmd, now);
       case "project.archive": {
         const p = this.db.getProject(cmd.projectId);
         if (!p) throw new EngineError("not_found", "project not found");
@@ -1629,7 +1600,7 @@ export class Engine {
         if (!p) throw new EngineError("not_found", "project not found");
         const host = this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot });
         const facts = await host.pullRequestByNumber(cmd.number);
-        if (!facts) throw new EngineError("not_found", `pull request #${cmd.number} was not found; gh may be logged out, or the number is wrong`);
+        if (!facts) throw new EngineError("not_found", `pull request #${cmd.number} was not found; ${this.forgeKindOf(p) === "github" ? "gh may be logged out, or " : ""}the number may be wrong`);
         t.pullRequest = { number: facts.number, url: facts.url, branch: facts.headRefName, base: facts.baseRefName, openedAt: now };
         this.startWatch(t, facts.number, { maxRounds: cmd.maxRounds, merge: cmd.merge, mergeMethod: cmd.mergeMethod });
         return this.putThreadAndEmit(t);
@@ -1906,7 +1877,7 @@ export class Engine {
           (touched ? ` · ${touched.length} file${touched.length === 1 ? "" : "s"} restored` : " · no git snapshot, files untouched") +
           ` · ${dropped} transcript entries dropped`;
         this.persistItem({ id: `note:${randomUUID()}`, threadId: t.id, turnId: null, seq: 0, createdAt: now, updatedAt: now, kind: "note", tone: "warning", text: summary });
-        return this.mutateThread(t.id, (x) => { x.latestTurn = null; x.status = "idle"; x.lastError = null; x.pendingApprovals = 0; if (freshSession) x.sessionId = freshSession; });
+        return this.mutateThread(t.id, (x) => { x.latestTurn = null; x.status = "idle"; x.lastError = null; x.pendingApprovals = 0; delete x.routedAsks; if (freshSession) x.sessionId = freshSession; });
       }
       case "turn.cancelQueued": {
         const q = this.queues.get(cmd.threadId) ?? [];
@@ -1947,12 +1918,11 @@ export class Engine {
       case "question.respond": {
         const s = this.sessions.get(cmd.threadId);
         if (!s) throw new EngineError("no_session", "no live session for thread");
-        const pending = s.pendingItem(cmd.requestId);
-        if (!pending) throw new EngineError("not_found", "request no longer pending");
+        const done = this.pendingFor(s, cmd.threadId, cmd.requestId, caller);
         const answered = cmd.type === "approval.respond"
           ? s.answer(cmd.requestId, { behavior: cmd.behavior, updatedPermissions: cmd.updatedPermissions, message: cmd.message })
           : s.answer(cmd.requestId, { behavior: "allow", answer: cmd.answer, answers: cmd.answers });
-        if (!answered) throw new EngineError("not_found", "request no longer pending");
+        if (!answered) throw new EngineError("not_found", "request no longer pending"); done();
         return this.db.shellSeq();
       }
       case "session.stop": {
@@ -2129,11 +2099,47 @@ export class Engine {
     return ((await defaultBranchRef(cwd)) ?? "main").replace(/^origin\//, "");
   }
 
+  /** `project.update`: the title, the model, the base branch and the settings of a project. */
+  private async updateProject(cmd: Extract<Command, { type: "project.update" }>, now: string): Promise<number> {
+    const p = this.db.getProject(cmd.projectId);
+    if (!p) throw new EngineError("not_found", "project not found");
+    if (cmd.title !== undefined) p.title = cmd.title;
+    if (cmd.defaultModel !== undefined) p.defaultModel = cmd.defaultModel;
+    if (cmd.noChecksReady !== undefined) {
+      if (p.kind === "local") throw new EngineError("unsupported", `${p.title} is a local project: it has no pull request, so it has no checks`);
+      if (cmd.noChecksReady) p.noChecksReady = true; else delete p.noChecksReady;
+    }
+    if (cmd.baseBranch !== undefined) {
+      const base = cmd.baseBranch?.trim() || null;
+      // A local project has no remote, so it has no branch to work from.
+      // Refuse by name rather than record a base nothing reads.
+      if (p.kind === "local" && base !== null) throw new EngineError("unsupported", `${p.title} is a local project: it has no repository, so it has no base branch`);
+      // Two projects of one repository on one base are one row in the
+      // sidebar, and a new thread could land on either. Refuse the move
+      // and name the project that already holds the base.
+      const clash = p.repositoryIdentity !== null && this.db.listProjects().find((q) => q.id !== p.id && q.repositoryIdentity === p.repositoryIdentity && (q.baseBranch ?? null) === base);
+      if (clash) throw new EngineError("exists", `${clash.title} already works from ${base ?? "the remote's default branch"}`);
+      if (base !== null) {
+        if (!(await isBranchName(base))) throw new EngineError("no_branch", `${base} is not a branch name`);
+        // Fetch it first: the branch may be newer than the last fetch. A
+        // fetch that fails leaves the check to what is here.
+        if (isGitRepo(p.workspaceRoot)) await fetchBranch(p.workspaceRoot, base);
+        if (!isGitRepo(p.workspaceRoot) || !(await baseBranchRef(p.workspaceRoot, base))) throw new EngineError("no_branch", `${p.repositoryIdentity ?? p.title} has no branch ${base}`);
+        p.baseBranch = base;
+      } else {
+        delete p.baseBranch;
+      }
+    }
+    p.updatedAt = now;
+    this.db.putProject(p);
+    if (cmd.defaultModel !== undefined) await this.followModels(this.db.listThreads().filter((t) => t.projectId === p.id).map((t) => t.id));
+    return this.emitShell({ kind: "project.upserted", project: p });
+  }
+
   /** A project's forge, in a checkout: the real one, or the fake a test
    *  handed in. This is the one place the engine picks a forge (#251). */
   private forgeFor(p: Project, options: ForgeOptions): Forge {
-    const kind = forgeKind(p);
-    if (this.opts.forge) return this.opts.forge(kind, options);
+    if (this.opts.forge) return this.opts.forge(forgeKind(p), options);
     return presetForge(options, this.presetFor(p));
   }
 
@@ -2145,9 +2151,14 @@ export class Engine {
    * served another one in silence.
    */
   presetFor(p: Project): Preset {
-    return this.extensions.forgePreset(p, fleetOf(this.machine.settings.fleet)) ?? (this.builtinPreset ??= builtinGithubPreset());
+    return this.extensions.forgePreset(p, fleetOf(this.machine.settings.fleet)) ?? this.builtins[forgeKind(p)] ?? (this.builtins[forgeKind(p)] = builtinPreset(forgeKind(p)));
   }
-  private builtinPreset: Preset | null = null;
+  private builtins: Partial<Record<ForgeKind, Preset>> = {};
+
+  /** The kind of a project's forge as the loop uses it: its preset's, so a project's own extension decides. */
+  forgeKindOf(p: Project): ForgeKind {
+    return this.opts.forge ? this.opts.forge(forgeKind(p), { cwd: p.workspaceRoot }).kind : this.presetFor(p).kind;
+  }
 
   /**
    * `covey forge test` (#251): try the forge of a thread's project. The
@@ -2492,6 +2503,7 @@ export class Engine {
     const brief = reviewBrief({
       number: r.number, url: r.url, title: r.title, branch: r.branch, base: r.base,
       authorThreadId: author.id, seat: { index: r.index, of: r.of }, issue: author.issue?.number ?? null,
+      forge: this.forgeKindOf(p),
     });
     // A turn, not a note: the brief is the reviewer's instruction, and only a
     // turn starts the session that reads it.
@@ -2717,7 +2729,7 @@ export class Engine {
     const kind = await host.itemKind(number);
     if (!kind) throw new EngineError("not_found", `#${number} is not an issue or a pull request of this project`);
     const item = kind === "pull" ? await host.pullRequestItem(number) : await host.issueItem(number);
-    if (!item) throw new EngineError("gh", `could not read #${number} with gh`);
+    if (!item) throw new EngineError("gh", `could not read #${number} from the forge`);
     return item;
   }
 
@@ -2983,7 +2995,7 @@ export class Engine {
         return;
       }
       if (!facts) {
-        this.recordPoll(t.id, w.number, (x) => { x.error = `pull request #${w.number} could not be read; gh may be logged out on this machine`; x.quiet++; }, nowIso);
+        this.recordPoll(t.id, w.number, (x) => { x.error = `pull request #${w.number} could not be read${this.forgeKindOf(p) === "github" ? "; gh may be logged out on this machine" : ""}`; x.quiet++; }, nowIso);
         return;
       }
       // The base head, under either policy. Under `auto` staleness stands
@@ -3016,7 +3028,8 @@ export class Engine {
           this.opts.log?.(`watch repaired the review thread=${fresh.id.slice(0, 8)} pr=#${live.number} from the pull request`);
         }
       }
-      const { events, cursor } = news(facts, lineComments, live.cursor, nowIso, { merge: live.merge, base, role, review: live.review, self: fresh.id });
+      const noChecksGraceMs = this.forgeKindOf(p) === "local" ? 0 : undefined;
+      const { events, cursor } = news(facts, lineComments, live.cursor, nowIso, { merge: live.merge, base, role, review: live.review, self: fresh.id, noChecksGraceMs });
       live.cursor = cursor;
       live.polledAt = nowIso;
       live.error = null;
@@ -3029,7 +3042,7 @@ export class Engine {
       // The review is the one condition here that GitHub knows nothing about,
       // so it is handed in. A `reviewer` watch carries none: a reviewer never
       // merges, and the readiness of the change is the author's row to hold.
-      const ready = mergeReadiness(facts, base, live.review);
+      const ready = mergeReadiness(facts, base, live.review, { noChecksReady: p.noChecksReady === true && noChecksSettled(live.cursor, nowIso, noChecksGraceMs) });
       const wasReady = live.readiness?.ready === true;
       live.readiness = ready;
       await this.deliverPoll({ fresh, live, facts, events, ready, wasReady, role, p, nowIso, cwd: t.worktreePath ?? p.workspaceRoot });
@@ -3134,6 +3147,7 @@ export class Engine {
       branch: fresh.pullRequest?.branch ?? fresh.reviewOf?.branch ?? fresh.branch ?? "",
       rounds: live.rounds, maxRounds: live.maxRounds, merge: live.merge,
       role, review: live.review, base: fresh.reviewOf?.base ?? facts.baseRefName,
+      noChecksReady: r.p.noChecksReady === true, forge: this.forgeKindOf(r.p),
     };
     s.ctx = ctx;
     const end = events.find(endsWatch);
@@ -3664,6 +3678,7 @@ export class Engine {
       x.status = "idle";
       x.lastError = null;
       x.pendingApprovals = 0;
+      delete x.routedAsks;
       // The timer goes with the conversation. What it was for was written in
       // the transcript this has just emptied, so the turn it would send names
       // work the session has no memory of starting. The pull request, the
@@ -4263,11 +4278,11 @@ export class Engine {
    */
   private sessionPlugins(t: Thread, p: Project, takesPlugins: boolean): { plugins?: string[]; systemPromptAppend?: string } {
     const own = this.opts.plugins ?? [];
-    if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preambleFor(p), own) } : {};
+    if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preambleFor(p, this.forgeKindOf(p)), own) } : {};
     const ext = this.extensions.useExtensions(p, fleetOf(this.machine.settings.fleet), t.id);
     for (const s of ext.suspended) if (s.once) this.note(t.id, "warning", s.text);
     const plugins = [...own, ...ext.plugins];
-    return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preambleFor(p) } : {}) };
+    return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preambleFor(p, this.forgeKindOf(p)) } : {}) };
   }
 
   private async startSession(t: Thread, live: AgentSession | undefined): Promise<AgentSession> {
@@ -4881,8 +4896,10 @@ export class Engine {
         // Work is use: a turn that runs for an hour keeps its own session, and
         // the idle clock starts from the last line the agent wrote.
         this.touch(threadId);
-        this.upsertItem(item, opts);
+        const asked = item.kind === "approval" || item.kind === "question" ? this.withRoute(item) : null;
+        this.upsertItem(asked?.item ?? item, opts);
         if (item.kind === "approval" || item.kind === "question") this.recountPending(threadId);
+        if (asked?.sendTo) this.sendAsk(asked.item, asked.sendTo);
       },
       getItemByToolUse: (toolUseId) => this.itemByToolUse(threadId, toolUseId),
       onStatus: (status, error) => this.sessionStatus(threadId, status, error),
@@ -5031,11 +5048,101 @@ export class Engine {
   }
 
   private recountPending(threadId: string) {
-    const r: any = this.db.sql.prepare(
-      "SELECT COUNT(*) AS n FROM items WHERE thread_id = ? AND json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.kind') IN ('approval','question')",
-    ).get(threadId);
+    const count = (routed: boolean): number => Number((this.db.sql.prepare(
+      `SELECT COUNT(*) AS n FROM items WHERE thread_id = ? AND json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.kind') IN ('approval','question') AND (COALESCE(json_extract(json,'$.route.state'),'') = 'supervisor') = ?`,
+    ).get(threadId, routed ? 1 : 0) as { n: number }).n);
     const t = this.db.getThread(threadId);
-    if (t && t.pendingApprovals !== Number(r.n)) { t.pendingApprovals = Number(r.n); this.putThreadAndEmit(t); }
+    // A request that waits on the supervisor is not the reader's yet (#54).
+    const reader = count(false);
+    const routed = count(true);
+    if (t && (t.pendingApprovals !== reader || (t.routedAsks ?? 0) !== routed)) {
+      t.pendingApprovals = reader;
+      if (routed > 0) t.routedAsks = routed; else delete t.routedAsks;
+      this.putThreadAndEmit(t);
+    }
+  }
+
+  // ---- questions of a spawned thread (#54) ----------------------------------
+
+  /**
+   * The item as it will be stored. A new request of a thread with a live
+   * supervisor gets a route; a later version of the same request keeps the
+   * route the stored one has, because the session builds it from the first.
+   * `sendTo` is set once, for the first version only.
+   */
+  private withRoute(item: AskItem): { item: AskItem; sendTo: string | null } {
+    if (item.route) return { item, sendTo: null };
+    const stored = this.db.getItem(item.id) as AskItem | null;
+    if (stored) return { item: stored.route ? { ...item, route: stored.route } : item, sendTo: null };
+    if (item.status !== "pending") return { item, sendTo: null };
+    const member = this.db.getThread(item.threadId);
+    const sup = supervisorOf(member, (id) => this.db.getThread(id));
+    const at = new Date().toISOString();
+    if ("none" in sup) {
+      // Only a thread that has a supervisor can be escalated from one.
+      return { item: member?.origin?.parentThreadId && !member.reviewOf ? { ...item, route: { to: member.origin.parentThreadId, state: "escalated", at, reason: sup.none } } : item, sendTo: null };
+    }
+    return { item: { ...item, route: { to: sup.to, state: "supervisor", at } }, sendTo: sup.to };
+  }
+
+  /**
+   * The pending request an answer is for. A thread that speaks for itself
+   * answers only what it supervises (#54); a client that names no thread is
+   * the reader, and may answer all.
+   */
+  private pendingFor(s: AgentSession, threadId: string, requestId: string, caller: string): () => void {
+    if (!s.pendingItem(requestId)) throw new EngineError("not_found", "request no longer pending");
+    if (!caller) return () => {};
+    const member = this.db.getThread(threadId);
+    if (!member || member.reviewOf || member.origin?.parentThreadId !== caller) {
+      throw new EngineError("forbidden", "only the thread that spawned this one may answer its request");
+    }
+    // The reader holds an escalated request, so a late supervisor must not race them.
+    if ((this.db.getItem(`req:${requestId}`) as AskItem | null)?.route?.state === "escalated") {
+      throw new EngineError("forbidden", "this request now waits on the reader, not on the thread that spawned this one");
+    }
+    return () => this.note(threadId, "info", "The thread that spawned this one answered the request.");
+  }
+
+  /** Send the request to the supervisor as a turn. A failure escalates it. */
+  private sendAsk(item: AskItem, to: string) {
+    const member = this.db.getThread(item.threadId);
+    if (!member) return;
+    void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: to, turnId: randomUUID(), text: askTurnText(member, item), system: true })
+      .catch((e) => this.escalateAsk(item.threadId, item.id, `the request could not be sent to its supervisor: ${e?.message ?? e}`));
+  }
+
+  /** Move a request from the supervisor to the reader, and say so in both threads. */
+  private escalateAsk(threadId: string, itemId: string, reason: string) {
+    const item = this.db.getItem(itemId) as AskItem | null;
+    if (!item || item.status !== "pending" || item.route?.state !== "supervisor") return;
+    const to = item.route.to;
+    this.upsertItem({ ...item, route: { ...item.route, state: "escalated", reason }, updatedAt: new Date().toISOString() } as AskItem);
+    this.recountPending(threadId);
+    this.note(threadId, "warning", escalatedNote(reason));
+    const member = this.db.getThread(threadId);
+    const sup = this.db.getThread(to);
+    if (member && sup && !sup.archivedAt && !sup.movedTo) {
+      void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: to, turnId: randomUUID(), text: escalatedTurnText(member, item, reason), system: true }).catch(() => {});
+    }
+  }
+
+  /** On the watch tick: escalate each request whose supervisor is gone or silent. */
+  fireRoutes(): string[] {
+    const rows = this.db.sql.prepare(
+      "SELECT json FROM items WHERE json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.route.state') = 'supervisor'",
+    ).all() as { json: string }[];
+    const fired: string[] = [];
+    for (const r of rows) {
+      const item = JSON.parse(r.json) as AskItem;
+      const sup = this.db.getThread(item.route!.to);
+      const gone = !sup || sup.archivedAt || sup.movedTo;
+      if (gone) this.escalateAsk(item.threadId, item.id, "its supervisor is gone");
+      else if (routeIsDue(item.route, this.now())) this.escalateAsk(item.threadId, item.id, "its supervisor did not answer in time");
+      else continue;
+      fired.push(item.id);
+    }
+    return fired;
   }
 
   // ---- move between machines ----------------------------------------------

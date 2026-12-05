@@ -717,6 +717,14 @@ export interface Project {
    * feature branch over many threads instead of on `main`.
    */
   baseBranch?: string;
+  /**
+   * "No checks counts as ready": a pull request with no checks may merge once
+   * the review and the other rules allow it. Absent or false, a change with no
+   * checks never merges by itself, because nothing tested it. A failing,
+   * pending or stale check refuses either way. Read by the watch of every
+   * thread of the project; the reader sets it on a project with no forge.
+   */
+  noChecksReady?: boolean;
   defaultModel: string | null;
   /**
    * The names of the secrets this project holds, sorted, and never a value
@@ -1207,6 +1215,12 @@ export interface Thread {
   status: SessionStatus;
   lastError: string | null;
   pendingApprovals: number;
+  /**
+   * How many requests of this thread wait on its supervisor and not on the
+   * reader (#54). `pendingApprovals` leaves these out, so the row is quiet.
+   * Absent reads as 0.
+   */
+  routedAsks?: number;
   /** Turns waiting behind the running one. */
   queuedTurns: number;
   latestTurn: LatestTurn | null;
@@ -1302,7 +1316,16 @@ export function threadNeedsPerson(t: Thread): boolean {
   // and a bell every five hours for a thread that is only waiting is what this
   // whole feature exists to stop.
   if (threadOnLimit(t)) return false;
-  return t.status === "error" || t.status === "waiting" || t.pendingApprovals > 0;
+  return t.status === "error" || (t.status === "waiting" && !threadAwaitsSupervisor(t)) || t.pendingApprovals > 0;
+}
+
+/**
+ * True when a thread is stopped on a request that its supervisor holds and the
+ * reader does not (#54). A request the supervisor let go to the reader counts
+ * in `pendingApprovals`, so this is false for it.
+ */
+export function threadAwaitsSupervisor(t: Thread): boolean {
+  return (t.routedAsks ?? 0) > 0 && t.pendingApprovals === 0;
 }
 
 /**
@@ -2146,6 +2169,26 @@ export interface ApprovalItem extends ItemBase {
   suggestions: unknown[];
   status: "pending" | "allowed" | "denied" | "expired";
   decidedAt: string | null;
+  /** Where the daemon sent this request first. Absent: it asks the reader. */
+  route?: AskRoute;
+}
+
+/**
+ * Where a request of a spawned thread goes (#54). The daemon sends the
+ * question or the approval to the thread that spawned this one
+ * (`ThreadOrigin.parentThreadId`) and keeps the item on this thread, so the
+ * reader can still answer it.
+ *  - `supervisor`: the supervisor holds it. The row of this thread is quiet.
+ *  - `escalated`: the supervisor did not answer, or is gone. The reader holds
+ *    it, and `reason` says why.
+ */
+export interface AskRoute {
+  to: ThreadId;
+  state: "supervisor" | "escalated";
+  /** When the daemon sent the request to the supervisor, ISO 8601. */
+  at: string;
+  /** Present when `state` is `escalated`. One sentence for the reader. */
+  reason?: string;
 }
 
 /** One question inside an `AskUserQuestion` call. */
@@ -2174,6 +2217,8 @@ export interface QuestionItem extends ItemBase {
   /** One answer for each question, in the same order. Empty until answered. */
   answers: string[];
   status: "pending" | "answered" | "expired";
+  /** Where the daemon sent this request first. Absent: it asks the reader. */
+  route?: AskRoute;
 }
 
 /** The shape a daemon wrote before covey handled more than one question. */
@@ -2949,6 +2994,8 @@ export type Command =
       title?: string;
       defaultModel?: string | null;
       baseBranch?: string | null;
+      /** `false` returns the project to the default, which is off. */
+      noChecksReady?: boolean;
     }
   /**
    * Turn a local project into a repository project, so the loop applies to it:

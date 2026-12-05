@@ -1382,6 +1382,15 @@ export class Store {
   }
 
   /**
+   * "No checks counts as ready" for a project, on every machine of its pool.
+   * Off is the default: a change nothing tested never merges by itself.
+   */
+  async setNoChecksReady(pool: { machine: string; projectId: string }[], on: boolean): Promise<void> {
+    const errors = await Promise.all(pool.map((x) => this.threadCommand({ type: "project.update", projectId: x.projectId, noChecksReady: on }, x.machine)));
+    if (errors.every((e) => e === null)) this.notify(on ? "a change with no checks now counts as ready to merge" : "a change with no checks no longer counts as ready", "success");
+  }
+
+  /**
    * Move the folds a project had under its old key, `<machine>:<project id>`,
    * to the group key it has now, its pool key. A fold the reader made before
    * projects were pooled would otherwise open without a word, and the old key
@@ -2361,11 +2370,6 @@ export class Store {
   }
 
   /**
-   * Send a command about a thread. The refusal is put on the notice line and
-   * also returned, because a caller that says "done" afterwards must first
-   * know that the command went through. Null means it did.
-   */
-  /**
    * Run the action of a link the reader clicked and confirmed (#277). The
    * daemon's answer is a note in the thread; this says the same on the
    * notice line, or says why it did not run.
@@ -2382,6 +2386,11 @@ export class Store {
     }
   }
 
+  /**
+   * Send a command about a thread. The refusal is put on the notice line and
+   * also returned, because a caller that says "done" afterwards must first
+   * know that the command went through. Null means it did.
+   */
   async threadCommand(cmd: Parameters<MachineClient["command"]>[0], machine?: string, timeoutMs?: number): Promise<string | null> {
     const key = machine ?? this.state.selected?.machine;
     const client = key && this.clients.get(key);

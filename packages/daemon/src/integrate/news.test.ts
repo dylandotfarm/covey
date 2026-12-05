@@ -519,3 +519,43 @@ test("a batch held back by a spent budget names no round", () => {
   // The same batch as a turn still counts the round out loud.
   assert.match(describeNews(facts, r.events, { ...CTX, rounds: 2 }), /This is round 2 of 3\./);
 });
+
+test("no checks counts as ready only when the project says so, and a failing check still refuses", () => {
+  const none = pr({ number: 7, checks: [], mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" });
+  const base = { oid: "b", committedAt: T0 };
+  const off = mergeReadiness(none, base);
+  assert.equal(off.ready, false, "a change nothing tested never merges by itself");
+  assert.deepEqual(mergeReadiness(none, base, null, { noChecksReady: false }), off, "the default is off");
+  assert.deepEqual(mergeReadiness(none, base, null, { noChecksReady: true }), { ready: true });
+  // It lets the absence pass, and nothing else.
+  const failing = pr({ number: 7, checks: FAILED, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" });
+  assert.equal(mergeReadiness(failing, base, null, { noChecksReady: true }).ready, false);
+  const pending = pr({ number: 7, checks: PENDING, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" });
+  assert.equal(mergeReadiness(pending, base, null, { noChecksReady: true }).ready, false);
+  const conflict = pr({ number: 7, checks: [], mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" });
+  assert.equal(mergeReadiness(conflict, base, null, { noChecksReady: true }).ready, false);
+  // The review still decides.
+  assert.deepEqual(mergeReadiness(none, base, needing(0, 1), { noChecksReady: true }), { ready: false, why: "0 of 1 automated reviews have signed off" });
+});
+
+test("a forge of git alone has no grace period for a check that may start late", () => {
+  const facts = pr({ number: 7, checks: [], headRefOid: "abc1234def" });
+  assert.deepEqual(news(facts, [], emptyCursor(), T0).events, [], "GitHub waits for a first check");
+  const local = news(facts, [], emptyCursor(), T0, { noChecksGraceMs: 0 });
+  assert.equal(local.events[0]!.kind === "checks" && local.events[0]!.ci, "absent");
+});
+
+test("the text for no checks says what the project does about it, and says nothing new to a GitHub project that never asked", () => {
+  const facts = pr({ number: 7, checks: [], headRefOid: "abc1234def" });
+  const ev = news(facts, [], emptyCursor(), T0, { noChecksGraceMs: 0 }).events;
+  const plain = describeNews(facts, ev, CTX);
+  assert.match(plain, /The repository may have no checks/);
+  assert.doesNotMatch(plain, /No checks counts as ready/);
+  const on = describeNews(facts, ev, { ...CTX, noChecksReady: true, forge: "local" });
+  assert.match(on, /This project has no forge, so no check ran on abc1234/);
+  assert.match(on, /counts a change with no checks as ready/);
+  assert.doesNotMatch(on, /minutes/);
+  const off = describeNews(facts, ev, { ...CTX, forge: "local" });
+  assert.match(off, /does not merge it/);
+  assert.match(off, /"No checks counts as ready" in the project settings/);
+});

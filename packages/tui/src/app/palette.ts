@@ -5,7 +5,7 @@ import { truncate } from "../lines.js";
 import { LOD_LABEL, type PermissionMode } from "@covey/protocol";
 import { themeFor } from "../theme.js";
 import { PERMISSION_CYCLE } from "./shared.js";
-import { repoUrlOf } from "../links.js";
+import { repoUrlOf, webUrl } from "../links.js";
 import type { AppCtx } from "./model.js";
 import { modelNow, modelSubject, modelSubjectName, openModelFlow } from "./models.js";
 import { addProject, addToPool, moveThread, newThread } from "./projects.js";
@@ -57,6 +57,12 @@ function paletteOptions(app: AppCtx, t: PaletteThread, modelRow: PickOption | nu
     hint: contextProject ? "e on a project row" : "select a project first",
     keywords: ["environment", "variables", "env", "keys", "api keys", "credentials", "dotenv"],
   });
+  const row = app.currentRow;
+  const pool = row?.kind === "project" ? (row.pool ?? []).filter((x) => x.project.kind !== "local") : [];
+  if (pool.length) {
+    const on = pool.every((x) => x.project.noChecksReady === true);
+    opts.push({ id: "nochecks", label: `No checks counts as ready: ${on ? "on — a change with no checks may merge" : "off — a change with no checks never merges"}`, hint: row!.project!.title, keywords: ["checks", "merge", "no forge", "local", "ci"] });
+  }
   opts.push({ id: "run", label: "Start a run — one task each, across machines", hint: contextProject ? "this project" : "select a project first" });
   opts.push({ id: "usage", label: "Usage — tokens and estimated cost, per period", hint: "every machine" });
   opts.push({
@@ -100,7 +106,7 @@ function threadOptions(t: NonNullable<PaletteThread>, modelRow: PickOption | nul
   // The issue and the pull request open in the browser (#108): the web
   // client has the view in the page; the terminal has the link.
   if (t.issue) opts.push({ id: "openissue", label: `Open issue #${t.issue.number} on GitHub${t.issue.title ? ` — ${truncate(t.issue.title, 50)}` : ""}`, hint: "browser" });
-  if (t.pullRequest) opts.push({ id: "openpr", label: `Open pull request #${t.pullRequest.number} on GitHub — into ${t.pullRequest.base}`, hint: "browser" });
+  if (t.pullRequest && webUrl(t.pullRequest.url)) opts.push({ id: "openpr", label: `Open pull request #${t.pullRequest.number} on GitHub — into ${t.pullRequest.base}`, hint: "browser" });
   opts.push({ id: "stop", label: "Stop session process" });
   return opts;
 }
@@ -128,12 +134,16 @@ function runPaletteCommand(app: AppCtx, id: string, t: PaletteThread, ms: Palett
       const url = t!.issue!.url ?? `${repoUrlOf(state.machines.get(state.view!.machine)?.projects.get(t!.projectId)?.repositoryIdentity) ?? ""}/issues/${t!.issue!.number}`;
       return url.startsWith("http") ? openLink(app, url) : store.notify("no URL for that issue", "error");
     }
-    case "openpr": return openLink(app, t!.pullRequest!.url);
+    case "openpr": return webUrl(t!.pullRequest!.url) ? openLink(app, t!.pullRequest!.url) : store.notify("this pull request has no web page: the project has no forge", "warning");
     case "stop": return void store.threadCommand({ type: "session.stop", threadId: t!.id });
     case "new": return void newThread(app);
     case "addproject": return addProject(app);
     case "pooladd": return addToPool(app);
     case "env": { const at = projectCtx(); return projectSecrets(app, at.machine, at.projectId); }
+    case "nochecks": {
+      const pool = (app.currentRow?.pool ?? []).filter((x) => x.project.kind !== "local");
+      return pool.length ? void store.setNoChecksReady(pool, !pool.every((x) => x.project.noChecksReady === true)) : undefined;
+    }
     case "run": return startRun(app);
     case "usage": return void store.loadUsage(0, "thread");
     case "movechat": return moveChatRow(app);

@@ -21,7 +21,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Forge, ForgeOptions, ItemKind } from "./forge.js";
+import type { Forge, ForgeKind, ForgeOptions, ItemKind } from "./forge.js";
 import { UploadRefused } from "./forge.js";
 import { summariseCheck } from "./checks.js";
 import { pushBranch, revListIn } from "./git.js";
@@ -34,6 +34,8 @@ import { runCommand, CommandFailed, type CommandResult, type CommandSpec } from 
 export interface Preset {
   /** The extension's name. */
   name: string;
+  /** The forge kind: what covey's text says about the forge ("gh" for GitHub's, nothing for local git). */
+  kind: ForgeKind;
   /** `built-in` for the one covey ships, else the extension that a person approved. */
   source: "built-in" | "extension";
   /** The verbs the preset gives, each as an argument list whose paths are absolute. */
@@ -78,7 +80,7 @@ export function presetForge(options: ForgeOptions, preset: Preset, run: RunComma
   const { cwd } = options;
   const call = async <V extends VerbName>(verb: V, input: Record<string, unknown> = {}) => (await callVerb(preset, verb, input, cwd, run)).answer;
   const forge: Forge = {
-    kind: "github",
+    kind: preset.kind,
     ...pullRequestReads(call),
     ...itemReads(call, preset),
     async issue(number) { return call("issue", { number }); },

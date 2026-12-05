@@ -30,6 +30,7 @@
  */
 import { reviewStanding, type ReviewRequirement, type ReviewerRecord, type ReviewerState } from "@covey/protocol";
 import { signedBy, unsign } from "./sign.js";
+import type { ForgeKind } from "./forge.js";
 
 /**
  * The words that mark a comment as a machine's.
@@ -233,6 +234,8 @@ export interface ReviewBrief {
   seat: ReviewerSeat;
   /** The issue the author took, when it took one. */
   issue: number | null;
+  /** The forge of the project. Only GitHub has a `gh` command to name; absent reads as GitHub. */
+  forge?: ForgeKind;
 }
 
 /**
@@ -260,7 +263,7 @@ export function reviewBrief(b: ReviewBrief): string {
     "Read the change:",
     "",
     "```",
-    `gh pr view ${b.number}`,
+    ...(b.forge && b.forge !== "github" ? [] : [`gh pr view ${b.number}`]),
     `git diff origin/${b.base}...HEAD`,
     `git log --oneline origin/${b.base}..HEAD`,
     "```",
@@ -282,7 +285,7 @@ export function reviewBrief(b: ReviewBrief): string {
     "- Covey puts the comment on the pull request, adds the tagline that says a",
     "  machine wrote it, and signs it with this thread's id so your own review is",
     "  never sent back to you as news. Do not write either marker yourself, and do",
-    "  not use `gh pr comment` or `gh pr review`.",
+    b.forge && b.forge !== "github" ? "  not comment on the pull request any other way." : "  not use `gh pr comment` or `gh pr review`.",
     "- Never commit to this branch, never push it, and never merge. The author makes",
     "  every change. You read and you say.",
     "- Name the file and the line for each thing you want changed, and say why it",

@@ -220,3 +220,19 @@ test("a second project on a base another one already works from is refused, on c
   await assert.rejects(e.send({ type: "project.update", projectId: main.id, baseBranch: "feature" }), (err: EngineError) => err.code === "exists" && /already works from feature/.test(err.message));
   assert.equal(e.db.getProject(main.id)!.baseBranch, undefined, "a refused move changes nothing");
 });
+
+test("project.update sets \"no checks counts as ready\", off by default, and off removes the field", async (t) => {
+  const remote = await scratchRemote();
+  t.after(remote.drop);
+  const e = engineOn();
+  t.after(e.drop);
+  await e.send({ type: "project.create", url: remote.url });
+  const p = e.engine.shellSnapshot().projects[0]!;
+  assert.equal(e.db.getProject(p.id)!.noChecksReady, undefined, "a new project asks for nothing");
+  await e.send({ type: "project.update", projectId: p.id, noChecksReady: true });
+  assert.equal(e.db.getProject(p.id)!.noChecksReady, true);
+  await e.send({ type: "project.update", projectId: p.id, title: "other" });
+  assert.equal(e.db.getProject(p.id)!.noChecksReady, true, "another change leaves it alone");
+  await e.send({ type: "project.update", projectId: p.id, noChecksReady: false });
+  assert.equal("noChecksReady" in e.db.getProject(p.id)!, false, "the row reads as it did before the field existed");
+});

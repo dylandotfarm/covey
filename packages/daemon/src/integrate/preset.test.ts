@@ -23,7 +23,7 @@ function fake(answers: Record<string, unknown | Error>) {
     return { stdout: typeof a === "string" ? a : JSON.stringify(a), ms: 1 };
   };
   const verbs: Preset["verbs"] = Object.fromEntries(VERB_NAMES.map((v) => [v, ["fake", v]]));
-  const preset: Preset = { name: "fake", source: "extension", verbs, env: {} };
+  const preset: Preset = { name: "fake", kind: "github", source: "extension", verbs, env: {} };
   return { calls, run, preset };
 }
 
