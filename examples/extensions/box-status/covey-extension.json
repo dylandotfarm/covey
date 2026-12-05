@@ -8,6 +8,6 @@
     { "id": "box-load", "label": "Show the load", "run": ["node", "./load.mjs"], "timeout": "10s" }
   ],
   "references": [
-    { "prefix": "BOX-", "then": "digits", "url": "https://example.com/boxes/BOX-{n }" }
+    { "prefix": "BOX-", "then": "digits", "url": "https://example.com/boxes/BOX-{n}" }
   ]
 }
