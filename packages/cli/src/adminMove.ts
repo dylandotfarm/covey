@@ -82,10 +82,38 @@ export async function moveThread(here: Rpc, from: MoveSide, to: MoveSide, req: {
   if ("error" in plan) throw new Error(plan.error);
   await here.call("admin.ask", { summary: plan.summary, command: { type: "thread.archive", threadId: plan.thread.id, archived: true } satisfies Command });
   if (plan.unarchive) await to.rpc.call("command", { type: "project.archive", projectId: plan.project!.id, archived: false, commandId: crypto.randomUUID() });
-  const exp = (await from.rpc.call("thread.export", { threadId: plan.thread.id })) as ThreadExport;
-  const landed = (await to.rpc.call("thread.import", { export: exp, ...(plan.project ? { projectId: plan.project.id } : {}) })) as { threadId: string };
-  await from.rpc.call("thread.markMoved", { threadId: plan.thread.id, machineId: to.info.machineId, newThreadId: landed.threadId });
+  // What a failure after this point has already changed, in the words of its line.
+  let left = plan.unarchive ? ` ${to.name} brought the project ${plan.project!.title} back from the archive, and it stays out of it.` : "";
+  let landed: { threadId: string };
+  try {
+    const exp = (await from.rpc.call("thread.export", { threadId: plan.thread.id })) as ThreadExport;
+    landed = (await to.rpc.call("thread.import", { export: exp, ...(plan.project ? { projectId: plan.project.id } : {}) })) as { threadId: string };
+    left += ` The thread is now on ${to.name} as ${landed.threadId.slice(0, 8)}, and ${from.name} still holds the first copy.`;
+    await from.rpc.call("thread.markMoved", { threadId: plan.thread.id, machineId: to.info.machineId, newThreadId: landed.threadId });
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    throw new Error(`${why}.${left || " Nothing changed on either machine."}`.replace("..", "."));
+  }
   return `moved the thread ${plan.thread.id.slice(0, 8)} (${plan.thread.title}) from ${from.name} to ${to.name}, where it is ${landed.threadId.slice(0, 8)}`;
+}
+
+/**
+ * A URL for a project that carries no credential, or null. The remote goes
+ * as it is when nothing in it is secret (an ssh form, or an https URL with no
+ * userinfo). A password or a token in the userinfo is the reader's own
+ * credential, so it never leaves this machine: the URL is then built from the
+ * repository's name, as `https://` plus `repositoryIdentity`, and each machine
+ * works out its own way to clone it (`cloneUrlsFor`).
+ */
+export function cleanRemote(p: Pick<Project, "remoteUrl" | "repositoryIdentity">): string | null {
+  const url = p.remoteUrl?.trim();
+  if (url) {
+    const m = /^([a-z+]+):\/\/([^/]*)@/i.exec(url);
+    const secret = m ? (m[1]!.toLowerCase() !== "ssh" || m[2]!.includes(":")) : false;
+    if (!secret) return url;
+  }
+  const id = p.repositoryIdentity;
+  return id && /^[^/\s@:]+\.[^/\s@:]+\/[^\s@]+\/[^\s@]+$/.test(id) ? `https://${id}.git` : null;
 }
 
 /**
@@ -100,10 +128,13 @@ export async function copyProject(from: MoveSide, to: MoveSide, word: string): P
   const pool = projectPool(p);
   const held = pool ? to.snap.projects.find((q) => projectPool(q) === pool) : undefined;
   if (held) throw new Error(`${to.name} already holds ${p.title} as ${held.title}${held.archivedAt ? " (archived)" : ""}`);
-  const command: Command | null = p.kind === "local" && p.localId
-    ? { type: "project.create", local: p.localId, title: p.title }
-    : p.remoteUrl ? { type: "project.create", url: p.remoteUrl, title: p.title, ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}) } : null;
-  if (!command) throw new Error(`${p.title} has no remote URL to clone on ${to.name}`);
+  let command: Command;
+  if (p.kind === "local" && p.localId) command = { type: "project.create", local: p.localId, title: p.title };
+  else {
+    const url = cleanRemote(p);
+    if (!url) throw new Error(`${p.title} has no URL that is safe to send to ${to.name}: its remote holds a credential, and covey never sends one across machines. Make the project there with covey admin --on ${to.name} project create --url <url>`);
+    command = { type: "project.create", url, title: p.title, ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}) };
+  }
   await to.rpc.call("command", { ...command, commandId: crypto.randomUUID() });
   return `${to.name} now holds ${p.title}, as a member of the project's pool with ${from.name}`;
 }

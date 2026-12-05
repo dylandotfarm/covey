@@ -9,6 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Command, Project, Thread } from "@covey/protocol";
+import { cleanRemote } from "./adminMove.js";
 import { adminCommands, findProject, parseAdminArgs, renderProjects, runAdmin, type AdminRequest, type AdminSnapshot, type AdminVerb } from "./admin.js";
 import type { Rpc } from "./loop.js";
 
@@ -297,4 +298,44 @@ test("a project is copied to a machine that lacks it, and never to one that has 
   const has = await runAdmin({ kind: "project.copy", project: "notes", to: "box" }, CHAT_ENV, moveFleet().connect);
   assert.equal(has.ok, false);
   assert.match(has.lines[0]!, /box already holds Notes/);
+});
+
+test("a project copy never sends a credential: a URL with a token is rebuilt from the repository's name", async () => {
+  assert.equal(cleanRemote({ remoteUrl: "git@github.com:me/api.git", repositoryIdentity: "github.com/me/api" }), "git@github.com:me/api.git");
+  assert.equal(cleanRemote({ remoteUrl: "https://github.com/me/api.git", repositoryIdentity: "github.com/me/api" }), "https://github.com/me/api.git");
+  assert.equal(cleanRemote({ remoteUrl: "https://ghp_SECRET@github.com/me/api.git", repositoryIdentity: "github.com/me/api" }), "https://github.com/me/api.git");
+  assert.equal(cleanRemote({ remoteUrl: "https://me:hunter2@github.com/me/api.git", repositoryIdentity: "github.com/me/api" }), "https://github.com/me/api.git");
+  assert.equal(cleanRemote({ remoteUrl: "ssh://me:hunter2@github.com/me/api.git", repositoryIdentity: "github.com/me/api" }), "https://github.com/me/api.git");
+  assert.equal(cleanRemote({ remoteUrl: "https://ghp_SECRET@box/me/api.git", repositoryIdentity: null }), null);
+
+  const withToken = { id: "b-api", title: "api", kind: "clone", repositoryIdentity: "github.com/me/api", remoteUrl: "https://ghp_SECRET@github.com/me/api.git" } as unknown as Project;
+  const f = fakeFleet([{ name: "box", snap: { projects: [], threads: [] } }]);
+  const connect = async (url: string): Promise<Rpc> => {
+    const rpc = await f.connect(url);
+    return { call: async (m: string, p: unknown) => (m === "shell.snapshot" && url.startsWith("ws://127.0.0.1") ? { projects: [withToken], threads: [] } : rpc.call(m, p)), close: () => {} } as unknown as Rpc;
+  };
+  const out = await runAdmin({ kind: "project.copy", project: "api", to: "box" }, CHAT_ENV, connect);
+  assert.equal(out.ok, true, out.lines.join("\n"));
+  const sent = f.calls.find(([who, m]) => who === "box" && m === "command")![2] as { url: string };
+  assert.equal(sent.url, "https://github.com/me/api.git");
+  assert.ok(!JSON.stringify(f.calls).includes("ghp_SECRET"), "the token went nowhere");
+
+  const bare = { ...withToken, repositoryIdentity: null } as Project;
+  const refuse = await runAdmin({ kind: "project.copy", project: "api", to: "box" }, CHAT_ENV, async (url) => {
+    const rpc = await f.connect(url);
+    return { call: async (m: string, p: unknown) => (m === "shell.snapshot" && url.startsWith("ws://127.0.0.1") ? { projects: [bare], threads: [] } : rpc.call(m, p)), close: () => {} } as unknown as Rpc;
+  });
+  assert.equal(refuse.ok, false);
+  assert.match(refuse.lines[0]!, /never sends one across machines/);
+});
+
+test("a move that fails after the project came back says what it already did", async () => {
+  const f = moveFleet();
+  const connect = async (url: string): Promise<Rpc> => {
+    const rpc = await f.connect(url);
+    return { call: async (m: string, p: unknown) => { if (m === "thread.import") throw new Error("clone failed"); return rpc.call(m, p); }, close: () => {} } as unknown as Rpc;
+  };
+  const out = await runAdmin({ kind: "thread.move", thread: "4f21", to: "box" }, CHAT_ENV, connect);
+  assert.equal(out.ok, false);
+  assert.match(out.lines[0]!, /clone failed\. box brought the project Notes back from the archive, and it stays out of it/);
 });
