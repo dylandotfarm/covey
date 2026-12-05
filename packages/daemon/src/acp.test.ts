@@ -86,7 +86,8 @@ function setup(fake: Record<string, unknown> = {}, opts: { model?: string; insta
   const engine = new Engine(db, { ...MACHINE }, { agentBackend: () => backend, plugins: ["/srv/covey/plugin"] });
   return {
     db, engine, dir,
-    requests: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []),
+    // The agent may be mid-write: only a line that ended with a newline is whole.
+    requests: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) : []),
     async send(text) {
       const turnId = randomUUID();
       await engine.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: T1, turnId, text });
