@@ -15,7 +15,8 @@
  */
 import { RunAttach, RunSizing, liveShellRun, pasteData, terminalLinks, type MachineClient } from "@covey/client";
 import type { ShellRunItem, TerminalEvent, TimelineItem } from "@covey/protocol";
-import { PhoneScreen } from "./termScreen";
+import { loadScreen, type ScreenLoad } from "./screenLoader";
+import type { PhoneScreen } from "./termScreen";
 
 /** The font the screen is painted in. A cell of `monospace` is 0.6 of it wide. */
 export const RUN_FONT = 11;
@@ -31,6 +32,8 @@ export interface LiveRun {
   /** Moves whenever the screen does; the view reads the screen again when it moves. */
   gen: number;
   links: string[];
+  /** Why the screen could not be made, when it could not. The rest of the app goes on. */
+  error?: string;
 }
 
 export class RunHolder {
@@ -46,6 +49,8 @@ export class RunHolder {
     private clientFor: (machine: string) => MachineClient | undefined,
     private schedule: () => void,
     private fail: (e: unknown) => void,
+    /** The terminal screen is loaded here and not at the top of the module; a test passes its own. */
+    private screens: () => ScreenLoad = () => loadScreen(),
   ) {}
 
   /** Called before every frame: hold the command the open conversation runs, or nothing. */
@@ -157,7 +162,13 @@ export class RunHolder {
       this.sizing.attached(live.item.terminalId!, { cols: a.cols, rows: a.rows });
       // The screen is the pty's size, and the scrollback is drawn for it. Only
       // once it is parsed may a device that holds the size ask for its own.
-      const screen = new PhoneScreen(a.cols, a.rows);
+      const loaded = this.screens();
+      if (!loaded.ok) {
+        live.error = loaded.error;
+        this.schedule();
+        return;
+      }
+      const screen = new loaded.PhoneScreen(a.cols, a.rows);
       screen.write(a.scrollback, () => {
         this.moved(live);
         if (this.live === live) this.sendSize(live, this.sizing.layout(live.item.terminalId!, this.size));
