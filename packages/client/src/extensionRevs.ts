@@ -13,6 +13,12 @@ import type { ExtensionScope, ExtensionSummary } from "@covey/protocol";
 export interface MachineExtensions {
   machine: string;
   extensions: ExtensionSummary[];
+  /** `MachineInfo.machineId`, which an owner is named by. */
+  id?: string;
+  /** What the reader calls it. */
+  name?: string;
+  /** True when no connection to it is open now. */
+  away?: boolean;
 }
 
 const scopeKey = (s: ExtensionScope) => (s.kind === "covey" ? "covey" : s.kind === "fleet" ? `fleet:${s.fleet}` : `project:${s.pool}`);
@@ -33,6 +39,24 @@ export function extensionNotes(machine: string, fleet: MachineExtensions[]): str
     if (e.rev < newest) { notes.push(`${e.name} at rev ${e.rev}, the fleet is at rev ${newest}`); continue; }
     const approvedElsewhere = fleet.some((m) => m.machine !== machine && m.extensions.some((x) => x.name === e.name && x.hash === e.hash && x.state === "approved"));
     if (e.state !== "approved" && approvedElsewhere) notes.push(`${e.name} is waiting for approval on ${machine}`);
+  }
+  notes.push(...sourceNotes(mine, fleet));
+  return notes;
+}
+
+/**
+ * Where the sources of an extension run (#248, step 5). One machine runs each
+ * source, the owner, and every other machine says so: "files runs on box". An
+ * owner that is away is said so too, because its source does not run until it
+ * is back, and a source that stops is a reader's to hear about (#132). Covey
+ * never moves the owner itself.
+ */
+export function sourceNotes(mine: MachineExtensions, fleet: MachineExtensions[]): string[] {
+  const notes: string[] = [];
+  for (const e of mine.extensions) {
+    if (!e.sources?.length || !e.owner || (mine.id && e.owner.id === mine.id)) continue;
+    const owner = fleet.find((m) => m.id === e.owner!.id);
+    notes.push(!owner || owner.away ? `${e.name} runs on ${e.owner.name}, which is away: its ${e.sources.length === 1 ? "source does" : "sources do"} not run` : `${e.name} runs on ${e.owner.name}`);
   }
   return notes;
 }

@@ -12,8 +12,9 @@
  * leaves every other rule as it was. A rule the review gate needs is never
  * switched off and never replaced, and the edit that tries is refused by name.
  */
-import { COVEY_EVENT_KINDS, type CoveyEventKind } from "@covey/protocol";
+import { COVEY_EVENT_KINDS } from "@covey/protocol";
 import { ACTION_NAMES, DEFAULT_RULES, type ActionName, type Rule, type RuleAction, type RuleSource } from "./rules.js";
+import { isSourceKind } from "./sourceConfig.js";
 
 /** The time limit of a `run` action when its rule gives none, and the most a rule may give. */
 export const RUN_MAX_TIMEOUT_MS = 10 * 60_000;
@@ -42,8 +43,9 @@ function readAction(rule: string, a: unknown, files: Map<string, Buffer>): RuleA
   if (typeof a === "string") {
     return (ACTION_NAMES as readonly string[]).includes(a) ? (a as ActionName) : { error: `the rule ${rule} names the action "${a}"; the actions are ${ACTION_NAMES.join(", ")}, and {"run": [...]}` };
   }
-  const o = a as { run?: unknown; timeout?: unknown } | null;
-  if (!o || typeof o !== "object" || Array.isArray(o) || !("run" in o)) return { error: `an action of the rule ${rule} is a name or {"run": [...]}` };
+  const o = a as { run?: unknown; timeout?: unknown; newThread?: unknown } | null;
+  if (o && typeof o === "object" && !Array.isArray(o) && "newThread" in o) return readNewThread(rule, o);
+  if (!o || typeof o !== "object" || Array.isArray(o) || !("run" in o)) return { error: `an action of the rule ${rule} is a name, {"run": [...]} or {"newThread": {...}}` };
   const argv = o.run;
   if (!Array.isArray(argv) || argv.length === 0 || argv.some((x) => typeof x !== "string" || x.includes("\0"))) return { error: `the "run" of the rule ${rule} must be a list of strings: the program, then its arguments` };
   for (const x of argv as string[]) {
@@ -56,6 +58,18 @@ function readAction(rule: string, a: unknown, files: Map<string, Buffer>): RuleA
     out.timeoutMs = ms;
   }
   return out;
+}
+
+/** `{"newThread": {"project": "acme/api", "machine": "box"}}`. The brief is `data.brief` of the event, and there is no template. */
+function readNewThread(rule: string, o: { newThread?: unknown } & Record<string, unknown>): RuleAction | { error: string } {
+  if (Object.keys(o).some((k) => k !== "newThread")) return { error: `the "newThread" action of the rule ${rule} says more than "newThread"` };
+  const n = o.newThread as { project?: unknown; machine?: unknown } | null;
+  if (!n || typeof n !== "object" || Array.isArray(n)) return { error: `"newThread" of the rule ${rule} is one object: {"project": "…"}` };
+  const bad = Object.keys(n).find((k) => k !== "project" && k !== "machine");
+  if (bad) return { error: `"newThread.${bad}" of the rule ${rule} is not a field; there are no templates, the fields are "project" and "machine", and the brief is data.brief of the event` };
+  if (typeof n.project !== "string" || !n.project.trim()) return { error: `"newThread.project" of the rule ${rule} names the project: its title, its id or its owner/repo` };
+  if (n.machine !== undefined && (typeof n.machine !== "string" || !n.machine.trim())) return { error: `"newThread.machine" of the rule ${rule} is the name of a machine` };
+  return { newThread: { project: n.project.trim(), ...(typeof n.machine === "string" ? { machine: n.machine.trim() } : {}) } };
 }
 
 function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, string>): Rule | RuleError {
@@ -73,7 +87,7 @@ function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, s
   if (o.exclusive !== undefined) return { error: `the rule ${id} says "exclusive", which only covey's own rules may: it would drop the actions of the rules the review gate needs` };
   if (o.off !== undefined && o.off !== false) return { error: `"off" of the rule ${id} is true or false` };
   const kinds = Array.isArray(o.on) ? o.on : [o.on];
-  if (kinds.length === 0 || kinds.some((k) => !(COVEY_EVENT_KINDS as readonly unknown[]).includes(k))) return { error: `the rule ${id} needs "on": an event kind, or a list of them (${COVEY_EVENT_KINDS.join(", ")})` };
+  if (kinds.length === 0 || kinds.some((k) => !(COVEY_EVENT_KINDS as readonly unknown[]).includes(k) && !isSourceKind(k))) return { error: `the rule ${id} needs "on": an event kind, or a list of them (${COVEY_EVENT_KINDS.join(", ")}, or <extension>.<kind> for an event a source prints)` };
   const match: Record<string, string | number | boolean | null> = {};
   if (o.match !== undefined) {
     if (!o.match || typeof o.match !== "object" || Array.isArray(o.match)) return { error: `"match" of the rule ${id} is one object of exact values` };
@@ -88,12 +102,15 @@ function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, s
   }
   if (!Array.isArray(o.do) || o.do.length === 0) return { error: `the rule ${id} needs "do": a list of actions` };
   const acts: RuleAction[] = [];
+  const fromSource = kinds.some((k) => !(COVEY_EVENT_KINDS as readonly unknown[]).includes(k));
   for (const a of o.do) {
+    // An event a source prints has no thread, and a built-in action acts on a thread.
+    if (fromSource && typeof a === "string") return { error: `the rule ${id} is on an event a source prints, which has no thread, so the action "${a}" has nothing to act on; use {"run": [...]} or {"newThread": {...}}` };
     const r = readAction(id, a, files);
     if (typeof r === "object" && "error" in r) return r;
     acts.push(r);
   }
-  return { id, on: (Array.isArray(o.on) ? o.on : [o.on]) as CoveyEventKind[], ...(Object.keys(match).length ? { match } : {}), do: acts };
+  return { id, on: (Array.isArray(o.on) ? o.on : [o.on]) as string[], ...(Object.keys(match).length ? { match } : {}), do: acts };
 }
 
 /**

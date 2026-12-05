@@ -17,12 +17,13 @@ import type {
   UsageGroup,
   UsageGroupBy,
   UsageTotals,
-  CoveyEvent,
+  JournalEvent,
   EventActionRecord,
   EventsQuery,
   JournalEntry,
 } from "@covey/protocol";
 import type { ExtensionRecord } from "./extensions.js";
+import type { SourceState } from "./sources.js";
 
 /**
  * SQLite persistence using Node's built-in sqlite (no native deps).
@@ -143,6 +144,12 @@ export class Db {
         json TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]');
       CREATE INDEX IF NOT EXISTS events_thread ON events(thread_id, seq);
       CREATE INDEX IF NOT EXISTS events_at ON events(at);
+      CREATE TABLE IF NOT EXISTS source_seen (
+        ext TEXT NOT NULL, source TEXT NOT NULL, key TEXT NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL,
+        PRIMARY KEY (ext, source, key));
+      CREATE TABLE IF NOT EXISTS source_state (
+        ext TEXT NOT NULL, source TEXT NOT NULL, json TEXT NOT NULL,
+        PRIMARY KEY (ext, source));
     `);
     const cols = (this.sql.prepare("PRAGMA table_info(turn_checkpoints)").all() as any[]).map((c) => c.name);
     if (!cols.includes("user_message_uuid")) this.sql.exec("ALTER TABLE turn_checkpoints ADD COLUMN user_message_uuid TEXT");
@@ -223,7 +230,7 @@ export class Db {
   }
 
   // ---- the journal of events (#251, step 3) ---------------------------------
-  insertEvent(e: CoveyEvent, actions: EventActionRecord[]): void {
+  insertEvent(e: JournalEvent, actions: EventActionRecord[]): void {
     this.sql.prepare("INSERT OR IGNORE INTO events(id,at,kind,thread_id,batch,cause,json,actions) VALUES(?,?,?,?,?,?,?,?)")
       .run(e.id, e.at, e.kind, e.thread, e.batch, e.cause, JSON.stringify(e), JSON.stringify(actions));
   }
@@ -263,7 +270,7 @@ export class Db {
     for (const r of rows) {
       const next = (JSON.parse(r.actions) as EventActionRecord[]).map((a) => {
         if (a.state !== "started") return a;
-        if (a.action.startsWith("run ")) runs.push({ thread: r.thread_id, rule: a.rule, action: a.action, kind: r.kind });
+        if (a.action.startsWith("run ") || a.action.startsWith("newThread ")) runs.push({ thread: r.thread_id, rule: a.rule, action: a.action, kind: r.kind });
         return { ...a, state: "interrupted" as const, detail: "the daemon stopped before this action finished", at };
       });
       this.setEventActions(r.id, next);
@@ -284,6 +291,34 @@ export class Db {
   }
   deleteExtension(name: string) {
     this.sql.prepare("DELETE FROM extensions WHERE name = ?").run(name);
+  }
+
+  // ---- sources (#248, step 5) ---------------------------------------------
+  getSourceState(ext: string, source: string): SourceState | null {
+    const r = this.sql.prepare("SELECT json FROM source_state WHERE ext = ? AND source = ?").get(ext, source) as { json: string } | undefined;
+    return r ? JSON.parse(r.json) : null;
+  }
+  putSourceState(ext: string, source: string, s: SourceState) {
+    this.sql.prepare("INSERT OR REPLACE INTO source_state(ext,source,json) VALUES(?,?,?)").run(ext, source, JSON.stringify(s));
+  }
+  /** Which of `keys` this source already made an event for. */
+  seenKeys(ext: string, source: string, keys: string[]): Set<string> {
+    const q = this.sql.prepare("SELECT 1 FROM source_seen WHERE ext = ? AND source = ? AND key = ?");
+    return new Set(keys.filter((k) => q.get(ext, source, k)));
+  }
+  /** Write the keys down: new ones with `at`, and the ones already there seen again. */
+  recordSeen(ext: string, source: string, keys: string[], at: string) {
+    const q = this.sql.prepare("INSERT INTO source_seen(ext,source,key,first_at,last_at) VALUES(?,?,?,?,?) ON CONFLICT(ext,source,key) DO UPDATE SET last_at = excluded.last_at");
+    for (const k of keys) q.run(ext, source, k, at, at);
+  }
+  /** Forget keys that no run has printed since `before`: a thing that left the list and came back much later is news again. */
+  pruneSeen(ext: string, source: string, before: string) {
+    this.sql.prepare("DELETE FROM source_seen WHERE ext = ? AND source = ? AND last_at < ?").run(ext, source, before);
+  }
+  /** Take the memory of an extension's sources away: the owner moved, or the extension went. */
+  clearSources(ext: string) {
+    this.sql.prepare("DELETE FROM source_seen WHERE ext = ?").run(ext);
+    this.sql.prepare("DELETE FROM source_state WHERE ext = ?").run(ext);
   }
 
   // ---- threads ------------------------------------------------------------

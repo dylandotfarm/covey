@@ -923,6 +923,36 @@
   the gate-not-sandbox rule, since the agent is the reader's own user. `approve --on` also
   refuses a machine whose scope differs from the source's, because the hash covers the files
   and not the scope, and the daemon records the scope it holds.
+- **Sources, the owner and `newThread`** (#248, step 5; the design is the comment on #248). A source
+  is a command in an extension's manifest (`id`, `run`, `every`, optionally `backfill` and `timeout`) that
+  prints a JSON array of events, and `packages/daemon/src/sources.ts` runs it on the watch tick
+  (`Engine.fireSources`, beside `fireTimers`). Five rules, each a way the step could go wrong for a
+  reader. **One machine runs each source, the owner** (`ExtensionRecord.owner`), because no daemon
+  dials a daemon and so a key alone cannot stop two machines from making one ticket into two
+  threads. The reader chooses it at install (`put --owner`; the default is the machine the files
+  come from) and moves it with `covey admin extension owner`, which asks; covey never moves it
+  alone. A `put` of newer files never moves it, and moving it empties the record of the sources on
+  both ends, so the new owner's first run makes no event. A machine that is not the owner holds the
+  record and says "runs on <machine>" (`sourceNotes` in `@covey/client`, read by the TUI and the
+  page beside `extensionNotes`), and "which is away" when the owner has no connection. **The key**
+  is `source_seen (extension, source, key)` in the owner's database, so a thing the command prints
+  on every run makes one event, also after a restart; the keys are written *before* the events go,
+  as a timer is written down as fired before it goes, so a restart between the two loses an event
+  and never makes one twice. **The first good run records its keys and emits nothing**, which is
+  `threadNews`'s rule; `backfill: true` changes it. **One wrong event refuses the whole run** by
+  name (`sourceConfig.ts` is strict about every field) and nothing is written down from it, or a
+  half-read run could hide a ticket for good. **A run follows a `run` action's rules**: the approved
+  hash, a copy of the bytes that were hashed, an argument list, a time limit, the secrets the
+  manifest names, and the output through the redactor of those secrets. An event of a source has
+  no thread (`SourceEvent`, `thread: ""`): its rules are those of its extension's own scope
+  (`Extensions.scopeCtxOf`), a failed action leaves its note in the source's row
+  (`SourceInfo.notice`) because there is no conversation to write it in, and a kind that begins with
+  a word of covey's own (`pr.`, `timer.`, …) is never a source kind, so a typo of a covey kind stays
+  an error. **`newThread` takes `data.brief` as the first message and there are no templates**; the
+  project is named by the rule and found on the daemon's own machine (`newThread.ts`), and a rule
+  that names another machine fails by name: a daemon never starts a thread elsewhere. Change
+  `packages/cli/src/adminExtension.ts` and the skill's *The covey chat* section together. Panels
+  (#249) are the next step and read a source's last answer, not its events.
 - **The forge is a preset of verbs** (#251, step 2), and `githubForge` is gone. A forge is
   one command for each verb covey owns (`integrate/verbs.ts`), and each command prints JSON.
   GitHub is the built-in preset, an extension that lives in covey's own install at

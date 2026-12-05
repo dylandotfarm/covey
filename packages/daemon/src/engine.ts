@@ -19,6 +19,9 @@ import { acpAgent } from "./acpAgents.js";
 import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
 import { Extensions, readScope } from "./extensions.js";
+import { SourceRunner } from "./sources.js";
+import { MAX_THREADS_PER_BATCH, briefOf, findProject, machineError } from "./newThread.js";
+import { isSourceKind } from "./sourceConfig.js";
 import type { ExtensionBundle, ExtensionInfo, SecretScope } from "@covey/protocol";
 import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
@@ -35,7 +38,7 @@ import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
 import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
-import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type RuleTestReport } from "@covey/protocol";
+import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
 import { builtinGithubPreset } from "./integrate/builtin.js";
 import { presetForge, type Preset } from "./integrate/preset.js";
@@ -52,7 +55,7 @@ import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, 
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
 import { EventBus, draft, type ActionCall, type ActionOutcome, type EventDraft } from "./events.js";
-import { matches, planBatch, rulesFor, type Rule } from "./rules.js";
+import { matches, planBatch, rulesFor, type NewThreadAction, type Rule } from "./rules.js";
 import { mergeRules } from "./ruleConfig.js";
 import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
@@ -300,6 +303,8 @@ export class Engine {
    * the rule table says what follows (#251, step 3).
    */
   readonly events: EventBus<Shared | undefined>;
+  /** Runs the sources of the extensions this machine owns (#248, step 5). */
+  private readonly sources: SourceRunner;
   /** The thread as the clients last saw it, so `threadNews` can read a change. */
   private seenThreads = new Map<string, Thread>();
   /** The `chat.open` in flight, so two clients that ask at once get one thread. */
@@ -307,8 +312,9 @@ export class Engine {
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
-    this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name);
+    this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name, () => this.machine.machineId);
     this.events = this.makeEventBus();
+    this.sources = new SourceRunner({ db, extensions: this.extensions, now: () => this.now(), emit: (d) => this.events.emit(d), changed: () => this.publishExtensions(), log: (m) => opts.log?.(m) });
     this.events.start();
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
@@ -332,7 +338,7 @@ export class Engine {
     // and with no timer of its own: it is a row to read, a timer is a minute
     // at its shortest, and a second interval would wake a sleeping daemon
     // every few seconds to find nothing.
-    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireLimits(); }, WATCH_TICK_MS);
+    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireLimits(); void this.fireSources(); }, WATCH_TICK_MS);
     this.watchTimer.unref?.();
     // What the two session limits resolve to here. A client reads `null` as
     // "the default" and cannot name it: the live ceiling comes from this
@@ -362,15 +368,15 @@ export class Engine {
     return new EventBus<Shared | undefined>({
       db: this.db,
       now: () => this.now(),
-      rules: (id) => this.rulesOf(id),
-      handlers: { ...actions, run: (call) => this.runAction(call) },
+      rules: (id, first) => this.rulesOf(id, first),
+      handlers: { ...actions, run: (call) => this.runAction(call), newThread: (call) => this.newThreadAction(call) },
       machine: () => ({ id: this.machine.machineId, fleet: this.machine.settings.fleet ?? null }),
       project: (id) => {
         const t = this.db.getThread(id);
         const p = t && this.db.getProject(t.projectId);
         return p ? projectPool(p) ?? p.id : null;
       },
-      warn: (id, text) => this.note(id, "warning", text),
+      warn: (id, text, ev) => this.warnAbout(id, text, ev),
       redact: (id, v) => this.redact(id, v),
       log: this.opts.log,
     });
@@ -381,8 +387,10 @@ export class Engine {
    * with the machine's settings read in, then the approved rules of each scope
    * that reaches the thread's project, the narrowest winning for each id.
    */
-  private rulesOf(threadId: string): Rule[] {
+  private rulesOf(threadId: string, first?: JournalEvent): Rule[] {
     const base = rulesFor(this.machine.settings);
+    // An event a source printed has no thread: it is read in the scope of its own extension.
+    if (!threadId && first && "sourceId" in first) return mergeRules(base, this.extensions.rulesIn(this.extensions.scopeCtxOf(first.source, fleetOf(this.machine.settings.fleet))).sets);
     const t = this.db.getThread(threadId);
     const p = t && this.db.getProject(t.projectId);
     if (!p) return base;
@@ -416,19 +424,70 @@ export class Engine {
     return { state: "done", detail: scrub(last).slice(0, 200) || undefined };
   }
 
+  /** A warning for a thread; for an event of a source, which has none, the row of the source says it. */
+  private warnAbout(threadId: string, text: string, ev?: JournalEvent): void {
+    if (threadId) return this.note(threadId, "warning", text);
+    if (ev && "sourceId" in ev && ev.sourceId) this.sources.notice(ev.source, ev.sourceId, text);
+    this.opts.log?.(`events: ${text}`);
+  }
+
+  /** Run the sources of this machine that are due. Each one runs on the owner machine and nowhere else. */
+  fireSources(): Promise<string[]> {
+    return this.sources.tick().catch((e: unknown) => { this.opts.log?.(`sources: ${e instanceof Error ? e.message : String(e)}`); return []; });
+  }
+
+  /**
+   * The `newThread` action (#248, step 5): one thread for each event the rule
+   * matched, in the project the rule names, with `data.brief` as its first
+   * message. A failure throws, so the bus journals it, leaves a note, and goes
+   * on; the events that did make a thread keep it.
+   */
+  private async newThreadAction(call: ActionCall<Shared | undefined>): Promise<ActionOutcome> {
+    const named = call.planned.newThread as NewThreadAction["newThread"] | undefined;
+    if (!named) return { state: "skipped", detail: "the rule gave no project" };
+    const here = { id: this.machine.machineId, name: this.machine.name };
+    const wrong = machineError(named.machine, here);
+    if (wrong) throw new Error(wrong);
+    const p = findProject(this.db.listProjects(), named.project);
+    if ("error" in p) throw new Error(p.error);
+    const made: string[] = [];
+    const failed: string[] = [];
+    let skipped = 0;
+    for (const ev of call.events) {
+      if (made.length >= MAX_THREADS_PER_BATCH) { skipped++; continue; }
+      const brief = briefOf(ev);
+      if (typeof brief !== "string") { failed.push(brief.error); continue; }
+      try {
+        const threadId = randomUUID();
+        await this.dispatch({ commandId: randomUUID(), type: "thread.create", projectId: p.id, threadId, sessionId: randomUUID(), origin: { by: "agent", client: `covey source ${ev.source}` } });
+        made.push(threadId);
+        await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId, turnId: randomUUID(), text: brief });
+      } catch (e: unknown) {
+        failed.push(`${ev.kind}${"key" in ev && ev.key ? ` (${ev.key})` : ""}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    if (skipped) failed.push(`${skipped} more were not started: one batch starts at most ${MAX_THREADS_PER_BATCH} threads, and each is a Claude session`);
+    if (failed.length) throw new Error(`${made.length} of ${call.events.length} threads were made; ${failed.join("; ")}`);
+    return { state: "done", detail: `${made.length} thread${made.length === 1 ? "" : "s"} in ${p.title}` };
+  }
+
   /** `covey rule test`: which rules match one event, and which acts would run. Nothing runs. */
   ruleTest(threadId: string, e: { kind: string; data?: Record<string, unknown> }): RuleTestReport {
     const t = this.db.getThread(threadId);
     const p = t && this.db.getProject(t.projectId);
     if (!t || !p) throw new EngineError("not_found", `no thread ${threadId}`);
-    if (!(COVEY_EVENT_KINDS as readonly string[]).includes(e.kind)) throw new EngineError("bad_request", `${e.kind} is not an event kind; the kinds are ${COVEY_EVENT_KINDS.join(", ")}`);
+    const isCovey = (COVEY_EVENT_KINDS as readonly string[]).includes(e.kind);
+    if (!isCovey && !isSourceKind(e.kind)) throw new EngineError("bad_request", `${e.kind} is not an event kind; the kinds are ${COVEY_EVENT_KINDS.join(", ")}, and <extension>.<kind> for an event a source prints`);
     const where = this.machine;
-    const ev = { id: "rule-test", kind: e.kind, at: new Date(this.now()).toISOString(), source: "covey", machine: where.machineId, fleet: where.settings.fleet ?? null, project: projectPool(p) ?? p.id, thread: t.id, batch: "rule-test", cause: null, links: [], data: e.data ?? {} } as unknown as CoveyEvent;
-    const found = this.extensions.rulesFor(p, fleetOf(where.settings.fleet));
+    // An event a source prints is read in the scope of its own extension, as a real one is.
+    const owner = isCovey ? null : this.extensions.list().filter((x) => e.kind.startsWith(`${x.name}.`)).sort((a, b) => b.name.length - a.name.length)[0] ?? null;
+    const ev = { id: "rule-test", kind: e.kind, at: new Date(this.now()).toISOString(), source: owner ? owner.name : "covey", ...(owner ? { sourceId: "rule-test", key: "rule-test" } : {}), machine: where.machineId, fleet: where.settings.fleet ?? null, project: projectPool(p) ?? p.id, thread: owner ? "" : t.id, batch: "rule-test", cause: null, links: [], data: e.data ?? {} } as unknown as JournalEvent;
+    const found = owner ? this.extensions.rulesIn(this.extensions.scopeCtxOf(owner.name, fleetOf(where.settings.fleet))) : this.extensions.rulesFor(p, fleetOf(where.settings.fleet));
     const table = mergeRules(rulesFor(where.settings), found.sets);
-    const matched = table.filter((r) => matches(r, ev)).map((r) => ({ rule: r.id, source: r.source ? `the extension ${r.source.extension}` : "the default table", actions: r.do.map((a) => (typeof a === "string" ? a : `run ${a.run.join(" ")}`)) }));
+    const matched = table.filter((r) => matches(r, ev)).map((r) => ({ rule: r.id, source: r.source ? `the extension ${r.source.extension}` : "the default table", actions: r.do.map((a) => (typeof a === "string" ? a : "run" in a ? `run ${a.run.join(" ")}` : `newThread ${a.newThread.project}`)) }));
     const plan = planBatch(table, [ev], new Set()).map((a) => ({ rule: a.rule, action: a.label, events: a.events.length }));
-    return { event: { kind: e.kind, data: (e.data ?? {}) as Record<string, unknown> }, matched, plan, notInForce: found.notInForce };
+    const runsOn = owner?.sources?.[0] ? `a source of the extension ${owner.name}, which runs on ${owner.owner?.name ?? this.machine.name}` : undefined;
+    return { event: { kind: e.kind, data: (e.data ?? {}) as Record<string, unknown> }, matched, plan, notInForce: found.notInForce, ...(runsOn ? { from: runsOn } : {}) };
   }
 
   /**
@@ -1052,8 +1111,15 @@ export class Engine {
   extensionExport(name: string) { return this.extensions.exportBundle(name); }
 
   /** `extension.put`: the files, scope and rev of another machine. It approves nothing. */
-  extensionPut(p: { bundle: ExtensionBundle; rev: number | null }): ExtensionInfo {
-    const info = this.extensions.put(p.bundle, p.rev === null || p.rev === undefined ? null : Number(p.rev), new Date().toISOString());
+  extensionPut(p: { bundle: ExtensionBundle; rev: number | null; owner?: ExtensionOwner }): ExtensionInfo {
+    const info = this.extensions.put(p.bundle, p.rev === null || p.rev === undefined ? null : Number(p.rev), new Date().toISOString(), p.owner);
+    this.publishExtensions();
+    return info;
+  }
+
+  /** `extension.setOwner`: move the machine that runs the sources. A command of the reader; covey never sends it alone. */
+  extensionSetOwner(p: { name: string; owner: ExtensionOwner }): ExtensionInfo {
+    const info = this.extensions.setOwner(String(p.name ?? ""), p.owner, new Date().toISOString());
     this.publishExtensions();
     return info;
   }
@@ -4217,7 +4283,7 @@ export class Engine {
    * approval, and to a machine secret (which can suspend one).
    */
   private publishExtensions(emit = true) {
-    this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state }));
+    this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state, ...(e.owner ? { owner: e.owner } : {}), ...(e.sources ? { sources: e.sources.map((x) => x.id) } : {}) }));
     if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
   }
 

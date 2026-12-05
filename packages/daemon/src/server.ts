@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, isChatProject, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ThreadExport, type EventsQuery } from "@covey/protocol";
+import { PROTOCOL_VERSION, isChatProject, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery } from "@covey/protocol";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
 import { serveApk } from "./apk.js";
@@ -385,7 +385,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "chat.moveToken": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "forge.test": case "events.list": case "rule.test": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "forge.test": case "events.list": case "rule.test": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe":
         return transcribeRpc(p);
@@ -608,7 +608,7 @@ async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | 
  * chat alone: the admin tier is the gate, and the reader is asked before an
  * approval or a removal. A client that names no thread is a person's own.
  */
-async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "forge.test" | "events.list" | "rule.test", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "extension.setOwner" | "forge.test" | "events.list" | "rule.test", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   // `forge.test` runs the reads of a preset and writes nothing: the socket is its gate.
   // The journal reads and never writes, and the socket is its whole gate, as it
   // is for `forge.test`: a client that may open a shell here may read it.
@@ -621,6 +621,7 @@ async function extensionRpc(engine: Engine, method: "extension.list" | "extensio
   if (method === "extension.export") return engine.extensionExport(name);
   if (c.callerThread && !c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
   if (method === "extension.put") return extensionPut(engine, p);
+  if (method === "extension.setOwner") return engine.extensionSetOwner({ name, owner: readOwner((p as { owner?: unknown }).owner) });
   if (method === "extension.save") {
     if (p.rev !== null && p.rev !== undefined && typeof p.rev !== "number") throw new EngineError("bad_request", "extension.save takes the rev that was read, or null");
     return engine.extensionSave({ name, scope: p.scope, rev: typeof p.rev === "number" ? p.rev : null });
@@ -635,9 +636,15 @@ async function extensionRpc(engine: Engine, method: "extension.list" | "extensio
  * admin act from a thread, as a save is. A client that names no thread is
  * the reader's own, or `covey admin --on` with the fleet's token.
  */
-function extensionPut(engine: Engine, p: { bundle?: unknown; rev?: unknown }) {
+function readOwner(v: unknown): ExtensionOwner {
+  const o = v as { id?: unknown; name?: unknown } | null;
+  if (!o || typeof o.id !== "string" || !o.id || typeof o.name !== "string" || !o.name) throw new EngineError("bad_request", "an owner is a machine: {id, name}");
+  return { id: o.id, name: o.name };
+}
+
+function extensionPut(engine: Engine, p: { bundle?: unknown; rev?: unknown; owner?: unknown }) {
   if (p.rev !== null && p.rev !== undefined && typeof p.rev !== "number") throw new EngineError("bad_request", "extension.put takes the rev that was read, or null");
-  return engine.extensionPut({ bundle: p.bundle as ExtensionBundle, rev: typeof p.rev === "number" ? p.rev : null });
+  return engine.extensionPut({ bundle: p.bundle as ExtensionBundle, rev: typeof p.rev === "number" ? p.rev : null, ...(p.owner !== undefined ? { owner: readOwner(p.owner) } : {}) });
 }
 
 /**

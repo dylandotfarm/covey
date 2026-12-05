@@ -1251,7 +1251,7 @@ export function machineExtensionNotes(s: State, key: string): string[] {
   if (!m) return [];
   const fleet = machineFleet(m);
   const same = [...s.machines.values()].filter((o) => o.info && machineFleet(o) === fleet);
-  return extensionNotes(key, same.map((o) => ({ machine: o.key, extensions: o.info!.extensions ?? [] })));
+  return extensionNotes(key, same.map((o) => ({ machine: o.key, id: o.info!.machineId, name: o.info!.name, away: o.conn !== "connected", extensions: o.info!.extensions ?? [] })));
 }
 
 /**
