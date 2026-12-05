@@ -1140,6 +1140,8 @@ export class Engine {
     if (caller) await this.adminAsk(caller, this.extensions.describeApproval(p.name, p.hash, p.rev), { type: "extension.approve", ...p }, signal);
     const info = this.extensions.approve(p.name, p.hash, p.rev, new Date().toISOString());
     this.publishExtensions();
+    // A panel that was just approved would wait for the next tick to say anything, up to fifteen seconds of "waiting".
+    void this.firePanels();
     return info;
   }
 

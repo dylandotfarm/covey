@@ -71,7 +71,9 @@ async function paint(store: Store) {
     stdin.write(`\x1b[<0;12;${row}M`); await new Promise((r) => setTimeout(r, 40));
     stdin.write(`\x1b[<0;12;${row}m`); await new Promise((r) => setTimeout(r, 120));
   };
-  return { frame, side, rowOf, click, unmount: () => app.unmount() };
+  /** Every line written so far, escapes taken off: the whole of what the terminal was told. */
+  const latest = () => chunks.join("").replace(/\x1b\]8;;[^\x07\x1b]*(\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n");
+  return { frame, side, rowOf, click, latest, unmount: () => app.unmount() };
 }
 
 function storeWith(machines: MachineState[]) {
@@ -128,4 +130,18 @@ test("a panel is cut to its room: the rows that do not fit are counted, the noti
   assert.equal(cells.at(-1)!.kind, "rule");
   assert.ok(cells.some((c) => c.kind === "more"));
   assert.ok(cells.some((c) => c.kind === "notice" && c.text === "late"));
+});
+
+test("a panel that changes after the client mounted is repainted: the machine's panels move inside a map that keeps its identity", async () => {
+  const m = machine(UP, "pi", [view({ state: "waiting", rows: [] })]);
+  const store = storeWith([m]);
+  const p = await paint(store);
+  try {
+    p.rowOf("waiting for its first run");
+    m.panels = [view()];
+    (store as unknown as { touch(): void }).touch();
+    await new Promise((r) => setTimeout(r, 300));
+    // `paint` read the frames once; read what has been written since.
+    assert.ok(p.latest().some((l) => l.slice(0, 33).includes("files: 3")), `the new rows were never painted:\n${p.latest().join("\n")}`);
+  } finally { p.unmount(); }
 });

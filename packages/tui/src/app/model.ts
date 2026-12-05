@@ -207,7 +207,11 @@ function useFrame(m: M4) {
   // The panels of the sidebar's place sit between the title row and the list
   // (#249), so the list's window is that much shorter and the hit test starts
   // that much lower. They are one number, read here and in `pointer.ts`.
-  const panel = useMemo(() => (sidebarVisible ? panelsFor(state.machines, state.order, "sidebar", size.rows) : []), [state.machines, state.order, sidebarVisible, size.rows]);
+  // Not memoised: a machine's panels change inside the `MachineState` the map
+  // already holds, so the map's identity says nothing about them, and a memo
+  // keyed on it painted the first answer for ever (found in a live run). It is
+  // a few boxes, so it costs less than the stale paint would.
+  const panel = sidebarVisible ? panelsFor(state.machines, state.order, "sidebar", size.rows) : [];
   const sidebarH = Math.max(0, size.rows - 2 - panel.length);
   const allCells = useMemo(() => sidebarCells(rows), [rows]);
   // Clamped here and nowhere else: the list shrinks under a window the reader
