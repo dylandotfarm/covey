@@ -4328,7 +4328,7 @@ export class Engine {
    * approval, and to a machine secret (which can suspend one).
    */
   private publishExtensions(emit = true) {
-    this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state, ...(e.owner ? { owner: e.owner } : {}), ...(e.sources ? { sources: e.sources.map((x) => x.id) } : {}) }));
+    this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state, ...(e.owner ? { owner: e.owner } : {}), ...(e.sources ? { sources: e.sources.map((x) => x.id) } : {}), ...(e.references ? { references: e.references } : {}) }));
     if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
     this.publishPanels();
   }

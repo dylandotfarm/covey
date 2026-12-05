@@ -3,7 +3,8 @@
  * inline code, bold, and links. The same subset the TUI paints. Everything is
  * escaped first, so a reply cannot put markup on the page.
  */
-import { tableAt, type Table } from "@covey/client";
+import { findReferences, tableAt, type Table } from "@covey/client";
+import type { ReferenceForm } from "@covey/protocol";
 import { REF, mediaKind } from "./state.js";
 
 /**
@@ -13,6 +14,8 @@ import { REF, mediaKind } from "./state.js";
  */
 export interface MarkdownOptions {
   media?: (url: string) => string;
+  /** The reference forms of this conversation (#277): `ABC-123` becomes a link. */
+  references?: readonly ReferenceForm[];
 }
 
 /** An inline image, sized by the style sheet, that opens full size on a tap. */
@@ -56,10 +59,35 @@ export function inline(s: string, o: MarkdownOptions = {}): string {
     // A `#N` opens the issue or the pull request in the page (#108). The
     // renderer catches the click; the anchor carries only the number.
     t = t.replace(REF, (_, pre, n) => `${pre}<a class="ref" href="#" data-number="${n}">#${n}</a>`);
+    if (o.references?.length) t = linkReferences(t, o.references);
     t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => tags[Number(i)]!);
     out += t;
   }
   return out;
+}
+
+/**
+ * The reference forms of an extension in a piece of html (#277). Only text
+ * outside a tag and outside an anchor is read, so a token inside a link's label
+ * or address is left alone and no anchor holds another.
+ */
+export function linkReferences(html: string, forms: readonly ReferenceForm[]): string {
+  let depth = 0;
+  return html.split(/(<[^>]*>)/).map((piece) => {
+    if (piece.startsWith("<")) {
+      if (/^<a[\s>]/i.test(piece)) depth++;
+      else if (/^<\/a\s*>/i.test(piece)) depth = Math.max(0, depth - 1);
+      return piece;
+    }
+    if (depth > 0 || !piece) return piece;
+    let out = "";
+    let at = 0;
+    for (const r of findReferences(piece, forms)) {
+      out += piece.slice(at, r.start) + `<a class="reference" href="${escapeHtml(r.url)}" target="_blank" rel="noreferrer">${r.text}</a>`;
+      at = r.end;
+    }
+    return out + piece.slice(at);
+  }).join("");
 }
 
 export function markdownToHtml(text: string, o: MarkdownOptions = {}): string {

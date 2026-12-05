@@ -30,7 +30,7 @@ import { dirname, join } from "node:path";
 import { fleetKey, projectPool } from "@covey/client";
 import {
   EXTENSION_MANIFEST, extensionNameError,
-  type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type PanelView, type Project, type SourceInfo,
+  type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type PanelView, type Project, type ReferenceForm, type SourceInfo,
 } from "@covey/protocol";
 import { EngineError } from "./engine.js";
 import type { ForgeKind } from "./integrate/forge.js";
@@ -42,6 +42,7 @@ import type { Rule } from "./rules.js";
 import { isNewThread, isRefresh } from "./rules.js";
 import { readSources, type SourceDef } from "./sourceConfig.js";
 import { readPanels, type PanelDef } from "./panelConfig.js";
+import { readReferences } from "./referenceConfig.js";
 
 /** The most that one extension may hold. It bounds the work of a hash done before every session. */
 export const MAX_EXTENSION_FILES = 500;
@@ -132,7 +133,7 @@ export function changedFiles(was: Record<string, string>, now: Record<string, st
 export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>> }
 
 /** What the manifest says, as far as this covey reads it. */
-export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[]; panels: PanelDef[] }
+export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[]; panels: PanelDef[]; references: ReferenceForm[] }
 
 /** Manifest keys a later step runs. Declared today, they run nothing, and the approval says so. */
 const LATER_KEYS: string[] = [];
@@ -175,8 +176,10 @@ export function readManifest(name: string, files: Map<string, Buffer>): Manifest
   if ("error" in sources) return sources;
   const panels = readPanels(o.panels, files);
   if ("error" in panels) return panels;
+  const references = readReferences(o.references);
+  if ("error" in references) return references;
   const unsupported = LATER_KEYS.filter((k) => k in o || [...files.keys()].some((f) => f === k || f.startsWith(`${k}/`) || f === `${k}.json`));
-  return { secrets: secrets as string[], unsupported, forge, rules, sources, panels };
+  return { secrets: secrets as string[], unsupported, forge, rules, sources, panels, references };
 }
 
 /** The skills of a set of files: each `skills/<dir>/SKILL.md`, by directory name. */
@@ -261,7 +264,7 @@ export class Extensions {
     const held = new Set(this.db.secretKeys("machine", ""));
     const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
     const [state, reason] = this.stateOf(r, read, missingSecrets);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}), ...(manifest.panels.length ? { panels: this.panelViews(r, manifest.panels, state, reason, read.hash) } : {}) } };
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}), ...(manifest.panels.length ? { panels: this.panelViews(r, manifest.panels, state, reason, read.hash) } : {}), ...(manifest.references.length ? { references: manifest.references } : {}) } };
   }
 
   /**

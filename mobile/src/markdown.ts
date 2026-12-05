@@ -18,7 +18,8 @@
  * is the one thing this file gets for free that `markdownToHtml` has to work
  * for.
  */
-import { tableAt, type Table } from "@covey/client";
+import { findReferences, tableAt, type Table } from "@covey/client";
+import type { ReferenceForm } from "@covey/protocol";
 import { REF, mediaKind } from "@covey/web";
 
 /** A run of text inside a paragraph, a heading, a list item or a cell. */
@@ -67,7 +68,7 @@ const SRC = /^https?:\/\/[^\s<>"']+$/;
  * leaving the content in place for the patterns after it. `treeOf` turns the
  * markers into spans at the end.
  */
-export function inlineSpans(src: string): Span[] {
+export function inlineSpans(src: string, references: readonly ReferenceForm[] = []): Span[] {
   const out: Span[] = [];
   for (const part of src.split(/(`[^`]*`)/)) {
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
@@ -76,7 +77,29 @@ export function inlineSpans(src: string): Span[] {
     }
     out.push(...spansOf(part));
   }
-  return merge(out);
+  return references.length ? withReferences(merge(out), references) : merge(out);
+}
+
+/**
+ * The reference forms of an extension in a run of spans (#277), the page's
+ * `linkReferences` over the same tree: plain text and bold text are read, and
+ * a link, a code span and an image are left alone.
+ */
+function withReferences(spans: Span[], forms: readonly ReferenceForm[]): Span[] {
+  const out: Span[] = [];
+  for (const sp of spans) {
+    if (sp.kind === "bold") { out.push({ ...sp, spans: withReferences(sp.spans, forms) }); continue; }
+    if (sp.kind !== "text") { out.push(sp); continue; }
+    let at = 0;
+    for (const r of findReferences(sp.text, forms)) {
+      if (r.start > at) out.push({ kind: "text", text: sp.text.slice(at, r.start) });
+      out.push({ kind: "link", url: r.url, spans: [{ kind: "text", text: r.text }] });
+      at = r.end;
+    }
+    if (at === 0) out.push(sp);
+    else if (at < sp.text.length) out.push({ kind: "text", text: sp.text.slice(at) });
+  }
+  return out;
 }
 
 /** A span that stands alone: its content is claimed whole and parsed no further. */
@@ -186,7 +209,7 @@ function merge(spans: Span[]): Span[] {
  * every structural decision: a fence before a table, a table before a heading,
  * a heading before a list, and a bare media URL only after all of them.
  */
-export function markdownBlocks(text: string): Block[] {
+export function markdownBlocks(text: string, references: readonly ReferenceForm[] = []): Block[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const out: Block[] = [];
   let para: string[] = [];
@@ -194,7 +217,7 @@ export function markdownBlocks(text: string): Block[] {
 
   const flushPara = () => {
     if (!para.length) return;
-    out.push({ kind: "para", lines: para.map(inlineSpans) });
+    out.push({ kind: "para", lines: para.map((l) => inlineSpans(l, references)) });
     para = [];
   };
   const closeList = () => { if (list) { out.push({ kind: "list", ...list }); list = null; } };
@@ -222,7 +245,7 @@ export function markdownBlocks(text: string): Block[] {
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flushPara(); closeList();
-      out.push({ kind: "heading", level: Math.min(heading[1]!.length, 3) as 1 | 2 | 3, spans: inlineSpans(heading[2]!) });
+      out.push({ kind: "heading", level: Math.min(heading[1]!.length, 3) as 1 | 2 | 3, spans: inlineSpans(heading[2]!, references) });
       i++;
       continue;
     }
@@ -233,7 +256,7 @@ export function markdownBlocks(text: string): Block[] {
       const ordered = !bullet;
       if (list && list.ordered !== ordered) closeList();
       list ??= { ordered, items: [] };
-      list.items.push(inlineSpans((bullet ?? numbered)![1]!));
+      list.items.push(inlineSpans((bullet ?? numbered)![1]!, references));
       i++;
       continue;
     }

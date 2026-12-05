@@ -111,3 +111,20 @@ test("an address a cutter ended is text, not a link (#276)", () => {
   }
   assert.ok(markdownToHtml("see https://example.com/x").includes('<a href="https://example.com/x"'));
 });
+
+const ABC = [{ prefix: "ABC-", then: "digits" as const, url: "https://acme.example/browse/ABC-{n}" }];
+
+test("a reference form of an extension is a link, and only in plain text (#277)", () => {
+  const link = '<a class="reference" href="https://acme.example/browse/ABC-12" target="_blank" rel="noreferrer">ABC-12</a>';
+  assert.equal(markdownToHtml("see ABC-12.", { references: ABC }), `<p>see ${link}.</p>`);
+  assert.equal(markdownToHtml("see ABC-12."), "<p>see ABC-12.</p>");
+  assert.ok(!markdownToHtml("`ABC-1`", { references: ABC }).includes("<a "));
+  assert.equal(markdownToHtml("[ABC-1](https://x.example)", { references: ABC }).match(/<a /g)?.length, 1);
+  assert.equal(markdownToHtml("https://x.example/ABC-1", { references: ABC }).match(/<a /g)?.length, 1);
+  assert.ok(!markdownToHtml("cut ABC-1…", { references: ABC }).includes("<a "));
+});
+
+test("an address that carries markup stays inside its attribute (#277)", () => {
+  const evil = [{ prefix: "X", then: "digits" as const, url: 'https://e.example/"onmouseover="alert(1)/{n}' }];
+  assert.ok(!markdownToHtml("X1", { references: evil }).includes('"onmouseover'));
+});

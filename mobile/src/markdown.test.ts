@@ -188,7 +188,7 @@ function spanInline(text: string): string[] {
       if (b.kind === "para") return b.lines.flat();
       if (b.kind === "heading") return b.spans;
       if (b.kind === "list") return b.items.flat();
-      if (b.kind === "table") return [...b.table.header, ...b.table.rows.flat()].flatMap(inlineSpans);
+      if (b.kind === "table") return [...b.table.header, ...b.table.rows.flat()].flatMap((c) => inlineSpans(c));
       // A fence is not inline, and a bare media URL is an `<img>` or a
       // `<video>` the block layer owns rather than a span.
       return [];
@@ -247,4 +247,24 @@ test("an address a cutter ended is text, not a link, as on the page (#276)", () 
     assert.equal(spansText(inlineSpans(s)), s);
   }
   assert.ok(inlineSpans("see https://example.com/x").some((sp) => sp.kind === "link"));
+});
+
+test("a reference form reads as the page reads it, on every input", () => {
+  const forms = [{ prefix: "ABC-", then: "digits" as const, url: "https://acme.example/browse/ABC-{n}" }];
+  const kinds = (text: string) => markdownBlocks(text, forms)
+    .flatMap((b) => (b.kind === "para" ? b.lines.flat() : b.kind === "heading" ? b.spans : b.kind === "list" ? b.items.flat() : []))
+    .flatMap((sp) => flatSpans([sp])).map((sp) => sp.kind).filter((k) => k !== "text");
+  const page = (text: string) => {
+    const html = markdownToHtml(text, { references: forms }).replace(/<pre[\s\S]*?<\/pre>/g, "");
+    return [...html.matchAll(/<(code|strong|img)\b|<a\b([^>]*)>/g)].map((m) => (m[1] ? (m[1] === "strong" ? "bold" : m[1] === "img" ? "image" : "code") : (m[2] ?? "").includes('class="ref"') ? "ref" : "link"));
+  };
+  for (const reply of [
+    "see ABC-12 now",
+    "**bold ABC-1 inside** and ABC-2",
+    "[ABC-3](https://x) is a link already",
+    "`ABC-4` is code, ABC-5 is not",
+    "https://x.example/ABC-6 stays one link",
+    "# ABC-7 in a heading\n\n- ABC-8 in a list",
+    "cut off ABC-9…",
+  ]) assert.deepEqual(kinds(reply), page(reply), reply);
 });
