@@ -1027,8 +1027,8 @@
   suspended one links nothing. A token inside an address, a link, or before a `…` stays text (#276),
   and so does one in code: the page and the phone skip a code span, and the TUI skips a span
   coloured `T.code`, which is a code span, a fenced block and a tool's detail (a path there
-  still links, as before). A dot that a letter, digit, `_` or `-` follows does not end a token. The action links of #277 (`covey:run/<id>`) are the next slices
-  and are not read yet. Change `referenceConfig.ts`, the finder and the skill together.
+  still links, as before). A dot that a letter, digit, `_` or `-` follows does not end a token. The action links of #277 (`covey:run/<id>`) are below.
+  Change `referenceConfig.ts`, the finder and the skill together.
 - **Action links** (#277, slices 2 and 3: the daemon, the TUI, the page and the phone).
   An action is a command in an extension's manifest (`id`, `label`, `run`, `timeout`;
   `actionConfig.ts`, and an `args` field is refused by name until a later version), and an agent's
