@@ -132,6 +132,9 @@ const TRAILING = /[.,;:!?'"`)\]}>]+$/;
 /** A character that means the match is the tail of a longer word or path. */
 const PREFIX = /[A-Za-z0-9_~./:@%+-]/;
 
+/** What a cutter leaves at the end of a target: `…`, or three dots or more. */
+const CUT_MARK = /(?:…|\.{3,})$/;
+
 export interface Target {
   /** Character offsets into the text that was scanned. */
   start: number;
@@ -150,11 +153,33 @@ export function findTargets(text: string, ctx: LinkContext): Target[] {
     const start = m.index;
     const before = start > 0 ? text[start - 1]! : "";
     if (before && PREFIX.test(before)) continue;
+    // A cutter ended this address (#276). Linking what is left opens a page
+    // nobody wrote, so the target stays plain text. `cutTargets` is the route
+    // for text whose full form is known.
+    if (CUT_MARK.test(hit) || text[start + hit.length] === "…") continue;
     hit = hit.replace(TRAILING, "");
     if (!hit) continue;
     const uri = targetUri(hit, ctx);
     if (!uri) continue;
     out.push({ start, end: start + hit.length, uri });
+  }
+  return out;
+}
+
+/**
+ * The targets of a line that was cut short, read from the text it was cut
+ * from (#276). `shown` is the start of `full`, with a `…` at the end when a
+ * cutter added one. A target that runs past the cut keeps its real address and
+ * covers the visible part, `…` included. When `shown` is not the start of
+ * `full`, nothing is linked, because the offsets would be wrong.
+ */
+export function cutTargets(shown: string, full: string, ctx: LinkContext): Target[] {
+  const body = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+  if (!full.startsWith(body)) return [];
+  const out: Target[] = [];
+  for (const t of findTargets(full, ctx)) {
+    if (t.start >= body.length) break;
+    out.push(t.end > body.length ? { ...t, end: shown.length } : t);
   }
   return out;
 }
@@ -204,15 +229,22 @@ export function linkSpans(spans: Span[], ctx: LinkContext | undefined): Span[] {
     const hits = findTargets(sp.text, ctx);
     if (hits.length === 0) { out.push(sp); continue; }
     changed = true;
-    let at = 0;
-    for (const h of hits) {
-      if (h.start > at) out.push({ ...sp, text: sp.text.slice(at, h.start) });
-      out.push({ ...sp, text: sp.text.slice(h.start, h.end), link: h.uri });
-      at = h.end;
-    }
-    if (at < sp.text.length) out.push({ ...sp, text: sp.text.slice(at) });
+    out.push(...splitAtTargets(sp, hits));
   }
   return changed ? out : spans;
+}
+
+/** One span cut into pieces, each target a piece with its `link`. */
+export function splitAtTargets(sp: Span, hits: Target[]): Span[] {
+  const out: Span[] = [];
+  let at = 0;
+  for (const h of hits) {
+    if (h.start > at) out.push({ ...sp, text: sp.text.slice(at, h.start) });
+    out.push({ ...sp, text: sp.text.slice(h.start, h.end), link: h.uri });
+    at = h.end;
+  }
+  if (at < sp.text.length) out.push({ ...sp, text: sp.text.slice(at) });
+  return out;
 }
 
 /** Keys in a tool input that hold a path, in the order we prefer them. */

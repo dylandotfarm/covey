@@ -103,3 +103,11 @@ test("a line of pipes without a rule row under it is a paragraph, not a table", 
 test("a table inside a fence stays code", () => {
   assert.equal(markdownToHtml("```\n| a |\n| --- |\n```"), "<pre><code>| a |\n| --- |</code></pre>");
 });
+
+test("an address a cutter ended is text, not a link (#276)", () => {
+  for (const s of ["see https://example.com/some/long/pat…", "see https://example.com/some/long/pat..."]) {
+    assert.ok(!markdownToHtml(s).includes("<a "), s);
+    assert.ok(markdownToHtml(s).includes(s.slice(4)), s);
+  }
+  assert.ok(markdownToHtml("see https://example.com/x").includes('<a href="https://example.com/x"'));
+});

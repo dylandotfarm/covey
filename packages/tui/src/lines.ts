@@ -1,6 +1,6 @@
 import { questionAnswers, questionAsks, type ShellRunItem, type TimelineItem, type ToolCallItem } from "@covey/protocol";
 import { noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
-import { linkSpans, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
+import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
 
 /**
@@ -506,7 +506,7 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
       // The arrow leads, as it does on a chain row and on a thought, and the
       // dash stays: it is what says the line is covey's own and not prose.
       const mark = rest ? (open ? "  ▾ ─ " : "  ▸ ─ ") : "  ─ ";
-      const lines: Line[] = item.text ? wrapSpans([{ text: mark + lead, color, italic: true }], w, o.links, 4) : [];
+      const lines: Line[] = item.text ? wrapSpans(noteLead(mark, lead, !!rest, item.text, color, o.links), w, o.links, 4) : [];
       // `markdownToLines`, not `wrapSpans`: the rest carries the newlines the
       // agent wrote, and `wrapSpans` reads one paragraph. A newline left
       // inside a span is a row Ink paints as several and the layout counts as
@@ -639,6 +639,13 @@ export function relTime(iso: string | null): string {
   if (d < 3_600_000) return `${Math.floor(d / 60000)}m`;
   if (d < 86_400_000) return `${Math.floor(d / 3_600_000)}h`;
   return `${Math.floor(d / 86_400_000)}d`;
+}
+
+/** A note's lead row. A cut lead takes its links from the full text (#276). */
+function noteLead(mark: string, lead: string, cut: boolean, full: string, color: string, links?: LinkContext): Span[] {
+  const sp: Span = { text: lead, color, italic: true };
+  const body = links && cut ? splitAtTargets(sp, cutTargets(lead, full.trim(), links)) : [sp];
+  return [{ text: mark, color, italic: true }, ...body];
 }
 
 export function truncate(s: string, n: number): string {

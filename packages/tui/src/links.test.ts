@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findTargets, httpBaseFor, hyperlinksEnabled, linkSpans, openCommand, openGesture, osc8, repoUrlOf, safeUri, targetUri, threadFileUri, toolLink, type LinkContext } from "./links.js";
+import { cutTargets, findTargets, httpBaseFor, hyperlinksEnabled, linkSpans, openCommand, openGesture, osc8, repoUrlOf, safeUri, targetUri, threadFileUri, toolLink, type LinkContext } from "./links.js";
 import { linkAt, markdownToLines, renderItem, wrapSpans, width } from "./lines.js";
 import type { TimelineItem } from "@covey/protocol";
 
@@ -226,4 +226,38 @@ test("the token the client dials with rides on the link, because a browser sends
 test("no address for the machine is no link, and never a broken one", () => {
   assert.equal(threadFileUri("t-1", "/w/shot.png", { localFiles: true }), undefined);
   assert.equal(threadFileUri("t-1", "/w/shot.png", undefined), undefined);
+});
+
+test("an address that ends in a cut mark is not a link (#276)", () => {
+  // The finder sees text a cutter shortened. `…` is not stripped as
+  // punctuation, so it stayed in the address; `...` was stripped, which left
+  // the cut-off address — a live link to the wrong page.
+  const cut = [
+    "curl -s https://example.com/some/long/pat…",
+    "curl -s https://example.com/some/long/pat...",
+    "cat /Users/d/some/long/pat…",
+    "cat /Users/d/some/long/pat...",
+  ];
+  for (const s of cut) assert.deepEqual(findTargets(s, local), [], s);
+  // A path cut inside a word, then the mark: the match ends before the `…`.
+  assert.deepEqual(findTargets("cat /Users/d/some/long/pa…", local), []);
+  // A full address and a sentence's own full stop still link.
+  assert.equal(findTargets("see https://example.com/x.", local)[0]!.uri, "https://example.com/x");
+});
+
+test("a note cut short keeps the real address on the link (#276)", () => {
+  const url = "https://example.com/some/long/path/to/a/page/that/runs/past/the/lead/of/a/note?x=1";
+  const item = { kind: "note", id: "n1", turnId: "t", at: "", text: `Opened ${url} and read it. More follows.\nSecond line.` } as unknown as TimelineItem;
+  const lines = renderItem(item, { width: 200, expanded: new Set(), links: local });
+  const spans = lines.flat();
+  assert.ok(spans.some((s) => s.text.includes("…")), "the lead is cut");
+  assert.deepEqual(links(spans), [url]);
+});
+
+test("noteLinks finds the address in the full text and clamps it to the cut", () => {
+  const full = "Open https://example.com/a/very/long/address/indeed now please";
+  const shown = full.slice(0, 30) + "…";
+  const [t] = cutTargets(shown, full, local);
+  assert.equal(t!.uri, "https://example.com/a/very/long/address/indeed");
+  assert.equal(shown.slice(t!.start, t!.end), "https://example.com/a/ver…");
 });
