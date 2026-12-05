@@ -14,6 +14,7 @@ import { EVENTS_USAGE, parseEventsArgs, runEvents } from "./events.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
 import { parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
 import { parseTimerArgs, runTimer, TIMER_USAGE } from "./timer.js";
+import { ANSWER_USAGE, parseAnswerArgs, runAnswer } from "./answer.js";
 import { parseSetupArgs, runSetup, SETUP_USAGE } from "./setup.js";
 import { parseAdminArgs, runAdmin, ADMIN_USAGE } from "./admin.js";
 import { childEnv, releaseNodeEnv } from "./nodeEnv.js";
@@ -108,7 +109,7 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule":
+    case "threads": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule":
       return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -136,7 +137,7 @@ async function main() {
 }
 
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
-function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule"): Promise<never> {
+function runAgentCommand(name: "threads" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule"): Promise<never> {
   switch (name) {
     // The other threads of this thread's project, wherever in the fleet they
     // run. This one dials the other machines itself, which is what a
@@ -145,6 +146,9 @@ function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" 
     // The turn an agent asks for later. The daemon holds the record
     // and fires it from the thread's row, so a restart loses nothing; this
     // asks, prints the answer, and exits.
+    // The supervisor answers a thread it spawned (#54). The daemon checks
+    // that this thread is the one that spawned the asker.
+    case "answer": return agentCommand(parseAnswerArgs(argv), ANSWER_USAGE, (r) => runAnswer(r, agentEnv()));
     case "timer": return agentCommand(parseTimerArgs(argv), TIMER_USAGE, (r) => runTimer(r, agentEnv()));
     // This machine's setup checklist (#252). The covey chat reads it to set
     // the machine up with the reader; it reads and changes nothing.
@@ -222,6 +226,7 @@ ${FORGE_USAGE}
 ${EVENTS_USAGE}
 ${RULE_USAGE}
 ${THREADS_USAGE}
+${ANSWER_USAGE}
 ${TIMER_USAGE}
 ${ENV_USAGE}
 ${SETUP_USAGE}

@@ -61,6 +61,7 @@ import { mergeRules } from "./ruleConfig.js";
 import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
+import { askTurnText, escalatedNote, escalatedTurnText, routeIsDue, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
 import { SETUP_TURN, claudeReady, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
@@ -344,7 +345,7 @@ export class Engine {
     // and with no timer of its own: it is a row to read, a timer is a minute
     // at its shortest, and a second interval would wake a sleeping daemon
     // every few seconds to find nothing.
-    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireLimits(); void this.fireSources(); void this.firePanels(); }, WATCH_TICK_MS);
+    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireRoutes(); void this.fireLimits(); void this.fireSources(); void this.firePanels(); }, WATCH_TICK_MS);
     this.watchTimer.unref?.();
     // What the two session limits resolve to here. A client reads `null` as
     // "the default" and cannot name it: the live ceiling comes from this
@@ -1833,7 +1834,7 @@ export class Engine {
           (touched ? ` · ${touched.length} file${touched.length === 1 ? "" : "s"} restored` : " · no git snapshot, files untouched") +
           ` · ${dropped} transcript entries dropped`;
         this.persistItem({ id: `note:${randomUUID()}`, threadId: t.id, turnId: null, seq: 0, createdAt: now, updatedAt: now, kind: "note", tone: "warning", text: summary });
-        return this.mutateThread(t.id, (x) => { x.latestTurn = null; x.status = "idle"; x.lastError = null; x.pendingApprovals = 0; if (freshSession) x.sessionId = freshSession; });
+        return this.mutateThread(t.id, (x) => { x.latestTurn = null; x.status = "idle"; x.lastError = null; x.pendingApprovals = 0; delete x.routedAsks; if (freshSession) x.sessionId = freshSession; });
       }
       case "turn.cancelQueued": {
         const q = this.queues.get(cmd.threadId) ?? [];
@@ -1874,12 +1875,11 @@ export class Engine {
       case "question.respond": {
         const s = this.sessions.get(cmd.threadId);
         if (!s) throw new EngineError("no_session", "no live session for thread");
-        const pending = s.pendingItem(cmd.requestId);
-        if (!pending) throw new EngineError("not_found", "request no longer pending");
+        const done = this.pendingFor(s, cmd.threadId, cmd.requestId, caller);
         const answered = cmd.type === "approval.respond"
           ? s.answer(cmd.requestId, { behavior: cmd.behavior, updatedPermissions: cmd.updatedPermissions, message: cmd.message })
           : s.answer(cmd.requestId, { behavior: "allow", answer: cmd.answer, answers: cmd.answers });
-        if (!answered) throw new EngineError("not_found", "request no longer pending");
+        if (!answered) throw new EngineError("not_found", "request no longer pending"); done();
         return this.db.shellSeq();
       }
       case "session.stop": {
@@ -3635,6 +3635,7 @@ export class Engine {
       x.status = "idle";
       x.lastError = null;
       x.pendingApprovals = 0;
+      delete x.routedAsks;
       // The timer goes with the conversation. What it was for was written in
       // the transcript this has just emptied, so the turn it would send names
       // work the session has no memory of starting. The pull request, the
@@ -4852,8 +4853,10 @@ export class Engine {
         // Work is use: a turn that runs for an hour keeps its own session, and
         // the idle clock starts from the last line the agent wrote.
         this.touch(threadId);
-        this.upsertItem(item, opts);
+        const asked = item.kind === "approval" || item.kind === "question" ? this.withRoute(item) : null;
+        this.upsertItem(asked?.item ?? item, opts);
         if (item.kind === "approval" || item.kind === "question") this.recountPending(threadId);
+        if (asked?.sendTo) this.sendAsk(asked.item, asked.sendTo);
       },
       getItemByToolUse: (toolUseId) => this.itemByToolUse(threadId, toolUseId),
       onStatus: (status, error) => this.sessionStatus(threadId, status, error),
@@ -5002,11 +5005,101 @@ export class Engine {
   }
 
   private recountPending(threadId: string) {
-    const r: any = this.db.sql.prepare(
-      "SELECT COUNT(*) AS n FROM items WHERE thread_id = ? AND json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.kind') IN ('approval','question')",
-    ).get(threadId);
+    const count = (routed: boolean): number => Number((this.db.sql.prepare(
+      `SELECT COUNT(*) AS n FROM items WHERE thread_id = ? AND json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.kind') IN ('approval','question') AND (COALESCE(json_extract(json,'$.route.state'),'') = 'supervisor') = ?`,
+    ).get(threadId, routed ? 1 : 0) as { n: number }).n);
     const t = this.db.getThread(threadId);
-    if (t && t.pendingApprovals !== Number(r.n)) { t.pendingApprovals = Number(r.n); this.putThreadAndEmit(t); }
+    // A request that waits on the supervisor is not the reader's yet (#54).
+    const reader = count(false);
+    const routed = count(true);
+    if (t && (t.pendingApprovals !== reader || (t.routedAsks ?? 0) !== routed)) {
+      t.pendingApprovals = reader;
+      if (routed > 0) t.routedAsks = routed; else delete t.routedAsks;
+      this.putThreadAndEmit(t);
+    }
+  }
+
+  // ---- questions of a spawned thread (#54) ----------------------------------
+
+  /**
+   * The item as it will be stored. A new request of a thread with a live
+   * supervisor gets a route; a later version of the same request keeps the
+   * route the stored one has, because the session builds it from the first.
+   * `sendTo` is set once, for the first version only.
+   */
+  private withRoute(item: AskItem): { item: AskItem; sendTo: string | null } {
+    if (item.route) return { item, sendTo: null };
+    const stored = this.db.getItem(item.id) as AskItem | null;
+    if (stored) return { item: stored.route ? { ...item, route: stored.route } : item, sendTo: null };
+    if (item.status !== "pending") return { item, sendTo: null };
+    const member = this.db.getThread(item.threadId);
+    const sup = supervisorOf(member, (id) => this.db.getThread(id));
+    const at = new Date().toISOString();
+    if ("none" in sup) {
+      // Only a thread that has a supervisor can be escalated from one.
+      return { item: member?.origin?.parentThreadId && !member.reviewOf ? { ...item, route: { to: member.origin.parentThreadId, state: "escalated", at, reason: sup.none } } : item, sendTo: null };
+    }
+    return { item: { ...item, route: { to: sup.to, state: "supervisor", at } }, sendTo: sup.to };
+  }
+
+  /**
+   * The pending request an answer is for. A thread that speaks for itself
+   * answers only what it supervises (#54); a client that names no thread is
+   * the reader, and may answer all.
+   */
+  private pendingFor(s: AgentSession, threadId: string, requestId: string, caller: string): () => void {
+    if (!s.pendingItem(requestId)) throw new EngineError("not_found", "request no longer pending");
+    if (!caller) return () => {};
+    const member = this.db.getThread(threadId);
+    if (!member || member.reviewOf || member.origin?.parentThreadId !== caller) {
+      throw new EngineError("forbidden", "only the thread that spawned this one may answer its request");
+    }
+    // The reader holds an escalated request, so a late supervisor must not race them.
+    if ((this.db.getItem(`req:${requestId}`) as AskItem | null)?.route?.state === "escalated") {
+      throw new EngineError("forbidden", "this request now waits on the reader, not on the thread that spawned this one");
+    }
+    return () => this.note(threadId, "info", "The thread that spawned this one answered the request.");
+  }
+
+  /** Send the request to the supervisor as a turn. A failure escalates it. */
+  private sendAsk(item: AskItem, to: string) {
+    const member = this.db.getThread(item.threadId);
+    if (!member) return;
+    void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: to, turnId: randomUUID(), text: askTurnText(member, item), system: true })
+      .catch((e) => this.escalateAsk(item.threadId, item.id, `the request could not be sent to its supervisor: ${e?.message ?? e}`));
+  }
+
+  /** Move a request from the supervisor to the reader, and say so in both threads. */
+  private escalateAsk(threadId: string, itemId: string, reason: string) {
+    const item = this.db.getItem(itemId) as AskItem | null;
+    if (!item || item.status !== "pending" || item.route?.state !== "supervisor") return;
+    const to = item.route.to;
+    this.upsertItem({ ...item, route: { ...item.route, state: "escalated", reason }, updatedAt: new Date().toISOString() } as AskItem);
+    this.recountPending(threadId);
+    this.note(threadId, "warning", escalatedNote(reason));
+    const member = this.db.getThread(threadId);
+    const sup = this.db.getThread(to);
+    if (member && sup && !sup.archivedAt && !sup.movedTo) {
+      void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: to, turnId: randomUUID(), text: escalatedTurnText(member, item, reason), system: true }).catch(() => {});
+    }
+  }
+
+  /** On the watch tick: escalate each request whose supervisor is gone or silent. */
+  fireRoutes(): string[] {
+    const rows = this.db.sql.prepare(
+      "SELECT json FROM items WHERE json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.route.state') = 'supervisor'",
+    ).all() as { json: string }[];
+    const fired: string[] = [];
+    for (const r of rows) {
+      const item = JSON.parse(r.json) as AskItem;
+      const sup = this.db.getThread(item.route!.to);
+      const gone = !sup || sup.archivedAt || sup.movedTo;
+      if (gone) this.escalateAsk(item.threadId, item.id, "its supervisor is gone");
+      else if (routeIsDue(item.route, this.now())) this.escalateAsk(item.threadId, item.id, "its supervisor did not answer in time");
+      else continue;
+      fired.push(item.id);
+    }
+    return fired;
   }
 
   // ---- move between machines ----------------------------------------------
