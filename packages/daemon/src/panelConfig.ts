@@ -110,7 +110,7 @@ function readLink(at: string, l: unknown): EventLink | { error: string } {
   if (typeof o.label !== "string" || !o.label || o.label.length > 200) return { error: `${at}: "label" of a link is a short string` };
   const ctl = controlIn(at, "label", o.label);
   if (ctl) return ctl;
-  if (typeof o.url !== "string" || !/^https?:\/\/\S+$/u.test(o.url) || o.url.length > 2000) return { error: `${at}: "url" of a link is an http or https address` };
+  if (typeof o.url !== "string" || !/^https?:\/\/\S+$/u.test(o.url) || CONTROL.test(o.url) || o.url.length > 2000) return { error: `${at}: "url" of a link is an http or https address` };
   return { kind: o.kind as EventLink["kind"], label: o.label, url: o.url };
 }
 

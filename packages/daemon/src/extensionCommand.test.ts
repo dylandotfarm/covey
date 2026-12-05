@@ -41,3 +41,8 @@ test("the reason holds no control character: an escape in stderr never reaches a
   // OSC 52 writes the reader's clipboard. The reason goes to a panel, a note and a row.
   await assert.rejects(runCommand({ argv: node("process.stderr.write('\\u001b]52;c;aGk=\\u0007locked\\r\\n'); process.exit(1)"), cwd: process.cwd(), stdin: "" }), (e) => e instanceof CommandFailed && e.message === "]52;c;aGk= locked");
 });
+
+test("a secret value that holds a control character is redacted before the clean", async () => {
+  const r = runCommand({ argv: node("process.stderr.write('denied ' + process.env.TOKEN + '\\n'); process.exit(1)"), cwd: process.cwd(), stdin: "", env: { TOKEN: "ab\tcd-9f8e7d" } });
+  await assert.rejects(r, (e) => e instanceof CommandFailed && !e.message.includes("cd-9f8e7d") && /^denied \[secret\]$/.test(e.message));
+});

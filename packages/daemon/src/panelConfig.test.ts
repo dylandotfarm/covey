@@ -45,6 +45,7 @@ test("a row is one line of plain text: a control character refuses the answer by
     [{ rows: [{ kind: "meter", label: "disk\t", value: 1 }] }, /row 0: "label" holds the control character U\+0009/],
     [{ rows: [{ kind: "link", link: { kind: "other", label: "docs\u009b2J", url: "https://x" } }] }, /row 0: "label" holds the control character U\+009B/],
     [{ title: "Box\r", rows: [] }, /the output: "title" holds the control character U\+000D/],
+    [{ rows: [{ kind: "link", link: { kind: "other", label: "docs", url: "https://x/\u009b2J" } }] }, /row 0: "url" of a link is an http or https address/],
   ] as [unknown, RegExp][]) assert.match((readPanelOutput(JSON.stringify(bad)) as { error: string }).error, why);
   assert.match((readPanels([{ ...ok, title: "Fold\u001ber" }], files) as { error: string }).error, /"title" of the panel files is a short string of plain text/);
   assert.ok(!("error" in readPanelOutput(JSON.stringify({ rows: [{ kind: "text", text: "naïve — 日本 ✓" }] }))), "text that is not ASCII is still text");

@@ -116,9 +116,10 @@ export class PanelRunner {
     let scrub = (s: string) => s;
     const fail = (raw: string) => {
       // A reason may quote what the command printed: one line, and no control character reaches a terminal.
-      const why = firstLine(raw) || "it failed and said nothing";
-      db.putPanelState(ext, id, { ...was, hash: owned.hash, lastRunAt: at, lastError: scrub(why) });
-      if (was.lastError !== scrub(why)) this.host.log(`panel ${ext}/${id} failed: ${scrub(why)}`);
+      // Redact first: a secret value that holds a control character matches only before the clean.
+      const why = firstLine(scrub(raw)) || "it failed and said nothing";
+      db.putPanelState(ext, id, { ...was, hash: owned.hash, lastRunAt: at, lastError: why });
+      if (was.lastError !== why) this.host.log(`panel ${ext}/${id} failed: ${why}`);
       this.host.changed();
     };
     try {
