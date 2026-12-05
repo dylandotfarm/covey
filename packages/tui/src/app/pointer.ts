@@ -341,7 +341,7 @@ function handlePress(app: AppCtx, ev: MouseEvent, inSidebar: boolean, inTranscri
     // starting a text selection.
     store.setFocus("sidebar");
     // The header is the covey title row, which is row zero (#247).
-    const idx = ev.row === SIDEBAR_TOP - 1 ? 0 : rowAtScreenRow(cells, ev.row, SIDEBAR_TOP);
+    const idx = ev.row === SIDEBAR_TOP - 1 ? 0 : rowAtScreenRow(cells, ev.row, SIDEBAR_TOP + app.panel.length);
     if (idx == null) return;
     pointCursor(idx);
     activateRow(app, rows[idx]);

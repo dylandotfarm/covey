@@ -8,12 +8,13 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
+import { panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
-import { CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import { panelNode } from "./panelView.js";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
 import type { ChainRow, TimelineRow } from "@covey/client";
 
 export interface Actions {
@@ -504,6 +505,8 @@ export class Renderer {
       h("span", { class: "machine" }, name, others > 0 ? ` +${others}` : ""),
       h("button", { class: "settings-btn", type: "button", "aria-label": "Settings", onclick: () => this.a.toggleAddresses() }, "⚙"),
     ));
+    // The panels of extensions (#249), under the header: the page has no summary pane, so both places paint here.
+    for (const b of panelBoxes(panelsOf(s))) this.list.append(panelNode(b));
     if (s.choosing === CHAT_CHOOSING) this.list.append(this.chatChooser(s));
     if (s.showAddresses) { this.list.append(this.settingsPanel(s)); return; }
     const rows = projectRows(s);

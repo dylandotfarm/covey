@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow } from "@covey/protocol";
+import type { RpcMethodName, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow, PanelView } from "@covey/protocol";
 import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
 import { DEFAULT_FLEET, MachineClient, chatOpenError, moveChat, planChatMove, type ChatCall, type ChatMovePlan, type ChatSide, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
@@ -52,6 +52,8 @@ export interface MachineState {
   update: MachineUpdate | null;
   /** The Claude Code change in flight there, or the last one it reported. */
   claudeInstall: ClaudeInstallRun | null;
+  /** Every panel that machine holds, as its last `panel.updated` said (#249). Absent until it says. */
+  panels?: PanelView[];
   /** We asked the daemon to restart, so the drop that follows is expected. */
   restarting: boolean;
   /**
@@ -785,6 +787,7 @@ export class Store {
         this.noticeUpdate(ms, prev, update);
         this.touchFromMachine();
       },
+      machinePanels: (panels) => { ms.panels = panels; this.touchFromMachine(); },
       machineClaudeInstall: (run) => {
         ms.claudeInstall = run;
         const who = ms.info?.name ?? ms.key;

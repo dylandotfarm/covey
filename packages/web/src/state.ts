@@ -15,9 +15,9 @@
 import {
   DEFAULT_LOD, KNOWN_MODELS, isChatProject, modelIsCurrent, modelLabel, modelVersion, threadIsBusy, threadModel, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
-  type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
+  type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
-import { DEFAULT_FLEET, cleanFleet, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DEFAULT_FLEET, cleanFleet, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -45,6 +45,8 @@ export interface MachineSlot {
   update: MachineUpdate | null;
   /** The app build in flight on that machine, or the last one it reported (#185). */
   appBuild: AppBuildRun | null;
+  /** Every panel that machine holds, as its last `panel.updated` said (#249). */
+  panels?: PanelView[];
   /**
    * The token this machine's addresses need, when they need one. The socket
    * takes it at the dial; `/file` and `/media` take it on the URL, because an
@@ -157,6 +159,18 @@ export function addMachine(s: State, key: string, name: string, primary = false,
   const slot: MachineSlot = { key, name, conn: "connecting", connError: null, info: null, projects: new Map(), threads: new Map(), primary, update: null, appBuild: null, token };
   s.machines.set(key, slot);
   return slot;
+}
+
+/**
+ * What each machine said about panels, for `panelBoxes` (#249). A machine that
+ * is not connected is away; its last answer stays, and `panelBoxes` says where
+ * the panel runs rather than painting an empty box.
+ */
+export function panelsOf(s: State): MachinePanels[] {
+  return [...s.machines.values()].map((m) => ({
+    machineId: m.info?.machineId ?? m.key, name: m.info?.name ?? m.name, fleet: m.info?.settings.fleet ?? m.fleet ?? null,
+    away: m.conn !== "connected", panels: m.panels ?? [],
+  }));
 }
 
 export function primaryMachine(s: State): MachineSlot | undefined {

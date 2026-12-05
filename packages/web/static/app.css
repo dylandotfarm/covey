@@ -358,3 +358,19 @@ details.tool.live .glyph { color: var(--working); }
 .run-input { display: flex; gap: 6px; }
 .run-line { flex: 1; min-width: 0; font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
 .shell-open { margin-left: 8px; min-height: 28px; padding: 2px 10px; font-size: 12px; font-style: normal; }
+
+/* Panels of extensions (#249): rows that covey checked, painted with the page's own elements. */
+.panel { margin: 8px 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); font-size: 14px; }
+.panel.error { border-color: var(--danger); }
+.panel-title { margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.panel.error .panel-title { color: var(--danger); }
+.panel-row { display: flex; align-items: center; gap: 8px; min-height: 22px; overflow-wrap: anywhere; }
+.panel-row .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--subtle); }
+.panel-row .dot.ok { background: var(--success); }
+.panel-row .dot.warn { background: var(--warning); }
+.panel-row .dot.error { background: var(--danger); }
+.panel-row .bar { flex: none; width: 72px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.panel-row .fill { display: block; height: 100%; background: var(--accent); }
+.panel-row a { color: var(--accent); }
+.panel-notice { margin: 4px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.panel.error .panel-notice { color: var(--danger); }

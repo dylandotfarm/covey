@@ -13,6 +13,7 @@ import { TerminalPanel } from "../components/TerminalPanel.js";
 import { RunPanel } from "../components/RunPanel.js";
 import { DiffPanel } from "../components/DiffPanel.js";
 import { Summary } from "../components/Summary.js";
+import { panelsFor } from "../panelRows.js";
 import { Transcript } from "../components/Transcript.js";
 import { Composer } from "../components/Composer.js";
 import type { AppCtx } from "./model.js";
@@ -172,7 +173,7 @@ function renderMainPane(app: AppCtx) {
         : pane === "diff"
           ? <DiffPanel view={state.diffView!} width={mainW} height={transcriptH} lines={diffLines} selection={state.selection} />
           : pane === "summary"
-            ? <Summary state={state} row={summaryRow!} width={mainW} height={transcriptH} />
+            ? <Summary state={state} row={summaryRow!} width={mainW} height={transcriptH} panel={panelsFor(state.machines, state.order, "summary", transcriptH * 3)} />
             : <Transcript view={state.view} layout={layout} height={transcriptH} scrollFromBottom={scrollFromBottom} width={mainW} selection={state.selection} />
   );
 }
@@ -213,7 +214,7 @@ export function renderApp(app: AppCtx) {
        Correct widths measure the same as no fix at all. `resize.test.ts` holds
        the invariant, a case per pane. */
     <Box width="100%" height={size.rows} flexDirection="row">
-      {sidebarVisible && <Sidebar state={state} rows={rows} cells={cells} cursor={cursor} width={SIDEBAR_W} focused={state.focus === "sidebar"} />}
+      {sidebarVisible && <Sidebar state={state} rows={rows} cells={cells} cursor={cursor} width={SIDEBAR_W} focused={state.focus === "sidebar"} panel={app.panel} />}
       {/* The remainder, whatever the sidebar took — `mainW` is the same number
           in a frame whose `size` is current, and the right one in a frame whose
           `size` is a terminal ago. */}
