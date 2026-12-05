@@ -3022,7 +3022,6 @@ export class Engine {
       const ready = mergeReadiness(facts, base, live.review, { noChecksReady: p.noChecksReady === true && noChecksSettled(live.cursor, nowIso, noChecksGraceMs) });
       const wasReady = live.readiness?.ready === true;
       live.readiness = ready;
-      await this.decideBehind(fresh, role, facts.baseRefName, events);
       await this.deliverPoll({ fresh, live, facts, events, ready, wasReady, role, p, nowIso, cwd: t.worktreePath ?? p.workspaceRoot });
     } finally {
       this.polling.delete(t.id);
@@ -3073,6 +3072,7 @@ export class Engine {
    */
   private async deliverPoll(r: PollRun): Promise<void> {
     const { fresh, live, facts, role } = r;
+    await this.decideBehind(fresh, role, facts.baseRefName, r.events);
     const links = [pullLink(facts)];
     const drafts: EventDraft[] = [];
     // A ready pull request is news once, and again for an `auto` watch while it
