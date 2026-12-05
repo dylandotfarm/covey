@@ -17,7 +17,8 @@ import {
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
-import { DECISION_PROVIDERS, DEFAULT_FLEET, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import type { ReferenceForm } from "@covey/protocol";
+import { DECISION_PROVIDERS, DEFAULT_FLEET, referenceForms, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -782,6 +783,14 @@ export function mediaHash(base: string): string {
  * `matchAll`.
  */
 export const REF = /(^|[\s([{,;:])#(\d{1,5})(?![\w-])/g;
+
+/** The reference forms the open thread reads (#277): the approved extensions of its machine that reach its project. */
+export function viewReferences(s: State, v: View): ReferenceForm[] {
+  const m = s.machines.get(v.machine);
+  if (!m) return [];
+  const p = v.thread ? m.projects.get(v.thread.projectId) : undefined;
+  return referenceForms(m.info?.extensions, { fleet: machineFleet(m), pool: p ? projectPool(p) : null });
+}
 
 /** The `#N` references in one piece of text, as offsets, so a renderer can split it. */
 export function findRefs(text: string): { start: number; end: number; number: number }[] {
