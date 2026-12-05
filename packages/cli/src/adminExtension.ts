@@ -224,49 +224,69 @@ async function sendTo(action: "put" | "sync", source: Rpc, held: ExtensionInfo, 
   const bundle = (await source.call("extension.export", { name: held.name })) as ExtensionBundle;
   if (action === "sync" && bundle.hash !== held.approvedHash) return { ok: false, lines: [`the files of ${held.name} changed while they were read; nothing was sent`] };
   const lines = [...targets.errors];
-  for (const m of targets.reached) lines.push(`${m.name}: ${await sendOne(action, m, bundle)}`);
-  return { ok: lines.every((l) => !/refused|did not|cannot/.test(l)) && !targets.errors.length, lines };
+  let ok = !targets.errors.length;
+  for (const m of targets.reached) {
+    const r = await sendOne(action, m, bundle);
+    lines.push(`${m.name}: ${r.line}`);
+    ok &&= r.ok;
+  }
+  return { ok, lines };
 }
 
-async function sendOne(action: "put" | "sync", m: FleetMachine, bundle: ExtensionBundle): Promise<string> {
+/** One machine's answer: the line, and whether the act did what was asked. A suspended extension did not. */
+interface Sent { line: string; ok: boolean }
+
+async function sendOne(action: "put" | "sync", m: FleetMachine, bundle: ExtensionBundle): Promise<Sent> {
   try {
     const { extensions } = (await m.rpc.call("extension.list", {})) as { extensions: ExtensionInfo[] };
     const rev = extensions.find((e) => e.name === bundle.name)?.rev ?? null;
     const put = (await m.rpc.call("extension.put", { bundle, rev })) as ExtensionInfo;
-    if (action === "put") return `put ${put.name} at rev ${put.rev}, ${put.state === "approved" ? "still approved" : `not approved yet: covey admin extension approve ${put.name} --on ${m.name}`}`;
+    if (action === "put") return { ok: true, line: `put ${put.name} at rev ${put.rev}, ${put.state === "approved" ? "still approved" : `not approved yet: covey admin extension approve ${put.name} --on ${m.name}`}` };
     // The reader approved this hash on the source. The daemon hashes its own
     // files and records it only when they are equal.
     const done = (await m.rpc.call("extension.approve", { name: put.name, hash: bundle.hash, rev: put.rev })) as ExtensionInfo;
-    return `put ${done.name} at rev ${done.rev}, ${done.state === "approved" ? "approved" : `approved, but ${done.state}: ${done.reason}`}`;
+    return { ok: done.state === "approved", line: `put ${done.name} at rev ${done.rev}, ${done.state === "approved" ? "approved" : `approved, but ${done.state}: ${done.reason}`}` };
   } catch (e) {
-    return `refused: ${said(e)}`;
+    return { ok: false, line: `refused: ${said(e)}` };
   }
 }
 
-/** `approve --on`: one question here, and the hash to each machine that holds those files. */
+/** `approve --on`: one question here, and the hash to each machine that holds those files at that scope. */
 async function approveOn(here: Rpc, held: ExtensionInfo, targets: Reach): Promise<LoopOutcome> {
   if (!held.hash) return { ok: false, lines: [`${held.name} cannot be approved: ${held.reason}`] };
   const lines = [...targets.errors];
+  let ok = !targets.errors.length;
   const ready: { m: FleetMachine; rev: number }[] = [];
   for (const m of targets.reached) {
     const { extensions } = (await m.rpc.call("extension.list", {})) as { extensions: ExtensionInfo[] };
-    const there = extensions.find((e) => e.name === held.name);
-    if (!there) lines.push(`${m.name}: refused: it holds no ${held.name}; send it with covey admin extension put ${held.name} --on ${m.name}`);
-    else if (there.hash !== held.hash) lines.push(`${m.name}: refused: its files hash to ${there.hash}, not to ${held.hash}, so nothing is approved there`);
-    else ready.push({ m, rev: there.rev });
+    const why = refusal(held, extensions.find((e) => e.name === held.name), m.name);
+    if (why) { lines.push(`${m.name}: refused: ${why.text}`); ok = false; } else ready.push({ m, rev: extensions.find((e) => e.name === held.name)!.rev });
   }
-  if (ready.length) {
-    await here.call("admin.ask", { summary: approvalQuestion(held, ready.map((r) => r.m.name)), command: { type: "extension.approve", name: held.name, hash: held.hash, rev: held.rev } });
-    for (const { m, rev } of ready) {
-      try {
-        const done = (await m.rpc.call("extension.approve", { name: held.name, hash: held.hash, rev })) as ExtensionInfo;
-        lines.push(`${m.name}: approved ${done.name} at rev ${done.rev}${done.state === "approved" ? "" : `, but it is ${done.state}: ${done.reason}`}`);
-      } catch (e) {
-        lines.push(`${m.name}: refused: ${said(e)}`);
-      }
+  if (!ready.length) return { ok, lines };
+  await here.call("admin.ask", { summary: approvalQuestion(held, ready.map((r) => r.m.name)), command: { type: "extension.approve", name: held.name, hash: held.hash, rev: held.rev } });
+  for (const { m, rev } of ready) {
+    try {
+      const done = (await m.rpc.call("extension.approve", { name: held.name, hash: held.hash, rev })) as ExtensionInfo;
+      lines.push(`${m.name}: approved ${done.name} at rev ${done.rev}${done.state === "approved" ? "" : `, but it is ${done.state}: ${done.reason}`}`);
+      ok &&= done.state === "approved";
+    } catch (e) {
+      lines.push(`${m.name}: refused: ${said(e)}`);
+      ok = false;
     }
   }
-  return { ok: !lines.some((l) => /refused|did not/.test(l)), lines };
+  return { ok, lines };
+}
+
+/**
+ * Why a machine cannot take the approval the reader was shown, or null. The
+ * hash covers the files and not the scope, and the daemon records the scope
+ * it holds, so a machine at another scope would grant what nobody read.
+ */
+function refusal(held: ExtensionInfo, there: ExtensionInfo | undefined, name: string): { text: string } | null {
+  if (!there) return { text: `it holds no ${held.name}; send it with covey admin extension put ${held.name} --on ${name}` };
+  if (there.hash !== held.hash) return { text: `its files hash to ${there.hash}, not to ${held.hash}, so nothing is approved there` };
+  if (JSON.stringify(there.scope) !== JSON.stringify(held.scope)) return { text: `it holds ${held.name} at another scope than the one the reader would be asked about; send it with covey admin extension put ${held.name} --on ${name}` };
+  return null;
 }
 
 async function save(request: Extract<ExtensionVerb, { action: "save" }>, held: ExtensionInfo | undefined, rpc: Rpc): Promise<LoopOutcome> {

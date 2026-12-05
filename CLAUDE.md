@@ -870,6 +870,11 @@
   `ExtensionBundle` has none). An approved extension whose manifest names a secret this machine
   holds no value for is **suspended here**, with the secret and the machine in the reason; it
   does not run with an empty one. Step 1b still runs no command, so nothing reads them yet.
+  `machine.setSecrets` is in `ADMIN_COMMANDS` and also goes through the plain `command` route, as
+  `thread.setSecrets` does: an agent's connection can write one without `admin.check`. That is
+  the gate-not-sandbox rule, since the agent is the reader's own user. `approve --on` also
+  refuses a machine whose scope differs from the source's, because the hash covers the files
+  and not the scope, and the daemon records the scope it holds.
 - A project's URL names the *repository*; how to reach it is each machine's own business
   (#157). The client sends one URL to the whole pool, and every daemon works out its own
   clone URL with `cloneUrlsFor` — two machines may be set up for different styles of

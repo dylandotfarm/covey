@@ -378,8 +378,14 @@ export class Extensions {
     rmSync(tmp, { recursive: true, force: true });
     mkdirSync(tmp, { recursive: true });
     for (const [rel, data] of files) { mkdirSync(dirname(join(tmp, rel)), { recursive: true }); writeFileSync(join(tmp, rel), data); }
-    rmSync(dir, { recursive: true, force: true });
+    // The old directory is moved aside and removed after the new one is in
+    // place, so a crash between the two leaves a directory and never a record
+    // with none.
+    const old = `${dir}.old-${process.pid}`;
+    rmSync(old, { recursive: true, force: true });
+    if (existsSync(dir)) renameSync(dir, old);
     renameSync(tmp, dir);
+    rmSync(old, { recursive: true, force: true });
   }
 
   /**

@@ -149,3 +149,22 @@ test("the question names what will run and where", () => {
   assert.match(q, /JIRA_TOKEN/);
   assert.match(q, /declares rules/);
 });
+
+test("approve --on refuses a machine with the same files at another scope, because the hash does not cover the scope", async () => {
+  const here = machine("home", [info({ scope: { kind: "project", pool: "org/x" } })]);
+  const wide = machine("a", [info({ scope: { kind: "covey" } })]);
+  const out = await runExtension({ kind: "extension", action: "approve", name: "t" }, here.rpc, fleetOf(wide), "a");
+  assert.equal(out.ok, false);
+  assert.match(out.lines.join("\n"), /a: refused: it holds t at another scope/);
+  assert.equal(wide.calls.some(([m]) => m === "extension.approve"), false);
+  assert.equal(here.calls.some(([m]) => m === "admin.ask"), false);
+});
+
+test("a sync that leaves the extension suspended is not a success", async () => {
+  const here = machine("home", [info({ state: "approved", approvedHash: "h", rev: 5 })]);
+  const a = machine("a", []);
+  a.rpc.call = (async (m: string) => m === "extension.list" ? { extensions: [] } : m === "extension.put" ? info({ rev: 5 }) : m === "extension.approve" ? info({ rev: 5, state: "suspended", reason: "the secret X is not set on a" }) : { ok: true }) as Rpc["call"];
+  const out = await runExtension({ kind: "extension", action: "sync", name: "t" }, here.rpc, fleetOf(a), "a");
+  assert.equal(out.ok, false);
+  assert.match(out.lines[0]!, /approved, but suspended/);
+});
