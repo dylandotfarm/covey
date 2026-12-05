@@ -1200,7 +1200,7 @@ export function machineSheetRows(m: MachineSlot): SheetRow[] {
   rows.push({ id: "idle", label: "Release when idle", value: idleValueLabel(g.sessionIdleMinutes, budget), choices: true });
   // The decision model (#206): the rows and their words are the shared ones.
   for (const r of decisionRows(g.decisions, m.info?.decisionKeySet)) {
-    rows.push({ id: `${DECISION_ROW}${r.id}`, label: `Decision model: ${r.label}`, value: r.value, ...(r.id === "provider" || r.id === "behind" ? { choices: true } : {}) });
+    rows.push({ id: `${DECISION_ROW}${r.id}`, label: `Decision model: ${r.label}`, value: r.value, ...(r.id === "provider" || r.id === "behind" || r.id === "reviewPass" ? { choices: true } : {}) });
   }
   return rows;
 }
@@ -1246,6 +1246,7 @@ export function sheetChoices(s: State, sheet: SheetState): SheetChoice[] {
     case "idle": return budgetSheetChoices(idleChoices(g.sessionIdleMinutes, m?.info?.sessionBudget));
     case `${DECISION_ROW}provider`: return DECISION_HOSTS.map((p) => ({ id: p.id, label: p.label, hint: p.hint, current: p.id === g.decisions?.provider }));
     case `${DECISION_ROW}behind`: return onOffChoices(g.decisions?.behind === true, decisionMissing(g.decisions, m?.info?.decisionKeySet) ?? "the daemon merges the base into a branch that is behind", "a branch that is behind gets a turn");
+    case `${DECISION_ROW}reviewPass`: return onOffChoices(g.decisions?.reviewPass === true, decisionMissing(g.decisions, m?.info?.decisionKeySet) ?? "a push that leaves the diff as it was does not wake the reviewer", "every push wakes the reviewer");
     default: return [];
   }
 }

@@ -55,13 +55,14 @@ function pickRow(app: AppCtx, ctx: MachinePanelCtx, id: DecisionRowId, done: (p:
         if (!v.trim()) return void store.notify("the key is unchanged: it needs a value", "error");
         done(store.setMachineKey(machineKey, d?.secret ?? DEFAULT_DECISION_SECRET, v.trim()));
       }, "paste it; the characters stay hidden", again);
-    case "behind": {
-      const on = !(d?.behind === true);
+    case "behind":
+    case "reviewPass": {
+      const on = !(d?.[id] === true);
       const missing = on ? decisionMissing(d, info.decisionKeySet) : null;
       if (missing) return void store.notify(`${info.name}: ${missing} first`, "error");
       store.setOverlay(null);
-      done(store.setMachineDecisions(machineKey, { behind: on }));
-      if (on) store.notify(decisionOnNote(info.name));
+      done(store.setMachineDecisions(machineKey, { [id]: on }));
+      if (on) store.notify(decisionOnNote(info.name, id));
       return;
     }
   }

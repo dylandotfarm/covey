@@ -14,7 +14,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -991,4 +991,75 @@ test("a reviewer that is out of rounds is an event: the rules write one note and
   assert.deepEqual(didRow(pushed), [], "the exclusive rule took the turn away");
   assert.equal(s.thread(reviewerId).watch!.state, "blocked");
   assert.equal(s.db.listEvents({ kind: "review.dropped" }).length, 1);
+});
+
+// ---- the decision model: a push that leaves the diff as it was (#206) ----------
+
+const jevSays = (choice: string) => (async () => new Response(JSON.stringify({ answers: { action: { type: "choice", choice, confidence: 0.95 } } }))) as unknown as typeof fetch;
+
+/** An author with one pushed commit and a reviewer that has polled it, then a second push. */
+async function pushCase(t: { after(f: () => void): void }, o: { on: boolean; change: boolean; model?: string }) {
+  const remote = await scratchRemote();
+  t.after(remote.drop);
+  const dir = mkdtempSync(join(tmpdir(), "covey-review-pass-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = new Db(dir);
+  const host = fakeHost({ canCreate: true, canComment: true, prs: {} });
+  let clock = Date.parse("2026-10-02T10:00:00Z");
+  const engine = new Engine(db, { ...MACHINE, projectsDir: join(dir, "projects") }, { now: () => clock, spawn: autoReply(fakeCli()), forge: () => host, decisionFetch: jevSays(o.model ?? "skip") });
+  t.after(() => engine.shutdown());
+  engine.machine.settings.decisions = { provider: "typesafe", baseUrl: "http://model.test", model: "jev-latest", secret: "JEV_API_KEY", behind: false, reviewPass: o.on };
+  const send = (cmd: Record<string, unknown>) => engine.dispatch({ commandId: randomUUID(), ...cmd } as never);
+  await send({ type: "project.create", url: remote.url });
+  const project = engine.shellSnapshot().projects[0]!;
+  db.putSecret("project", project.id, "JEV_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
+  const authorId = randomUUID();
+  await send({ type: "thread.create", projectId: project.id, threadId: authorId, sessionId: randomUUID() });
+  const author = db.getThread(authorId)!;
+  const wt = author.worktreePath!;
+  await git(wt, "config", "user.email", "test@covey");
+  await git(wt, "config", "user.name", "covey test");
+  await git(wt, "commit", "-q", "--allow-empty", "-m", "the change under review");
+  await git(wt, "push", "-q", "origin", `HEAD:${author.branch!}`);
+  host.options.prs = { [author.branch!]: pr({ number: 101, headRefName: author.branch!, title: "the change", headRefOid: await head(wt) }) };
+  const opened = await engine.openPullRequest({ threadId: authorId, title: "the change", body: "." });
+  await settle();
+  const reviewerId = opened.reviewers[0]!;
+  host.options.prs[author.branch!]!.headRefOid = await head(wt);
+  const poll = async () => { clock += POLL_MAX_MS; await engine.pollWatches(); await settle(); };
+  await poll();
+  const turns = () => engine.threadSnapshot(reviewerId).items.filter((i) => i.kind === "user").length;
+  const before = turns();
+  // The second push: an empty commit leaves the diff as it was; a file changes it.
+  if (o.change) { writeFileSync(join(wt, "fix.txt"), "fix\n"); await git(wt, "add", "."); await git(wt, "commit", "-q", "-m", "the fix"); }
+  else await git(wt, "commit", "-q", "--allow-empty", "-m", "merge of the base, as far as the diff goes");
+  await git(wt, "push", "-q", "origin", `HEAD:${author.branch!}`);
+  host.options.prs[author.branch!]!.headRefOid = await head(wt);
+  await poll();
+  const notes = (id: string) => engine.threadSnapshot(id).items.filter((i) => i.kind === "note").map((i) => (i as { text: string }).text);
+  return { sent: turns() - before, reviewerNotes: notes(reviewerId), authorNotes: notes(authorId) };
+}
+
+test("a push that leaves the diff as it was does not wake the reviewer, and a note says so", async (t) => {
+  const r = await pushCase(t, { on: true, change: false });
+  assert.equal(r.sent, 0, "no turn");
+  assert.match(r.reviewerNotes.at(-1)!, /did not wake the reviewer for the push .* the diff of pull request #101 is the same/);
+  assert.match(r.authorNotes.at(-1)!, /did not wake the reviewer/, "the author's thread says it too, because the reviewer is hidden");
+});
+
+test("with the switch off the same push wakes the reviewer", async (t) => {
+  const r = await pushCase(t, { on: false, change: false });
+  assert.equal(r.sent, 1);
+});
+
+test("a push that changes the diff always wakes the reviewer", async (t) => {
+  const r = await pushCase(t, { on: true, change: true });
+  assert.equal(r.sent, 1);
+  assert.doesNotMatch(r.reviewerNotes.join("\n"), /did not wake/);
+});
+
+test("a wake from the model sends the turn and says it asked", async (t) => {
+  const r = await pushCase(t, { on: true, change: false, model: "wake" });
+  assert.equal(r.sent, 1);
+  assert.match(r.reviewerNotes.at(-1)!, /asked jev-latest whether the reviewer needs to read the push .* and wakes it/);
 });

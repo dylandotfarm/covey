@@ -53,6 +53,7 @@ import { findingFor } from "./integrate/audit.js";
 import { mergeMember } from "./integrate/merge.js";
 import { unwrapMarkdown } from "./integrate/reflow.js";
 import { attemptBehind } from "./behind.js";
+import { attemptReviewPass } from "./reviewPass.js";
 import { decisionReady } from "./decide.js";
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
 import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, noChecksSettled, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
@@ -3099,6 +3100,38 @@ export class Engine {
   }
 
   /**
+   * The second decision of #206. A reviewer is woken for every push of the
+   * author. When the diff of the pull request is the same before and after the
+   * push — a merge of the base into the branch — the daemon takes the `head`
+   * event out of the batch, so no turn is sent and no round is spent. The note
+   * goes to the reviewer and to the author, because the reviewer is hidden.
+   */
+  private async decideReviewPass(fresh: Thread, role: WatchRole, events: WatchEvent[]): Promise<void> {
+    const cfg = this.machine.settings.decisions;
+    const of = fresh.reviewOf;
+    if (role !== "reviewer" || !cfg?.reviewPass || !decisionReady(cfg) || !of || !fresh.worktreePath) return;
+    const at = events.findIndex((e) => e.kind === "head");
+    const ev = events[at];
+    if (!ev || ev.kind !== "head") return;
+    const key = this.decisionKey(cfg.secret, fresh.projectId);
+    if (!key) return;
+    let out: Awaited<ReturnType<typeof attemptReviewPass>>;
+    try {
+      out = await attemptReviewPass({ cwd: fresh.worktreePath, base: of.base, branch: of.branch, was: ev.was, head: ev.head, cfg, key, ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
+    } catch (e: unknown) {
+      out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed", asked: false };
+    }
+    if (out.kind === "wake" && !out.asked) return;
+    const short = ev.head.slice(0, 7);
+    const text = out.kind === "skip"
+      ? `Covey did not wake the reviewer for the push ${short} on ${of.branch}: the diff of pull request #${of.number} is the same as before the push, after ${cfg.model} said so. No turn was sent and no round was spent.`
+      : `Covey asked ${cfg.model} whether the reviewer needs to read the push ${short} again, and wakes it: ${out.why}.`;
+    for (const id of [fresh.id, of.authorThreadId]) if (this.db.getThread(id)) this.note(id, "info", redactKey(text, key));
+    if (out.kind === "skip") events.splice(at, 1);
+    this.opts.log?.(`decision reviewPass ${out.kind} thread=${fresh.id.slice(0, 8)} head=${short}`);
+  }
+
+  /**
    * What a poll found, as events, and what follows each one by the rule table.
    *
    * The poll decided every fact already (`news`, `mergeReadiness`). From here
@@ -3110,6 +3143,7 @@ export class Engine {
   private async deliverPoll(r: PollRun): Promise<void> {
     const { fresh, live, facts, role } = r;
     await this.decideBehind(fresh, role, facts.baseRefName, r.events);
+    await this.decideReviewPass(fresh, role, r.events);
     const links = [pullLink(facts)];
     const drafts: EventDraft[] = [];
     // A ready pull request is news once, and again for an `auto` watch while it
@@ -5600,5 +5634,6 @@ export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: 
     model: typeof patch.model === "string" ? patch.model.trim() : base.model,
     secret: typeof patch.secret === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(patch.secret.trim()) ? patch.secret.trim() : base.secret,
     behind: typeof patch.behind === "boolean" ? patch.behind : base.behind,
+    reviewPass: typeof patch.reviewPass === "boolean" ? patch.reviewPass : base.reviewPass === true,
   };
 }

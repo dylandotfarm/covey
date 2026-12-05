@@ -273,6 +273,8 @@ export interface DecisionSettings {
   secret: string;
   /** One switch for each decision. Off unless it is `true`. */
   behind: boolean;
+  /** Skip waking a reviewer for a push that left the diff of the pull request as it was. */
+  reviewPass?: boolean;
 }
 
 /**
