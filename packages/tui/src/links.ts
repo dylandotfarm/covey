@@ -146,8 +146,8 @@ const TRAILING = /[.,;:!?'"`)\]}>]+$/;
 /** A character that means the match is the tail of a longer word or path. */
 const PREFIX = /[A-Za-z0-9_~./:@%+-]/;
 
-/** What a cutter leaves at the end of a target: `…`, or three dots or more. */
-const CUT_MARK = /(?:…|\.{3,})$/;
+/** What a cutter leaves at the end of a target: `…`, or three dots or more. The sentence's own punctuation may follow it, so the test reads past that. */
+const CUT_MARK = /(?:…|\.{3,})[.,;:!?'"`)\]}>]*$/;
 
 export interface Target {
   /** Character offsets into the text that was scanned. */
