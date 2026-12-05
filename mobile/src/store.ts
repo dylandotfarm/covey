@@ -28,7 +28,7 @@
 import { Alert, AppState } from "react-native";
 import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
 import {
-  APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type GitHubAction, type Lod, type MachineInfo,
+  APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type Command, type GitHubAction, type Lod, type MachineInfo,
   type PeerMachine, type QuestionItem, type Thread,
 } from "@covey/protocol";
 import {
@@ -1013,6 +1013,14 @@ class Store {
    * a model of `""` clears the setting, and the thread or the machine falls back
    * to what the user's own Claude configuration says.
    */
+  /** One command to one machine, for a sheet page that has its own field. */
+  machineCommand = (machine: string, cmd: Command): void => {
+    const client = this.clients.get(machine);
+    if (!client) return;
+    this.schedule();
+    void client.command(cmd).catch(this.fail);
+  };
+
   sheetChoose = (target: SheetTarget, page: string, id: string): void => {
     const client = this.clients.get(target.machine);
     if (!client) return;
