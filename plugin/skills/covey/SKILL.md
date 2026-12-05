@@ -583,6 +583,21 @@ The rules:
   says "rules at rev 3, the fleet is at rev 5" for it; run `covey admin extension sync
   <name> --on box` to send it the approved set. Sync asks nothing new, because the reader
   approved that hash already, and it refuses a set that is not approved here.
+- **A forge preset is part of an extension** (`forge/` and a `"forge"` key in the manifest).
+  It maps each verb covey owns to one command that prints JSON:
+  `"forge": {"verbs": {"pullRequest": ["node", "./forge/mine.mjs", "pullRequest"], …}}`.
+  An argument that starts `./` names a file of the extension. The input is JSON on stdin,
+  the answer is JSON on stdout, a non-zero exit is a failure, and the first line of stderr
+  is the reason. "None" is `null` with exit 0, so a pull request that does not exist is not
+  a failure and a `gh` that is logged out is not "none". Covey checks every answer against
+  its schema and says which field is wrong. Covey decides news, review, merge readiness and
+  signatures itself: a verb only reads or acts. Read the built-in preset, which is
+  `packages/daemon/extensions/github/` in the covey checkout, as the pattern. **Prove a
+  preset with `covey forge test`** before you ask the reader to approve it: it runs every
+  read against a real pull request and never runs a write. From the chat, add `--thread
+  <id>` of a thread of that project. A project's own approved preset replaces the built-in
+  GitHub one; an unapproved or changed one is refused by name and is never replaced in
+  silence.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
   another machine) is for an extension's commands alone: a command gets it only when the
   manifest names it, and no session's environment holds it. Each machine needs its own
@@ -698,6 +713,9 @@ covey threads get <id> <path> [--out F]
                               one file out of it
 covey env                     the secrets this thread can use, by name
 covey env exec -- <cmd>       run one command with those secrets in its environment
+covey forge test [--verb V [--args JSON]] [--pr N] [--issue N]
+                              try this project's forge preset: every read verb, checked
+                              against its schema. A write verb is never run from here
 covey setup                   this machine's setup checklist, with the ! command for each row
 ```
 

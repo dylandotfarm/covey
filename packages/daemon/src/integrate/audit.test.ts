@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { auditMerged, auditReport, findingFor } from "./audit.js";
-import { parseRevList } from "./gh.js";
+import { parseRevList } from "./git.js";
 import { fakeHost, member } from "./testHost.js";
 
 /** The shape `git rev-list --format=%H%x09%s --no-commit-header` prints. */

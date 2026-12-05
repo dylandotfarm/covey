@@ -64,7 +64,6 @@
     "packages/daemon/src/engine.ts": 29,
     "packages/daemon/src/git.test.ts": 1,
     "packages/daemon/src/git.ts": 2,
-    "packages/daemon/src/integrate/gh.ts": 9,
     "packages/daemon/src/localProject.test.ts": 8,
     "packages/daemon/src/main.ts": 2,
     "packages/daemon/src/media.ts": 1,

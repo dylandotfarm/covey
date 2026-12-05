@@ -4,6 +4,11 @@
  */
 export * from "./forge.js";
 export * from "./gh.js";
+export * from "./git.js";
+export * from "./schema.js";
+export * from "./verbs.js";
+export * from "./preset.js";
+export * from "./builtin.js";
 export * from "./attach.js";
 export * from "./checks.js";
 export * from "./evidence.js";

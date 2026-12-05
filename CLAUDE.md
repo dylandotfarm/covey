@@ -875,6 +875,30 @@
   the gate-not-sandbox rule, since the agent is the reader's own user. `approve --on` also
   refuses a machine whose scope differs from the source's, because the hash covers the files
   and not the scope, and the daemon records the scope it holds.
+- **The forge is a preset of verbs** (#251, step 2), and `githubForge` is gone. A forge is
+  one command for each verb covey owns (`integrate/verbs.ts`), and each command prints JSON.
+  GitHub is the built-in preset, an extension that lives in covey's own install at
+  `packages/daemon/extensions/github/` and not in `<COVEY_HOME>/extensions/`; a reader who
+  installs nothing gets it. Covey keeps every decision (news, review sign-off, merge
+  readiness, signatures, round budgets) and `integrate/preset.ts` only does acts, joining
+  small verbs where a method needs two. Five rules. **Covey owns the list of verbs, whether
+  each reads or writes, and the schema of each answer** (`integrate/schema.ts`): a preset
+  cannot call a merge a read, and a wrong answer fails with the field that is wrong and is
+  never a default — the watch must not read empty facts that look like "no checks". "None"
+  is `null` with exit 0 and a failure is a non-zero exit with its reason on stderr, so a
+  `gh` that is logged out is never read as "no pull request". **A write is built into a
+  `Forge` only when the caller asked for the act** (`ForgeOptions.allow…`, the same flags
+  as before), and `covey forge test` never runs one. A verb the preset does not give is
+  refused by name before anything else happens: `createPullRequest` checks it before the
+  push. **No command gets a shell**: `extensionCommand.ts` starts a process from an argument
+  list, the input is JSON on stdin, a command has a time limit and a byte cap, and
+  `COVEY_ADMIN_KEY` never reaches it. **A preset runs from a copy of the bytes that were
+  hashed** (`Extensions.forgePreset`, `<root>/.runs/<name>-<hash>`), and the narrowest scope
+  wins; an extension that provides a forge and is not approved gives a *refusal* and never
+  the built-in, because a project that chose its own forge must not be served another one in
+  silence. `git` stays covey's own (`integrate/git.ts`: `revList` and the push), as no forge
+  owns a commit range. Change `forge/github.mjs`, `verbs.ts` and the skill's *The covey chat*
+  section together. The loop's events, rules and the `run` action are step 3 and later.
 - A project's URL names the *repository*; how to reach it is each machine's own business
   (#157). The client sends one URL to the whole pool, and every daemon works out its own
   clone URL with `cloneUrlsFor` — two machines may be set up for different styles of

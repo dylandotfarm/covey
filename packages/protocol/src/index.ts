@@ -896,6 +896,25 @@ export type ExtensionScope =
 export type ExtensionState = "unapproved" | "approved" | "suspended" | "invalid";
 
 /** One extension on one machine, as `extension.list` answers. */
+/** One verb of a `forge.test` report. */
+export interface ForgeTestRow {
+  verb: string;
+  mode: "read" | "write";
+  /** `ok`: the answer passed its schema. `failed`: said why in `detail`. `skipped`: nothing to try it with, or a write. */
+  status: "ok" | "failed" | "skipped";
+  /** The answer in one line, or the reason, in the words of the command. */
+  detail: string;
+  ms?: number;
+}
+
+/** What `forge.test` found: the preset in use, and each verb of the table. */
+export interface ForgeTestReport {
+  preset: { name: string; source: "built-in" | "extension"; refused?: string };
+  rows: ForgeTestRow[];
+  /** The answer of a single verb, checked, when `verb` was named. */
+  answer?: unknown;
+}
+
 export interface ExtensionInfo {
   name: string;
   scope: ExtensionScope;
@@ -916,6 +935,8 @@ export interface ExtensionInfo {
   missingSecrets?: string[];
   /** What the manifest declares that this covey does not run yet. */
   unsupported: string[];
+  /** The forge verbs this extension provides (#251), when its manifest has a `forge`. */
+  forge?: string[];
 }
 
 /** The whole of one extension, for a move between machines (#248, step 1b). */
@@ -3459,6 +3480,14 @@ export interface RpcMethods {
    * the files, so `state` is true now and not as of the last save.
    */
   "extension.list": { params: Record<string, never>; result: { extensions: ExtensionInfo[] } };
+  /**
+   * Try the forge of a thread's project (#251, step 2). With no `verb`, every
+   * read verb runs against the thread's own branch, pull request and issue,
+   * and each answer is checked against its schema. With a `verb`, that one
+   * read runs with `args`. A write verb is never run: the report only says
+   * whether the preset gives it.
+   */
+  "forge.test": { params: { threadId: string; verb?: string; args?: Record<string, unknown>; pr?: number; issue?: number; branch?: string }; result: ForgeTestReport };
   /**
    * Record an extension directory as a set at a scope. A write is a
    * compare-and-set: `rev` is the revision the writer read, or `null` to make

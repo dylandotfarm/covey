@@ -37,7 +37,9 @@ import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT
 import type { Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { reviewStanding } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
-import { githubForge } from "./integrate/gh.js";
+import { builtinGithubPreset } from "./integrate/builtin.js";
+import { presetForge, type Preset } from "./integrate/preset.js";
+import { runForgeTest } from "./forgeTest.js";
 import { forgeKind, UploadRefused, type CommentEntry, type Forge, type ForgeKind, type ForgeOptions } from "./integrate/forge.js";
 import { AttachError, describeUploadFailure, placeAttachments, planAttachments, type UploadedAttachment } from "./integrate/attach.js";
 import { gateMember } from "./integrate/gate.js";
@@ -1819,7 +1821,40 @@ export class Engine {
   private forgeFor(p: Project, options: ForgeOptions): Forge {
     const kind = forgeKind(p);
     if (this.opts.forge) return this.opts.forge(kind, options);
-    return githubForge(options);
+    return presetForge(options, this.presetFor(p));
+  }
+
+  /**
+   * The verbs a project's forge is made of (#251, step 2): the approved
+   * extension of the narrowest scope that provides a forge, else the GitHub
+   * preset covey ships. An extension that provides one and may not run gives
+   * a refusal, never the built-in: a project that chose its own forge is not
+   * served another one in silence.
+   */
+  presetFor(p: Project): Preset {
+    return this.extensions.forgePreset(p, fleetOf(this.machine.settings.fleet)) ?? (this.builtinPreset ??= builtinGithubPreset());
+  }
+  private builtinPreset: Preset | null = null;
+
+  /**
+   * `covey forge test` (#251): try the forge of a thread's project. The
+   * thread's own branch, pull request and issue are what the reads are tried
+   * with. What a command printed goes through the thread's redactor first,
+   * because the commands run with the secrets their manifest names.
+   */
+  async forgeTest(p: { threadId: string; verb?: string; args?: Record<string, unknown>; pr?: number; issue?: number; branch?: string }) {
+    const t = this.db.getThread(p.threadId);
+    const project = t && this.db.getProject(t.projectId);
+    if (!t || !project) throw new EngineError("not_found", `no thread ${p.threadId}`);
+    const input = {
+      cwd: t.worktreePath ?? project.workspaceRoot,
+      branch: p.branch ?? t.branch,
+      base: t.pullRequest?.base ?? project.baseBranch ?? "main",
+      pr: p.pr ?? t.pullRequest?.number ?? null,
+      issue: p.issue ?? t.issue?.number ?? null,
+    };
+    const one = p.verb ? { verb: p.verb, ...(p.args ? { args: p.args } : {}) } : undefined;
+    return this.redact(t.id, await runForgeTest(this.presetFor(project), input, one));
   }
 
   // ---- the loop: an issue, a pull request, and the answer (#94) -----------
