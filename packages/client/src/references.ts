@@ -50,6 +50,11 @@ export function findReferences(text: string, forms: readonly ReferenceForm[]): R
       // A letter, a digit or `_` or `-` after it means a longer word. `.` and
       // the like end a sentence and are fine.
       if (next !== undefined && (isDigit(next) || (next >= "A" && next <= "Z") || (next >= "a" && next <= "z") || next === "_" || next === "-")) continue;
+      // `ABC-1.5` and `ABC-1.json` are one word to a reader: a dot that a letter, a digit, `_` or `-` follows does not end the token.
+      if (next === ".") {
+        const after = text[end + 1];
+        if (after !== undefined && (isDigit(after) || (after >= "A" && after <= "Z") || (after >= "a" && after <= "z") || after === "_" || after === "-")) continue;
+      }
       // A cutter ended this line (#276): the digits may be the start of more.
       if (next === "…" || text.startsWith("...", end)) continue;
       const digits = text.slice(digitsAt, end);

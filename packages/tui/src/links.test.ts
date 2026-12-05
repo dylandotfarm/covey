@@ -268,3 +268,11 @@ test("a reference form of an extension is a target, and an address keeps its own
   assert.deepEqual(hits.map((h) => h.uri), ["https://acme.example/browse/ABC-12", "https://x.example/ABC-13"]);
   assert.deepEqual(findTargets("ABC-12", local), []);
 });
+
+test("a reference form is not read in code, but a path there still links (#277)", async () => {
+  const { T } = await import("./theme.js");
+  const ctx: LinkContext = { ...local, references: [{ prefix: "ABC-", then: "digits", url: "https://acme.example/browse/ABC-{n}" }] };
+  const code = linkSpans([{ text: "ABC-1 /Users/d/a.ts", color: T.code }], ctx);
+  assert.deepEqual(code.filter((s) => s.link).map((s) => s.text), ["/Users/d/a.ts"]);
+  assert.deepEqual(linkSpans([{ text: "ABC-1" }], ctx).filter((s) => s.link).map((s) => s.text), ["ABC-1"]);
+});

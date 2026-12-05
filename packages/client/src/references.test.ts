@@ -11,7 +11,7 @@ test("a prefix and digits make a reference with the address built from them", ()
 });
 
 test("a token that is the tail or the head of a longer word is text", () => {
-  for (const t of ["XABC-1", "/browse/ABC-1", "ABC-1x", "ABC-1-2", "ABC-", "ABC-x", "ABC-1234567890"]) {
+  for (const t of ["XABC-1", "/browse/ABC-1", "ABC-1x", "ABC-1.json", "ABC-1.5", "ABC-1-2", "ABC-", "ABC-x", "ABC-1234567890"]) {
     assert.deepEqual(findReferences(t, [ABC]), [], t);
   }
 });

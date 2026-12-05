@@ -36,6 +36,7 @@
 import { findReferences } from "@covey/client";
 import type { ReferenceForm } from "@covey/protocol";
 import type { Span } from "./lines.js";
+import { T } from "./theme.js";
 
 export interface LinkContext {
   /**
@@ -238,7 +239,8 @@ export function linkSpans(spans: Span[], ctx: LinkContext | undefined): Span[] {
     // A link set by the caller is the better one: a tool row takes its target
     // from the tool input, which is not truncated.
     if (sp.link || !sp.text) { out.push(sp); continue; }
-    const hits = findTargets(sp.text, ctx);
+    // Code is a thing the reader copies, so a reference form is not read in it (#277). A path still links there, as before.
+    const hits = findTargets(sp.text, sp.color === T.code && ctx.references ? { ...ctx, references: undefined } : ctx);
     if (hits.length === 0) { out.push(sp); continue; }
     changed = true;
     out.push(...splitAtTargets(sp, hits));

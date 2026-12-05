@@ -710,8 +710,8 @@ The rules:
   shape and never a pattern, and `digits` is the one shape. A prefix starts with a letter and
   holds letters, digits, `_` and `-`; the address starts with `http://` or `https://`. Every
   client reads the forms of the approved extensions that reach the thread's project, so an
-  unapproved or changed extension links nothing. A token in a code span, in a link, or cut by
-  `…` stays text.
+  unapproved or changed extension links nothing. A token in code, in a link, or cut by `…` stays text, and so does
+  `ABC-1.5`, where a dot joins the token to the next word.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
   another machine) is for an extension's commands alone: a command gets it only when the
   manifest names it, and no session's environment holds it. Each machine needs its own
