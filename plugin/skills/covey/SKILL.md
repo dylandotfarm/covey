@@ -565,6 +565,9 @@ covey admin project copy <project> --to <machine>
 covey admin chat move --to <machine>     moves this chat to another machine of the fleet;
                                          asks the reader first, and happens when this turn ends
 covey admin model <model>|default --project P | --thread T | --machine
+covey admin decisions off | [--provider P] [--base-url U] [--model M] [--secret NAME] [--behind on|off] [--review-pass on|off]
+                                         the small decision model (#206); off by default, off clears it.
+                                         The key is a secret named by --secret (default JEV_API_KEY), set with the next line
 covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
 covey admin secret unset <NAME> --project P | --thread T | --machine
 covey admin extension list               the extensions on this machine: scope, rev, state

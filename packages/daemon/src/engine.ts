@@ -1128,7 +1128,7 @@ export class Engine {
    * `covey admin` was interrupted does not wait on screen for ever.
    */
   async adminCommand(cmd: Command, caller: string, signal?: AbortSignal): Promise<number> {
-    const bad = adminCommandError(String((cmd as { type?: unknown })?.type));
+    const bad = adminCommandError(String((cmd as { type?: unknown })?.type), cmd);
     if (bad) throw new EngineError("unsupported", bad);
     if (adminIsDestructive(cmd.type)) {
       const summary = describeDestructive(cmd, {

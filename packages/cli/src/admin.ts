@@ -37,8 +37,8 @@
 import { readFileSync } from "node:fs";
 import { describeDestructive, fleetKey, fleetOf } from "@covey/client";
 import {
-  ADMIN_DESTRUCTIVE, PROTOCOL_VERSION, isChatProject, secretKeyError,
-  type Command, type MachineInfo, type PeerMachine, type Project, type Thread,
+  ADMIN_DESTRUCTIVE, DECISION_PROVIDERS, PROTOCOL_VERSION, isChatProject, secretKeyError,
+  type Command, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread,
 } from "@covey/protocol";
 import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionFleet, type ExtensionVerb } from "./adminExtension.js";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
@@ -75,7 +75,8 @@ export type AdminVerb =
   | { kind: "project.copy"; project: string; to: string }
   | { kind: "chat.move"; to: string; finish?: boolean; token?: string }
   | { kind: "model"; model: string | null; scope: AdminScope }
-  | { kind: "secret"; key: string; value: string | null; scope: AdminScope };
+  | { kind: "secret"; key: string; value: string | null; scope: AdminScope }
+  | { kind: "decisions"; set: Partial<DecisionSettings> | null };
 
 export const ADMIN_USAGE = `From the covey chat only. Each acts on this machine, or with --on <machine> on another
 machine of the fleet. A project or a thread is named by as much of its id as names one,
@@ -107,6 +108,10 @@ or a project by its title.
                              asks the reader first, and happens when this turn ends: end it
   covey admin model <model>|default --project P | --thread T | --machine
                              default takes the choice back, so the next wider one decides
+  covey admin decisions off|[--provider P] [--base-url U] [--model M] [--secret NAME]
+                         [--behind on|off] [--review-pass on|off]
+                             the small decision model that spares a thread a turn. off clears it.
+                             The key is a secret: covey admin secret set <NAME> --machine|--project P
   covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
   covey admin secret unset <NAME> --project P | --thread T | --machine
                                   --machine is an extension's secret: its commands get it when the
@@ -120,7 +125,7 @@ Put --on <machine> on any of the others to act on that machine: covey admin --on
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--behind", "--review-pass"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey", "--finish"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -198,6 +203,7 @@ function parseVerb(
   if (noun === "chat") return parseChat(verb, flags);
   if (noun === "thread") return parseThread(verb, a, b, flags, io.readFile ?? ((f) => readFileSync(f, "utf8")));
   if (noun === "model") return parseModel(verb, flags);
+  if (noun === "decisions") return parseDecisions(verb, flags);
   if (noun === "secret") return parseSecret(verb, a, flags, io);
   if (noun === "extension") return parseExtension(verb, a, flags);
   if (noun === "extensions" && words.length === 1) return { request: { kind: "extension", action: "fleet" } };
@@ -273,6 +279,34 @@ function parseModel(model: string | undefined, flags: Map<string, string | true>
   const scope = scopeOf(flags, true);
   if ("error" in scope) return scope;
   return { request: { kind: "model", model: model === "default" ? null : model, scope } };
+}
+
+/** `decisions off`, or the flags that change one or more fields. */
+function parseDecisions(word: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
+  if (word === "off") return { request: { kind: "decisions", set: null } };
+  if (word) return { error: "covey admin decisions takes off, or flags" };
+  const set: Partial<DecisionSettings> = {};
+  const provider = str(flags, "--provider");
+  if (provider !== undefined) {
+    if (!(DECISION_PROVIDERS as readonly string[]).includes(provider)) return { error: `the provider is one of ${DECISION_PROVIDERS.join(", ")}` };
+    set.provider = provider as DecisionSettings["provider"];
+  }
+  const base = str(flags, "--base-url"); if (base !== undefined) set.baseUrl = base;
+  const model = str(flags, "--model"); if (model !== undefined) set.model = model;
+  const secret = str(flags, "--secret");
+  if (secret !== undefined) {
+    const bad = secretKeyError(secret);
+    if (bad) return { error: bad };
+    set.secret = secret;
+  }
+  for (const [flag, key] of [["--behind", "behind"], ["--review-pass", "reviewPass"]] as const) {
+    const v = str(flags, flag);
+    if (v === undefined) continue;
+    if (v !== "on" && v !== "off") return { error: `${flag} takes on or off` };
+    set[key] = v === "on";
+  }
+  if (Object.keys(set).length === 0) return { error: "covey admin decisions needs off, or one of --provider, --base-url, --model, --secret, --behind, --review-pass" };
+  return { request: { kind: "decisions", set } };
 }
 
 function parseSecret(
@@ -379,6 +413,10 @@ function threadCommands(
   _snap: AdminSnapshot, newId: () => string,
   project: (w: string) => Project | { error: string }, thread: (w: string) => Thread | { error: string },
 ): AdminStep[] | { error: string } {
+  if (req.kind === "decisions") {
+    const on = placeOf(_snap);
+    return [{ command: { type: "machine.settings", decisions: req.set }, done: req.set === null ? `cleared the decision model on ${on}` : `changed the decision model on ${on}: ${Object.keys(req.set).join(", ")}` }];
+  }
   if (req.kind === "model" || req.kind === "secret") {
     const target = "project" in req.scope ? project(req.scope.project) : "thread" in req.scope ? thread(req.scope.thread) : null;
     if (target && "error" in target) return target;
