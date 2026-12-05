@@ -383,3 +383,62 @@ test("a machine secret goes to a command that names it and to nothing else", asy
   await secrets(s.engine, [{ key: "JIRA_TOKEN", value: null }]);
   assert.equal(s.engine.machine.extensions?.find((e) => e.name === "tickets")?.state, "suspended");
 });
+
+test("a disabled extension runs nothing, keeps its approval, and comes back at the same hash", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.write("tickets");
+  const saved = s.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  assert.throws(() => s.engine.extensionDisable({ name: "tickets" }), /not approved, so it runs nothing/);
+  await s.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, "");
+  assert.equal(pluginPaths(await s.turn("ta")).length, 1);
+
+  const off = s.engine.extensionDisable({ name: "tickets" });
+  assert.equal(off.state, "disabled");
+  assert.match(off.reason!, /switched off on test; covey admin extension enable tickets/);
+  assert.equal(off.approvedHash, saved.hash, "the approval is kept");
+  assert.equal(off.rev, 1, "a switch is not an edit");
+  assert.throws(() => s.engine.extensionDisable({ name: "tickets" }), /already disabled/);
+  // The first turn left a live session, so ask what a session would be handed now.
+  const now = () => s.engine.extensions.useExtensions(s.db.getProject("pa"), "work", "ta");
+  assert.deepEqual(now(), { plugins: [], suspended: [] }, "no skill reaches a session, and nothing is announced");
+  assert.throws(() => s.engine.extensions.commandEnv("tickets"), /disabled/);
+
+  const on = await s.engine.extensionEnable({ name: "tickets" }, "");
+  assert.equal(on.state, "approved");
+  assert.equal(now().plugins.length, 1);
+  await assert.rejects(s.engine.extensionEnable({ name: "tickets" }, ""), /already enabled/);
+});
+
+test("a disabled extension that changed on disk comes back suspended, and a save keeps the switch", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.write("tickets");
+  const saved = s.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  await s.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, "");
+  s.engine.extensionDisable({ name: "tickets" });
+  writeFileSync(join(s.dir, "extensions", "tickets", "covey-extension.json"), JSON.stringify({ name: "tickets", secrets: ["X"] }));
+  assert.equal(s.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: 1 }).state, "disabled");
+  const on = await s.engine.extensionEnable({ name: "tickets" }, "");
+  assert.equal(on.state, "suspended", "enabling never approves files nobody read");
+});
+
+test("the chat asks the reader before it enables, and disabling asks nobody", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.write("tickets");
+  const saved = s.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
+  await s.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, "");
+  s.engine.extensionDisable({ name: "tickets" });
+  const chat = await s.engine.openChat();
+  const yes = s.engine.extensionEnable({ name: "tickets" }, chat.threadId);
+  let ask: { requestId: string; summary: string } | undefined;
+  for (let i = 0; i < 50 && !ask; i++) {
+    ask = s.engine.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval" && x.status === "pending") as typeof ask;
+    if (!ask) await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.match(ask!.summary, /Switch the extension tickets on again for all of covey/);
+  assert.equal(s.engine.extensions.get("tickets").state, "disabled", "nothing runs while the reader has not answered");
+  await s.engine.dispatch({ commandId: randomUUID(), type: "approval.respond", threadId: chat.threadId, requestId: ask!.requestId, behavior: "allow" });
+  assert.equal((await yes).state, "approved");
+});
