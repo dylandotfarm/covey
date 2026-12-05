@@ -514,6 +514,9 @@ covey admin thread delete <thread>       asks the reader first
 covey admin model <model>|default --project P | --thread T | --machine
 covey admin secret set <NAME> --project P | --thread T  --from-env VAR | --stdin
 covey admin secret unset <NAME> --project P | --thread T
+covey admin extension list               the extensions on this machine: scope, rev, state
+covey admin extension save <name> --covey | --fleet <name> | --project P [--rev N]
+covey admin extension approve|remove <name>   asks the reader first
 covey threads --fleet [--all]            what every thread of every project is doing
 covey threads --fleet read <id>          what one of them said
 covey setup                              this machine's setup checklist
@@ -542,6 +545,16 @@ the setup checklist into this conversation and sends a turn that starts
 
 The rules:
 
+- **An extension is a directory of plain files** at `$COVEY_HOME/extensions/<name>/`
+  (`~/.covey/extensions/<name>/` when `COVEY_HOME` is unset), with a
+  `covey-extension.json` that names it (`{"name": "<name>"}`) and a `skills/`
+  directory in Claude Code's plugin format. Write the files with your own tools, then
+  `covey admin extension save <name> --fleet work` to give it a scope, and
+  `covey admin extension approve <name>` to ask the reader. Until a person approves the
+  hash, nothing is handed to any session. A change to any file, or to the scope,
+  suspends it, and the thread's note names the file: save again if you meant the change,
+  and ask for approval again. Never write an extension into a repository: covey reads
+  none from one. This acts on this machine only for now.
 - **A delete asks the reader.** Covey puts an approval in this conversation and
   the command waits until the reader answers. Say what you are about to delete
   and why before you run it, so the approval reads as the question you already
