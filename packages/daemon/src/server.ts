@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall } from "@covey/protocol";
+import { PROTOCOL_VERSION, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle } from "@covey/protocol";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
 import { serveApk } from "./apk.js";
@@ -385,8 +385,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe":
         return transcribeRpc(p);
       case "secrets.env":
@@ -600,10 +600,12 @@ async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "ad
  * chat alone: the admin tier is the gate, and the reader is asked before an
  * approval or a removal. A client that names no thread is a person's own.
  */
-async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   const name = String(p.name ?? "");
   if (method === "extension.list") return { extensions: engine.extensions.list() };
+  if (method === "extension.export") return engine.extensionExport(name);
   if (c.callerThread && !c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
+  if (method === "extension.put") return extensionPut(engine, p);
   if (method === "extension.save") {
     if (p.rev !== null && p.rev !== undefined && typeof p.rev !== "number") throw new EngineError("bad_request", "extension.save takes the rev that was read, or null");
     return engine.extensionSave({ name, scope: p.scope, rev: typeof p.rev === "number" ? p.rev : null });
@@ -611,6 +613,16 @@ async function extensionRpc(engine: Engine, method: "extension.list" | "extensio
   if (typeof p.rev !== "number") throw new EngineError("bad_request", `${method} needs the rev that was read`);
   if (method === "extension.remove") { await engine.extensionRemove({ name, rev: p.rev }, c.callerThread, c.signal); return { ok: true }; }
   return engine.extensionApprove({ name, hash: String(p.hash ?? ""), rev: p.rev }, c.callerThread, c.signal);
+}
+
+/**
+ * `extension.put` writes files that a daemon may later run, so it is an
+ * admin act from a thread, as a save is. A client that names no thread is
+ * the reader's own, or `covey admin --on` with the fleet's token.
+ */
+function extensionPut(engine: Engine, p: { bundle?: unknown; rev?: unknown }) {
+  if (p.rev !== null && p.rev !== undefined && typeof p.rev !== "number") throw new EngineError("bad_request", "extension.put takes the rev that was read, or null");
+  return engine.extensionPut({ bundle: p.bundle as ExtensionBundle, rev: typeof p.rev === "number" ? p.rev : null });
 }
 
 /**

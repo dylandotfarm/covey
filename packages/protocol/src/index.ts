@@ -112,6 +112,22 @@ export interface MachineInfo {
    * there. Absent on a daemon built before the field.
    */
   sessionBudget?: SessionBudget;
+  /**
+   * The extensions this machine holds (#248), as names, scopes, revs and
+   * states and nothing else: a client reads the revs of every machine of a
+   * fleet to say which one is behind (`extensionNotes`). Absent on a daemon
+   * built before the field.
+   */
+  extensions?: ExtensionSummary[];
+}
+
+/** What a client needs of one extension to compare machines. */
+export interface ExtensionSummary {
+  name: string;
+  scope: ExtensionScope;
+  rev: number;
+  hash: string | null;
+  state: ExtensionState;
 }
 
 /**
@@ -712,7 +728,12 @@ export interface SecretEntry {
   updatedAt: string;
 }
 
-export type SecretScope = "project" | "thread";
+/**
+ * `machine` is an extension's secret (#248): one value per name on one
+ * machine, given only to a command whose manifest names it, and never put in
+ * the environment of a session. `ownerId` is empty for it.
+ */
+export type SecretScope = "project" | "thread" | "machine";
 
 /** One change to make: a value to store, or `null` to take the name away. */
 export interface SecretWrite {
@@ -841,7 +862,7 @@ export type SetupCause = "not-installed" | "logged-out" | "expired" | "not-runni
  * the approval, and nothing else.
  */
 export const ADMIN_COMMANDS = [
-  "project.create", "project.update", "project.archive", "project.delete", "project.setSecrets",
+  "project.create", "project.update", "project.archive", "project.delete", "project.setSecrets", "machine.setSecrets",
   "thread.create", "thread.rename", "thread.archive", "thread.delete", "thread.setModel", "thread.setSecrets",
   "model.apply", "turn.send",
 ] as const satisfies readonly Command["type"][];
@@ -889,10 +910,23 @@ export interface ExtensionInfo {
   reason?: string;
   /** The skills it hands to a session, by directory name. */
   skills: string[];
-  /** The secrets its manifest names. Step 1a runs no command, so none is read. */
+  /** The secrets its manifest names. A command of this extension gets these and no others. */
   secrets: string[];
+  /** The names in `secrets` that this machine holds no value for. Any of them suspends the extension here. */
+  missingSecrets?: string[];
   /** What the manifest declares that this covey does not run yet. */
   unsupported: string[];
+}
+
+/** The whole of one extension, for a move between machines (#248, step 1b). */
+export interface ExtensionBundle {
+  name: string;
+  scope: ExtensionScope;
+  rev: number;
+  /** The hash of `files` as the sender read them. The receiver hashes its own copy and refuses a difference. */
+  hash: string;
+  /** Path (inside the directory) to base64 bytes. */
+  files: Record<string, string>;
 }
 
 /** The manifest's name for the file and the directory of an extension. */
@@ -2825,6 +2859,13 @@ export type Command =
    * emits `project.upserted` carrying `secretKeys` alone.
    */
   | { type: "project.setSecrets"; projectId: ProjectId; secrets: SecretWrite[] }
+  /**
+   * Set or remove the machine secrets of this machine (#248, step 1b). They
+   * belong to extensions: a command gets one only when its manifest names it,
+   * and no session's environment ever holds one. Each machine holds its own
+   * value, and a value never crosses to another machine.
+   */
+  | { type: "machine.setSecrets"; secrets: SecretWrite[] }
   /** Machine-wide defaults. Omitted fields are left alone; `null` clears one. */
   | {
       type: "machine.settings";
@@ -3436,6 +3477,22 @@ export interface RpcMethods {
   "extension.approve": { params: { name: string; hash: string; rev: number }; result: ExtensionInfo };
   /** Forget an extension and take its directory away. Admin tier from a thread, and asks the reader first. */
   "extension.remove": { params: { name: string; rev: number }; result: { ok: true } };
+  /**
+   * The files of one extension, as base64, with its scope and rev (#248, step
+   * 1b). `covey admin extension put` and `sync` read the source with this and
+   * write the target with `extension.put`. The values of secrets are not in
+   * it: they live in the database, and a value never leaves its machine.
+   */
+  "extension.export": { params: { name: string }; result: ExtensionBundle };
+  /**
+   * Write an extension's files, scope and rev from another machine. A
+   * compare-and-set: `rev` is the rev this machine held when the writer read
+   * it (`null` for none), and another rev is refused by name. `bundle.rev`
+   * becomes the rev here, so the machines of a fleet can be compared, and a
+   * put that would lower the rev is refused. A put approves nothing: the
+   * approval stays what it was, and a changed file suspends it as usual.
+   */
+  "extension.put": { params: { bundle: ExtensionBundle; rev: number | null }; result: ExtensionInfo };
   /** Live branch state, asked for when offering where a new thread should run. */
   "project.git": { params: { projectId: ProjectId }; result: ProjectGit };
   /**
@@ -3444,10 +3501,11 @@ export interface RpcMethods {
    * the thread's own on top — or `projectId` for a project's alone.
    *
    * No value comes back, from any connection. This is the call `covey env`
-   * makes, and the one an agent reads.
+   * makes, and the one an agent reads. `machine: true` lists the machine
+   * secrets of extensions (#248), which no thread's environment holds.
    */
   "secrets.list": {
-    params: { threadId?: ThreadId; projectId?: ProjectId };
+    params: { threadId?: ThreadId; projectId?: ProjectId; machine?: true };
     result: { secrets: SecretEntry[] };
   };
   /**

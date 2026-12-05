@@ -70,7 +70,9 @@ test("a secret's value comes from a variable or stdin, and never from the comman
   assert.match(error("admin secret set PIN --project api sk_live"), /--from-env VAR or --stdin/);
   assert.match(error("admin secret set PIN --project api --from-env NOPE", { env: {} }), /NOPE is not set/);
   assert.match(error("admin secret set COVEY_THREAD_ID --project api --stdin", { stdin: () => "x" }), /belongs to covey/);
-  assert.match(error("admin secret set PIN --machine --stdin", { stdin: () => "x" }), /--project P or --thread T/);
+  // A machine secret is an extension's: it goes to the machine, and no session's environment.
+  assert.deepEqual(commands("admin secret set PIN --machine --stdin", { stdin: () => "x" }), [{ type: "machine.setSecrets", secrets: [{ key: "PIN", value: "x" }] }]);
+  assert.match(error("admin secret set PIN --machine --project api --stdin", { stdin: () => "x" }), /say where it goes/);
 });
 
 test("a name that names nothing, or two things, is a sentence", () => {

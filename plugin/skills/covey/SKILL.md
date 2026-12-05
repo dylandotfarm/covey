@@ -516,11 +516,18 @@ covey admin thread move <thread> --to <machine> [--project <project there>]
 covey admin project copy <project> --to <machine>
                                          the other machine joins the project's pool
 covey admin model <model>|default --project P | --thread T | --machine
-covey admin secret set <NAME> --project P | --thread T  --from-env VAR | --stdin
-covey admin secret unset <NAME> --project P | --thread T
+covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
+covey admin secret unset <NAME> --project P | --thread T | --machine
 covey admin extension list               the extensions on this machine: scope, rev, state
 covey admin extension save <name> --covey | --fleet <name> | --project P [--rev N]
 covey admin extension approve|remove <name>   asks the reader first
+covey admin extension put <name> --on M[,N] [--from S]
+                                         copy the files, scope and rev to other machines; approves nothing
+covey admin extension approve <name> --on M[,N]
+                                         asks the reader once; a machine with other files refuses and is named
+covey admin extension sync <name> --on M[,N] [--from S]
+                                         put the approved set and approve its hash; asks nothing new
+covey admin extensions                   every machine's extensions, and the machines that are behind
 covey threads --fleet [--all]            what every thread of every project is doing
 covey threads --fleet read <id>          what one of them said
 covey setup                              this machine's setup checklist
@@ -568,7 +575,19 @@ The rules:
   hash, nothing is handed to any session. A change to any file, or to the scope,
   suspends it, and the thread's note names the file: save again if you meant the change,
   and ask for approval again. Never write an extension into a repository: covey reads
-  none from one. This acts on this machine only for now.
+  none from one.
+- **An extension on more than one machine.** Write and save it on this machine, run
+  `covey admin extension put <name> --on box`, then `covey admin extension approve <name>
+  --on box`: the reader is asked once, and a machine whose files differ refuses and is named.
+  A machine that was away is not brought up to date by covey. `covey admin extensions`
+  says "rules at rev 3, the fleet is at rev 5" for it; run `covey admin extension sync
+  <name> --on box` to send it the approved set. Sync asks nothing new, because the reader
+  approved that hash already, and it refuses a set that is not approved here.
+- **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
+  another machine) is for an extension's commands alone: a command gets it only when the
+  manifest names it, and no session's environment holds it. Each machine needs its own
+  value; one is never copied. An extension that names a secret the machine lacks is
+  suspended there until the reader sets it.
 - **A delete asks the reader.** Covey puts an approval in this conversation and
   the command waits until the reader answers. Say what you are about to delete
   and why before you run it, so the approval reads as the question you already

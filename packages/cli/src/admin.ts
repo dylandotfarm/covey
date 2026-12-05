@@ -40,7 +40,7 @@ import {
   ADMIN_DESTRUCTIVE, PROTOCOL_VERSION, isChatProject, secretKeyError,
   type Command, type MachineInfo, type PeerMachine, type Project, type Thread,
 } from "@covey/protocol";
-import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionVerb } from "./adminExtension.js";
+import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionFleet, type ExtensionVerb } from "./adminExtension.js";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
 import { PEER_BUDGET_MS, withToken } from "./threads.js";
 import { copyProject, moveThread, type MoveSide } from "./adminMove.js";
@@ -73,7 +73,7 @@ export type AdminVerb =
   | { kind: "thread.move"; thread: string; to: string; project?: string }
   | { kind: "project.copy"; project: string; to: string }
   | { kind: "model"; model: string | null; scope: AdminScope }
-  | { kind: "secret"; key: string; value: string | null; scope: { project: string } | { thread: string } };
+  | { kind: "secret"; key: string; value: string | null; scope: AdminScope };
 
 export const ADMIN_USAGE = `From the covey chat only. Each acts on this machine, or with --on <machine> on another
 machine of the fleet. A project or a thread is named by as much of its id as names one,
@@ -102,8 +102,10 @@ or a project by its title.
                              the other machine joins the project's pool; nothing leaves this one
   covey admin model <model>|default --project P | --thread T | --machine
                              default takes the choice back, so the next wider one decides
-  covey admin secret set <NAME> --project P | --thread T  --from-env VAR | --stdin
-  covey admin secret unset <NAME> --project P | --thread T
+  covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
+  covey admin secret unset <NAME> --project P | --thread T | --machine
+                                  --machine is an extension's secret: its commands get it when the
+                                  manifest names it, and no session's environment ever does
                              the value comes from a variable or from stdin, and never from
                              the command line, which the transcript keeps
 
@@ -113,7 +115,7 @@ Put --on <machine> on any of the others to act on that machine: covey admin --on
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -173,7 +175,6 @@ export function parseAdminArgs(
   const on = str(read.flags, "--on");
   if (on === undefined) return verb;
   if (verb.request.kind === "machines") return { error: "covey admin machines lists every machine of the fleet, so it takes no --on" };
-  if (verb.request.kind === "extension") return { error: "covey admin extension acts on this machine only; --on comes with the fleet route of extensions" };
   return { request: { ...verb.request, on } };
 }
 
@@ -190,6 +191,7 @@ function parseVerb(
   if (noun === "model") return parseModel(verb, flags);
   if (noun === "secret") return parseSecret(verb, a, flags, io);
   if (noun === "extension") return parseExtension(verb, a, flags);
+  if (noun === "extensions" && words.length === 1) return { request: { kind: "extension", action: "fleet" } };
   return { error: noun ? `covey admin does not know ${noun}` : "covey admin needs a command" };
 }
 
@@ -262,9 +264,8 @@ function parseSecret(
   if (!key) return { error: `covey admin secret ${verb} needs a name` };
   const bad = secretKeyError(key);
   if (bad) return { error: bad };
-  const scope = scopeOf(flags, false);
+  const scope = scopeOf(flags, true);
   if ("error" in scope) return scope;
-  if ("machine" in scope) return { error: "a secret belongs to a project or a thread" };
   if (verb === "unset") return { request: { kind: "secret", key, value: null, scope } };
   const from = str(flags, "--from-env");
   if (!from === !flags.has("--stdin")) return { error: "covey admin secret set reads the value from --from-env VAR or --stdin, and never from the command line" };
@@ -365,6 +366,7 @@ function threadCommands(
     if (req.kind === "secret") {
       const write = [{ key: req.key, value: req.value }];
       const said = `${req.value === null ? "took away" : "set"} ${req.key}`;
+      if (!target) return [{ command: { type: "machine.setSecrets", secrets: write }, done: `${said} on ${placeOf(_snap)}, for the commands of extensions that name it` }];
       return "projectId" in target!
         ? [{ command: { type: "thread.setSecrets", threadId: target!.id, secrets: write }, done: `${said} on the thread ${target!.id.slice(0, 8)}` }]
         : [{ command: { type: "project.setSecrets", projectId: target!.id, secrets: write }, done: `${said} on ${(target as Project).title}` }];
@@ -427,7 +429,7 @@ export async function runAdmin(
     // the tier is the chat's, whatever the verb and wherever it goes.
     await rpc.call("admin.check", {});
     if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened)) };
-    if (request.kind === "extension") return await runExtension(request, rpc);
+    if (request.kind === "extension") return await runExtension(request, rpc, extensionFleet(rpc, info, connect, budgetMs, opened), request.on);
     const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
     if (target && "error" in target) return { ok: false, lines: [target.error] };
     if (request.kind === "thread.move" || request.kind === "project.copy") return await across(request, rpc, info, target, connect, budgetMs, opened);
@@ -460,6 +462,28 @@ async function across(
     ? await moveThread(here, from, to, request)
     : await copyProject(from, to, request.project);
   return { ok: true, lines: [line] };
+}
+
+/** The fleet a `covey admin extension` verb reaches, made from the same dials as `--on`. */
+function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[]): ExtensionFleet {
+  return {
+    here: info.name,
+    all: async () => {
+      const { reached, missed } = await reachFleet(here, info, connect, budgetMs, opened);
+      return { reached: reached.map((r) => ({ name: r.name, rpc: r.rpc, info: r.info })), missed };
+    },
+    reach: async (names) => {
+      const out: { name: string; rpc: Rpc; info?: MachineInfo }[] = [];
+      const errors: string[] = [];
+      for (const n of names) {
+        const r = await reachMachine(here, info, n, connect, budgetMs, opened);
+        if (r === null) errors.push(`${n} is this machine`);
+        else if ("error" in r) errors.push(r.error);
+        else out.push({ name: r.name, rpc: r.rpc, info: r.info });
+      }
+      return { reached: out, errors };
+    },
+  };
 }
 
 /** One verb, on this machine (`there` null) or on the machine `there` names. */

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ExtensionInfo, Project } from "@covey/protocol";
 import { parseAdminArgs } from "./admin.js";
-import { renderExtensions, resolveScope, runExtension } from "./adminExtension.js";
+import { approvalQuestion, renderExtensions, resolveScope, runExtension, type ExtensionFleet } from "./adminExtension.js";
 import type { Rpc } from "./loop.js";
 
 test("the extension verbs parse, and each save names exactly one scope", () => {
@@ -14,7 +14,11 @@ test("the extension verbs parse, and each save names exactly one scope", () => {
   assert.match((parseAdminArgs(["admin", "extension", "save", "t", "--covey", "--fleet", "w"]) as { error: string }).error, /exactly one scope/);
   assert.match((parseAdminArgs(["admin", "extension", "save", "t", "--covey", "--rev", "x"]) as { error: string }).error, /whole number/);
   assert.match((parseAdminArgs(["admin", "extension", "remove"]) as { error: string }).error, /needs the name/);
-  assert.match((parseAdminArgs(["admin", "--on", "box", "extension", "list"]) as { error: string }).error, /this machine only/);
+  assert.deepEqual(parseAdminArgs(["admin", "--on", "box,lab", "extension", "approve", "t"]), { request: { kind: "extension", action: "approve", name: "t", on: "box,lab" } });
+  assert.deepEqual(parseAdminArgs(["admin", "extension", "sync", "t", "--on", "box", "--from", "lab"]), { request: { kind: "extension", action: "sync", name: "t", from: "lab", on: "box" } });
+  assert.deepEqual(parseAdminArgs(["admin", "extensions"]), { request: { kind: "extension", action: "fleet" } });
+  assert.match((parseAdminArgs(["admin", "extension", "approve", "t", "--from", "lab"]) as { error: string }).error, /--from/);
+  assert.deepEqual(parseAdminArgs(["admin", "secret", "set", "JIRA_TOKEN", "--machine", "--stdin"], { stdin: () => "v\n" }), { request: { kind: "secret", key: "JIRA_TOKEN", value: "v", scope: { machine: true } } });
 });
 
 const info = (o: Partial<ExtensionInfo> = {}): ExtensionInfo => ({
@@ -39,4 +43,128 @@ test("save writes from the rev it read, approve sends the hash it read, and the 
   assert.deepEqual(calls.at(-1), ["extension.approve", { name: "t", hash: "h", rev: 2 }]);
   assert.deepEqual((await runExtension({ kind: "extension", action: "approve", name: "x" }, rpc)).ok, false);
   assert.match(renderExtensions([info({ state: "suspended", reason: "a.md changed since a person approved it" })])[0]!, /suspended \(a\.md changed/);
+});
+
+// ---- the fleet route (step 1b) --------------------------------------------
+
+/** A fake machine: its extension list, and every call it was sent. */
+function machine(name: string, held: ExtensionInfo[], refuse?: string) {
+  const calls: [string, unknown][] = [];
+  const rpc = {
+    call: async (m: string, p: unknown) => {
+      calls.push([m, p]);
+      if (m === "extension.list") return { extensions: held };
+      if (m === "extension.export") return { name: "t", scope: { kind: "covey" }, rev: 5, hash: "h", files: {} };
+      if (refuse && m === "extension.approve") throw new Error(refuse);
+      if (m === "extension.put") return info({ rev: 5, hash: "h" });
+      if (m === "extension.approve") return info({ rev: 5, hash: "h", state: "approved", approvedHash: "h" });
+      return { ok: true };
+    },
+  } as unknown as Rpc;
+  return { name, rpc, calls };
+}
+const fleetOf = (...ms: ReturnType<typeof machine>[]): ExtensionFleet => ({
+  here: "home",
+  reach: async (names) => ({ reached: ms.filter((m) => names.includes(m.name)), errors: names.filter((n) => !ms.some((m) => m.name === n)).map((n) => `${n} did not answer: asleep`) }),
+  all: async () => ({ reached: ms, missed: [] }),
+});
+
+test("approve --on asks the reader once, here, and sends the hash to each machine with its own rev", async () => {
+  const here = machine("home", [info({ state: "approved", approvedHash: "h" })]);
+  const a = machine("a", [info({ rev: 4, hash: "h" })]);
+  const b = machine("b", [info({ rev: 5, hash: "h" })]);
+  const out = await runExtension({ kind: "extension", action: "approve", name: "t" }, here.rpc, fleetOf(a, b), "a,b");
+  assert.equal(out.ok, true);
+  const asks = here.calls.filter(([m]) => m === "admin.ask");
+  assert.equal(asks.length, 1);
+  assert.match((asks[0]![1] as { summary: string }).summary, /on a, b/);
+  assert.deepEqual(a.calls.at(-1), ["extension.approve", { name: "t", hash: "h", rev: 4 }]);
+  assert.deepEqual(b.calls.at(-1), ["extension.approve", { name: "t", hash: "h", rev: 5 }]);
+});
+
+test("approve --on names a machine whose files differ, never asks about it, and still approves the rest", async () => {
+  const here = machine("home", [info()]);
+  const same = machine("a", [info({ hash: "h" })]);
+  const other = machine("b", [info({ hash: "different" })]);
+  const out = await runExtension({ kind: "extension", action: "approve", name: "t" }, here.rpc, fleetOf(same, other), "a,b");
+  assert.equal(out.ok, false);
+  assert.match(out.lines.join("\n"), /b: refused: its files hash to different, not to h/);
+  assert.match((here.calls.find(([m]) => m === "admin.ask")![1] as { summary: string }).summary, /on a \(/);
+  assert.equal(other.calls.some(([m]) => m === "extension.approve"), false);
+  // Nothing is asked when nobody can take it.
+  const alone = machine("home", [info()]);
+  await runExtension({ kind: "extension", action: "approve", name: "t" }, alone.rpc, fleetOf(other), "b");
+  assert.equal(alone.calls.some(([m]) => m === "admin.ask"), false);
+});
+
+test("a daemon that refuses the hash is named, and the reader's no stops it all", async () => {
+  const here = machine("home", [info()]);
+  const refusing = machine("a", [info()], "its files changed");
+  const out = await runExtension({ kind: "extension", action: "approve", name: "t" }, here.rpc, fleetOf(refusing), "a");
+  assert.match(out.lines.join("\n"), /a: refused: its files changed/);
+  const no = { call: async (m: string) => { if (m === "admin.ask") throw new Error("the reader said no"); return { extensions: [info()] }; } } as unknown as Rpc;
+  await assert.rejects(runExtension({ kind: "extension", action: "approve", name: "t" }, no, fleetOf(machine("a", [info()])), "a"), /reader said no/);
+});
+
+test("put sends the files and approves nothing; sync approves the hash the reader approved and asks nothing", async () => {
+  const here = machine("home", [info({ state: "approved", approvedHash: "h", rev: 5 })]);
+  const a = machine("a", [info({ rev: 3 })]);
+  const put = await runExtension({ kind: "extension", action: "put", name: "t" }, here.rpc, fleetOf(a), "a");
+  assert.match(put.lines[0]!, /a: put t at rev 5, not approved yet: covey admin extension approve t --on a/);
+  assert.equal(a.calls.some(([m]) => m === "extension.approve"), false);
+  assert.deepEqual(a.calls.find(([m]) => m === "extension.put")![1], { bundle: { name: "t", scope: { kind: "covey" }, rev: 5, hash: "h", files: {} }, rev: 3 });
+  const sync = await runExtension({ kind: "extension", action: "sync", name: "t" }, here.rpc, fleetOf(a), "a");
+  assert.equal(sync.ok, true);
+  assert.match(sync.lines[0]!, /a: put t at rev 5, approved/);
+  assert.equal(here.calls.some(([m]) => m === "admin.ask"), false);
+  assert.deepEqual(a.calls.at(-1), ["extension.approve", { name: "t", hash: "h", rev: 5 }]);
+});
+
+test("sync refuses a set nobody approved, and an unreachable machine is named", async () => {
+  const here = machine("home", [info({ state: "suspended", reason: "a.md changed since a person approved it" })]);
+  const refused = await runExtension({ kind: "extension", action: "sync", name: "t" }, here.rpc, fleetOf(machine("a", [])), "a");
+  assert.equal(refused.ok, false);
+  assert.match(refused.lines[0]!, /no approved set to send/);
+  const ok = machine("home", [info({ state: "approved", approvedHash: "h" })]);
+  const away = await runExtension({ kind: "extension", action: "put", name: "t" }, ok.rpc, fleetOf(), "far");
+  assert.equal(away.ok, false);
+  assert.match(away.lines[0]!, /far did not answer: asleep/);
+  const self = await runExtension({ kind: "extension", action: "put", name: "t" }, ok.rpc, fleetOf(), "home");
+  assert.match(self.lines[0]!, /home is this machine/);
+});
+
+test("extensions lists every machine and says which one is behind", async () => {
+  const here = machine("home", [info({ rev: 5, state: "approved" })]);
+  const a = machine("a", [info({ rev: 3, state: "approved" })]);
+  const out = await runExtension({ kind: "extension", action: "fleet" }, here.rpc, fleetOf(a));
+  const text = out.lines.join("\n");
+  assert.match(text, /home \(this machine\)/);
+  assert.match(text, /t at rev 3, the fleet is at rev 5/);
+  assert.doesNotMatch(text, /home[\s\S]*at rev 3, the fleet[\s\S]*\na\n/);
+});
+
+test("the question names what will run and where", () => {
+  const q = approvalQuestion(info({ hash: "abcdef1234567890", secrets: ["JIRA_TOKEN"], unsupported: ["rules"] }), ["a", "b"]);
+  assert.match(q, /Approve the extension t for all of covey on a, b \(hash abcdef123456\)/);
+  assert.match(q, /JIRA_TOKEN/);
+  assert.match(q, /declares rules/);
+});
+
+test("approve --on refuses a machine with the same files at another scope, because the hash does not cover the scope", async () => {
+  const here = machine("home", [info({ scope: { kind: "project", pool: "org/x" } })]);
+  const wide = machine("a", [info({ scope: { kind: "covey" } })]);
+  const out = await runExtension({ kind: "extension", action: "approve", name: "t" }, here.rpc, fleetOf(wide), "a");
+  assert.equal(out.ok, false);
+  assert.match(out.lines.join("\n"), /a: refused: it holds t at another scope/);
+  assert.equal(wide.calls.some(([m]) => m === "extension.approve"), false);
+  assert.equal(here.calls.some(([m]) => m === "admin.ask"), false);
+});
+
+test("a sync that leaves the extension suspended is not a success", async () => {
+  const here = machine("home", [info({ state: "approved", approvedHash: "h", rev: 5 })]);
+  const a = machine("a", []);
+  a.rpc.call = (async (m: string) => m === "extension.list" ? { extensions: [] } : m === "extension.put" ? info({ rev: 5 }) : m === "extension.approve" ? info({ rev: 5, state: "suspended", reason: "the secret X is not set on a" }) : { ok: true }) as Rpc["call"];
+  const out = await runExtension({ kind: "extension", action: "sync", name: "t" }, here.rpc, fleetOf(a), "a");
+  assert.equal(out.ok, false);
+  assert.match(out.lines[0]!, /approved, but suspended/);
 });

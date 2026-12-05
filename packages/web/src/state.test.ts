@@ -617,6 +617,12 @@ test("the machine sheet is the defaults new threads there inherit, and may hand 
   ]);
   assert.match(sheetNote(s, s.sheet), /Every new thread on box/, "a default is not what a running thread has");
   assert.equal(sheetNote(s, { target: { kind: "thread", machine: box.key, threadId: "t1" }, page: "" }), "", "a conversation's own settings need no caption");
+  // A machine behind the rest of its fleet says so on its own sheet (#248).
+  const ext = (rev: number) => [{ name: "rules", scope: { kind: "covey" as const }, rev, hash: "h", state: "approved" as const }];
+  box.info!.extensions = ext(3);
+  const peer = { ...box, key: "ws://peer", name: "peer", info: { ...box.info!, extensions: ext(5) } };
+  s.machines.set(peer.key, peer as typeof box);
+  assert.match(sheetNote(s, s.sheet), /Extensions: rules at rev 3, the fleet is at rev 5\./);
 
   s.sheet.page = "mode";
   const modes = sheetChoices(s, s.sheet);
