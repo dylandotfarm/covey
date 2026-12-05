@@ -49,7 +49,7 @@ const view = (over: Partial<PanelView> = {}): PanelView => ({
 
 function machine(key: string, name: string, panels: PanelView[], conn: MachineState["conn"] = "connected"): MachineState {
   return {
-    key, saved: { name, url: key }, conn, error: null, info: conn === "connected" ? ({ name, machineId: name, settings: {} } as any) : null,
+    key, saved: { name, url: key }, conn, error: null, info: conn === "connected" ? ({ name, machineId: name, settings: {} } as unknown as MachineState["info"]) : null,
     projects: new Map([["p", project("p", `${name} project`)]]),
     threads: new Map([["t", thread("t", "p", `${name} thread`)]]),
     runs: new Map(), update: null, claudeInstall: null, restarting: false, panels,
@@ -57,13 +57,11 @@ function machine(key: string, name: string, panels: PanelView[], conn: MachineSt
 }
 
 async function paint(store: Store) {
-  const stdin: any = new PassThrough();
-  stdin.isTTY = true; stdin.setRawMode = () => stdin; stdin.ref = () => stdin; stdin.unref = () => stdin;
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin });
   const chunks: string[] = [];
-  const stdout: any = new PassThrough();
-  stdout.isTTY = true; stdout.columns = 120; stdout.rows = 30;
+  const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 120, rows: 30 });
   stdout.on("data", (c: Buffer) => chunks.push(c.toString()));
-  const app = render(React.createElement(App, { store }), { stdin, stdout, patchConsole: false, exitOnCtrlC: false, interactive: true });
+  const app = render(React.createElement(App, { store }), { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false, exitOnCtrlC: false, interactive: true });
   await new Promise((r) => setTimeout(r, 200));
   const frame = chunks.join("").replace(/\x1b\]8;;[^\x07\x1b]*(\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n");
   /** The sidebar line at a terminal row, 1-based. */
@@ -101,7 +99,7 @@ test("the three rows paint at the top of the sidebar, in the order the daemon pr
 test("a failing panel shows its reason in the panel, and a click below the panel opens the row painted there", async () => {
   const store = storeWith([machine(UP, "pi", [view({ state: "failed", reason: "the folder is locked: /srv/in", rows: [] })])]);
   const opened: string[] = [];
-  (store as any).select = async (sel: { threadId: string }) => { opened.push(sel.threadId); };
+  (store as unknown as { select: (s: { threadId: string }) => Promise<void> }).select = async (sel: { threadId: string }) => { opened.push(sel.threadId); };
   const p = await paint(store);
   try {
     const title = p.rowOf("Folder");

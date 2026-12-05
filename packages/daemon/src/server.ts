@@ -385,7 +385,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "chat.moveToken": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "forge.test": case "events.list": case "rule.test": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "forge.test": case "events.list": case "rule.test": case "panel.list": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe":
         return transcribeRpc(p);
@@ -490,8 +490,6 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         });
       case "run.audit":
         return engine.runAudit(String(p.threadId), String(p.label ?? ""));
-      case "panel.list":
-        return { panels: engine.panelViews() };
       case "machine.restart": {
         const pid = process.pid;
         scheduleRestart(o.log);
@@ -509,17 +507,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
   const unBuild = o.builder.on((run) => send({ push: "machine.appBuild", run }));
   // And a `claude update`, which every session of this machine runs next.
   const unClaude = o.claude.on((run) => send({ push: "machine.claudeInstall", run }));
-  // A build reports at its steps' boundaries, and gradle is tens of minutes
-  // between two of them. So a client that arrives in the middle — a phone whose
-  // socket died while the screen was off, which is every phone — is told once,
-  // now, rather than waiting for the next step to end.
-  if (o.builder.current) send({ push: "machine.appBuild", run: o.builder.current });
-  // The same for a `claude update`, which downloads about 200 MB.
-  if (o.claude.current) send({ push: "machine.claudeInstall", run: o.claude.current });
-  // The panels (#249): the last answer of each, now, so a client that connects later does not wait for an interval.
-  // The engine says the same list again whenever a panel changes, and a panel that went away is a list without it.
-  const unPanels = engine.onPanels((panels) => send({ push: "panel.updated", panels }));
-  send({ push: "panel.updated", panels: engine.panelViews() });
+  const unPanels = tellCurrent(engine, o, send);
 
   ws.on("message", async (data) => {
     let req: RpcRequest;
@@ -609,15 +597,34 @@ async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | 
 }
 
 /**
+ * What a client that arrives mid-way is told once, now, and what it is told at
+ * each change after. A build reports at its steps' boundaries, and gradle is
+ * tens of minutes between two of them: a phone whose socket died while the
+ * screen was off, which is every phone, would wait for the next step. The same
+ * holds for a `claude update`, which downloads about 200 MB, and for the panels
+ * (#249): each one's last answer is sent at once, so a client that connects
+ * later does not wait for an interval. The engine says the whole list again
+ * whenever a panel changes, and a panel that went away is a list without it.
+ * Returns what takes the panel subscription away.
+ */
+function tellCurrent(engine: Engine, o: ServerOptions, send: (m: WireFromDaemon) => void): () => void {
+  if (o.builder.current) send({ push: "machine.appBuild", run: o.builder.current });
+  if (o.claude.current) send({ push: "machine.claudeInstall", run: o.claude.current });
+  send({ push: "panel.updated", panels: engine.panelViews() });
+  return engine.onPanels((panels) => send({ push: "panel.updated", panels }));
+}
+
+/**
  * The three calls that change an extension (#248). A connection that names a
  * thread is an agent's, and an agent changes an extension through the covey
  * chat alone: the admin tier is the gate, and the reader is asked before an
  * approval or a removal. A client that names no thread is a person's own.
  */
-async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "extension.setOwner" | "forge.test" | "events.list" | "rule.test", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "extension.setOwner" | "forge.test" | "events.list" | "rule.test" | "panel.list", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   // `forge.test` runs the reads of a preset and writes nothing: the socket is its gate.
   // The journal reads and never writes, and the socket is its whole gate, as it
   // is for `forge.test`: a client that may open a shell here may read it.
+  if (method === "panel.list") return { panels: engine.panelViews() };
   if (method === "events.list") return { events: engine.db.listEvents(eventsQuery(p)) };
   // `rule.test` runs nothing and reads the rules of one thread's project: the socket is its gate.
   if (method === "rule.test") return engine.ruleTest(String((p as { threadId?: unknown }).threadId ?? ""), (p as { event: { kind: string; data?: Record<string, unknown> } }).event);
