@@ -8,10 +8,12 @@ import { relTime, truncate } from "../lines.js";
 import { hyperlinksEnabled, osc8 } from "../links.js";
 import { runMemberStateLabel, runState, tallyRun, threadOnLimit, threadOnTimer, threadReviewing, type Thread } from "@covey/protocol";
 import { buildSkew } from "../build.js";
+import { PanelRows } from "./PanelRows.js";
+import type { PanelCell } from "../panelRows.js";
 
 const HYPERLINKS = hyperlinksEnabled();
 
-export function Sidebar({ state, rows, cells, cursor, width, focused }: { state: AppState; rows: SidebarRow[]; cells: SidebarCell[]; cursor: number; width: number; focused: boolean }) {
+export function Sidebar({ state, rows, cells, cursor, width, focused, panel }: { state: AppState; rows: SidebarRow[]; cells: SidebarCell[]; cursor: number; width: number; focused: boolean; panel: PanelCell[] }) {
   const inner = width - 1;
   return (
     /* `flexShrink={0}`: the sidebar is a rail of a fixed width, and the pane
@@ -30,6 +32,8 @@ export function Sidebar({ state, rows, cells, cursor, width, focused }: { state:
           ? <Text color={T.warning}>  ⚠ newer build on disk</Text>
           : <Text color={T.subtle}>  {truncate(headerCount(rows, state), headerRoom(width))}</Text>}
       </Box>
+      {/* The panels of an extension (#249): rows covey checked, painted at the top. `panel.length` rows are taken off the list's window, and the mouse hit test starts below them. */}
+      {panel.length > 0 && <PanelRows cells={panel} width={inner} />}
       {/* Painted from `cells`, not from `rows`: the blank lines above the
           projects and the scroll window have to be identical to what App uses
           to work out which row a click landed on. */}

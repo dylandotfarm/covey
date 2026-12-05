@@ -13,6 +13,7 @@ import { type ClickRun } from "../mouse.js";
 import { openSetupPick } from "./setup.js";
 import { chatRow, sidebarRows, isLoopbackUrl, type MediaRef, type AppState, isMachinesRowKey, type PickOption, type SidebarRow, previewPage, type Pane, paneOf, runPaneSize } from "../store.js";
 import { cursorIndex, sidebarCells, sidebarTop, sidebarWindow } from "../sidebar.js";
+import { panelsFor } from "../panelRows.js";
 import { SIDEBAR_W } from "./shared.js";
 import { commandToken, commandMenu, LOCAL_COMMANDS, commandRows } from "../commands.js";
 import { mentionAt, mentionDir, filterEntries, mentionLeaf, entryRows } from "../mentions.js";
@@ -203,7 +204,15 @@ function useFrame(m: M4) {
   const sidebarVisible = !state.sidebarCollapsed && size.cols >= 70;
   // Hoisted out of Sidebar for the same reason the transcript's lines are:
   // the click hit test and the painter have to agree on which row is where.
-  const sidebarH = Math.max(0, size.rows - 2);
+  // The panels of the sidebar's place sit between the title row and the list
+  // (#249), so the list's window is that much shorter and the hit test starts
+  // that much lower. They are one number, read here and in `pointer.ts`.
+  // Not memoised: a machine's panels change inside the `MachineState` the map
+  // already holds, so the map's identity says nothing about them, and a memo
+  // keyed on it painted the first answer for ever (found in a live run). It is
+  // a few boxes, so it costs less than the stale paint would.
+  const panel = sidebarVisible ? panelsFor(state.machines, state.order, "sidebar", size.rows) : [];
+  const sidebarH = Math.max(0, size.rows - 2 - panel.length);
   const allCells = useMemo(() => sidebarCells(rows), [rows]);
   // Clamped here and nowhere else: the list shrinks under a window the reader
   // left at the bottom — a project folds, a thread is archived — and a window
@@ -211,7 +220,7 @@ function useFrame(m: M4) {
   const cellTop = sidebarTop(allCells, cursor, sidebarH, sidebarTopLine, false);
   const cells = useMemo(() => sidebarWindow(allCells, cellTop, sidebarH), [allCells, cellTop, sidebarH]);
   const mainW = size.cols - (sidebarVisible ? SIDEBAR_W : 0);
-  return { rows, cursor, sidebarVisible, sidebarH, allCells, cellTop, cells, mainW };
+  return { rows, cursor, sidebarVisible, sidebarH, allCells, cellTop, cells, mainW, panel };
 }
 
 type M5 = M4 & ReturnType<typeof useFrame>;

@@ -953,6 +953,49 @@
   that names another machine fails by name: a daemon never starts a thread elsewhere. Change
   `packages/cli/src/adminExtension.ts` and the skill's *The covey chat* section together. Panels
   (#249) are the next step and read a source's last answer, not its events.
+- **Panels** (#249) are sources that print state, not events, and every client paints the
+  same rows. A panel is a command in an extension's manifest (`id`, `run`, `every`, `place`,
+  optionally `title`, `timeout` and `events`) that prints `{"title"?, "rows": [...]}`, and
+  `panelConfig.ts` checks every row against the fixed shape of `@covey/protocol` (`PanelRow`:
+  text, meter, status, link; at most 50 rows). Covey reads a wrong row by name and takes nothing
+  from the run, so a panel never shows half an answer. Six rules. **A panel runs as a source
+  runs** (`panels.ts`): the approved hash, a copy of the bytes that were hashed, an argument
+  list, a time limit, the manifest's secrets and no others, the output through the redactor, on
+  the owner machine alone, on the watch tick (`Engine.firePanels`). **The last good answer is in
+  the owner's database** (`panel_state`) and a failure keeps it: the view says `failed` and
+  carries the reason, so a panel that fails is never an empty box (#132). A machine that is not
+  the owner holds the record and says `runs on <owner>`; moving the owner empties the answer
+  with the rest of the source's memory. **The push is the whole list**: `panel.updated` carries
+  every `PanelView` of the machine, is sent on connect (`tellCurrent` in `server.ts`) and again
+  when the list is not what the last send said, so a panel that went away is a list without it
+  and no client needs a second message for that. **What a client paints is decided once**, in
+  `@covey/client` (`panelBoxes`, `panelLine`, `panelPlain`): which machine's answer a panel
+  shows (the owner's, and when the owner is not connected, `runs on box, which is away` rather
+  than a box with nothing in it), how a meter reads as a fraction, and the one line of plain
+  text each row comes to. A client paints with its own parts and adds the dot, the bar and the
+  underline; the words are `panelPlain` on all three, and every test holds a client to it. The
+  fleet is part of a panel's key, so one extension on a work machine and on a home machine is two
+  boxes. **The `refresh` action** (`{"refresh": "<panel>"}`, a panel of the rule's own extension,
+  checked when the rules are read) runs the panel now; a refresh that arrives while the panel
+  runs asks for one more run after it, so the answer is never older than the event. A refresh on
+  a machine that is not the owner is a skipped action that names the owner. **A panel may read
+  the journal of its own machine** (`"events": {"kinds": [...], "limit": N}` puts the newest
+  events in its stdin); never another machine's, because no daemon dials a daemon. **Two
+  places, and a short list on purpose**: `sidebar` is the top of the sidebar, the top of the
+  list on the page and the top of the phone's list; `summary` is the head of the terminal's
+  summary pane and, where a client has no such pane, the same list. A place is a place on every
+  client, and a client that has none says so in the docs and paints it in the list. In the TUI
+  the panel takes rows off the sidebar's window (`panelRows.ts`: at most a third of the screen
+  and never more than ten), and `app.panel.length` is added to the hit test's top in
+  `pointer.ts` — change the paint and the hit test together, as for every other row. **On the
+  phone nothing new loads at start** (`mobile/src/panelLoader.ts` holds the one `require` of the
+  painter, inside a function), each panel sits in its own error boundary, and a painter that
+  does not load or paint says `the panel <title> could not be painted: <why>` in that panel's
+  place: the gray screen of 2026-12-05 (#253) was a library read at start, and a panel must
+  never be able to do that. `mobile/src/panelSandbox.test.ts` bundles the real painter with
+  `react-native-web` and runs it in a `vm` with React Native's globals; it is not Hermes and not
+  a device. Change `packages/cli/src/adminExtension.ts` and the skill's *The covey chat* section
+  together.
 - **The forge is a preset of verbs** (#251, step 2), and `githubForge` is gone. A forge is
   one command for each verb covey owns (`integrate/verbs.ts`), and each command prints JSON.
   GitHub is the built-in preset, an extension that lives in covey's own install at

@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { existsSync, statSync, rmSync, readdirSync, readFileSync, writeFileSync, mkdirSync, cpSync, openSync, readSync, closeSync } from "node:fs";
 import type {
   Command, CommandEnvelope, Project, Run, RunMember, Thread, TimelineItem, ToolCallItem, ShellEvent, ThreadEvent,
-  ShellSnapshot, ThreadSnapshot, AppBuild, MachineInfo, MachineResources, ThreadExport, PermissionMode, ShellEventBody, ThreadEventBody,
+  PanelView, ShellSnapshot, ThreadSnapshot, AppBuild, MachineInfo, MachineResources, ThreadExport, PermissionMode, ShellEventBody, ThreadEventBody,
   ThreadOrigin, SecretEntry, SecretWrite, TerminalEvent, TerminalInfo, TerminalSignal, ApprovalItem,
 } from "@covey/protocol";
 import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
@@ -20,6 +20,7 @@ import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
 import { Extensions, readScope } from "./extensions.js";
 import { SourceRunner } from "./sources.js";
+import { PanelRunner } from "./panels.js";
 import { MAX_THREADS_PER_BATCH, briefOf, findProject, machineError } from "./newThread.js";
 import { isSourceKind } from "./sourceConfig.js";
 import type { ExtensionBundle, ExtensionInfo, SecretScope } from "@covey/protocol";
@@ -305,6 +306,10 @@ export class Engine {
   readonly events: EventBus<Shared | undefined>;
   /** Runs the sources of the extensions this machine owns (#248, step 5). */
   private readonly sources: SourceRunner;
+  /** Runs the panels of the extensions this machine owns (#249), and keeps their last answers. */
+  private readonly panels: PanelRunner;
+  private panelListeners = new Set<(panels: PanelView[]) => void>();
+  private panelsSent = "";
   /** The thread as the clients last saw it, so `threadNews` can read a change. */
   private seenThreads = new Map<string, Thread>();
   /** The `chat.open` in flight, so two clients that ask at once get one thread. */
@@ -312,9 +317,10 @@ export class Engine {
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
-    this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name, () => this.machine.machineId);
+    this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name, () => this.machine.machineId, () => this.machine.settings.fleet ?? null);
     this.events = this.makeEventBus();
     this.sources = new SourceRunner({ db, extensions: this.extensions, now: () => this.now(), emit: (d) => this.events.emit(d), changed: () => this.publishExtensions(), log: (m) => opts.log?.(m) });
+    this.panels = new PanelRunner({ db, extensions: this.extensions, now: () => this.now(), journal: (kind, limit) => this.db.listEvents({ kind, limit }), changed: () => this.publishPanels(), log: (m) => opts.log?.(m) });
     this.events.start();
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
@@ -338,7 +344,7 @@ export class Engine {
     // and with no timer of its own: it is a row to read, a timer is a minute
     // at its shortest, and a second interval would wake a sleeping daemon
     // every few seconds to find nothing.
-    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireLimits(); void this.fireSources(); }, WATCH_TICK_MS);
+    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireLimits(); void this.fireSources(); void this.firePanels(); }, WATCH_TICK_MS);
     this.watchTimer.unref?.();
     // What the two session limits resolve to here. A client reads `null` as
     // "the default" and cannot name it: the live ceiling comes from this
@@ -369,7 +375,7 @@ export class Engine {
       db: this.db,
       now: () => this.now(),
       rules: (id, first) => this.rulesOf(id, first),
-      handlers: { ...actions, run: (call) => this.runAction(call), newThread: (call) => this.newThreadAction(call) },
+      handlers: { ...actions, run: (call) => this.runAction(call), newThread: (call) => this.newThreadAction(call), refresh: (call) => this.refreshAction(call) },
       machine: () => ({ id: this.machine.machineId, fleet: this.machine.settings.fleet ?? null }),
       project: (id) => {
         const t = this.db.getThread(id);
@@ -436,6 +442,43 @@ export class Engine {
     return this.sources.tick().catch((e: unknown) => { this.opts.log?.(`sources: ${e instanceof Error ? e.message : String(e)}`); return []; });
   }
 
+  /** Run the panels of this machine that are due. Each one runs on the owner machine and nowhere else. */
+  firePanels(): Promise<string[]> {
+    return this.panels.tick().catch((e: unknown) => { this.opts.log?.(`panels: ${e instanceof Error ? e.message : String(e)}`); return []; });
+  }
+
+  /**
+   * The `refresh` action (#249): run the panel the rule names, of the rule's
+   * own extension, now. Once for a batch, whatever number of events matched.
+   * A machine that is not the owner runs nothing and says where it runs.
+   */
+  private async refreshAction(call: ActionCall<Shared | undefined>): Promise<ActionOutcome> {
+    const id = call.planned.refresh;
+    const ext = call.planned.source?.extension;
+    if (!id || !ext) return { state: "skipped", detail: "the rule named no panel" };
+    return this.panels.refresh(ext, id);
+  }
+
+  /** The panels of this machine, with the last answer of each. */
+  panelViews(): PanelView[] {
+    return this.extensions.list().flatMap((e) => e.panels ?? []);
+  }
+
+  /** Be told whenever the panels change. The caller reads `panelViews()` for the first answer. */
+  onPanels(cb: (panels: PanelView[]) => void): () => void {
+    this.panelListeners.add(cb);
+    return () => { this.panelListeners.delete(cb); };
+  }
+
+  /** Send the panels to every listener, when they are not what the last send said. */
+  private publishPanels(): void {
+    const views = this.panelViews();
+    const json = JSON.stringify(views);
+    if (json === this.panelsSent) return;
+    this.panelsSent = json;
+    for (const cb of this.panelListeners) cb(views);
+  }
+
   /**
    * The `newThread` action (#248, step 5): one thread for each event the rule
    * matched, in the project the rule names, with `data.brief` as its first
@@ -484,7 +527,7 @@ export class Engine {
     const ev = { id: "rule-test", kind: e.kind, at: new Date(this.now()).toISOString(), source: owner ? owner.name : "covey", ...(owner ? { sourceId: "rule-test", key: "rule-test" } : {}), machine: where.machineId, fleet: where.settings.fleet ?? null, project: projectPool(p) ?? p.id, thread: owner ? "" : t.id, batch: "rule-test", cause: null, links: [], data: e.data ?? {} } as unknown as JournalEvent;
     const found = owner ? this.extensions.rulesIn(this.extensions.scopeCtxOf(owner.name, fleetOf(where.settings.fleet))) : this.extensions.rulesFor(p, fleetOf(where.settings.fleet));
     const table = mergeRules(rulesFor(where.settings), found.sets);
-    const matched = table.filter((r) => matches(r, ev)).map((r) => ({ rule: r.id, source: r.source ? `the extension ${r.source.extension}` : "the default table", actions: r.do.map((a) => (typeof a === "string" ? a : "run" in a ? `run ${a.run.join(" ")}` : `newThread ${a.newThread.project}`)) }));
+    const matched = table.filter((r) => matches(r, ev)).map((r) => ({ rule: r.id, source: r.source ? `the extension ${r.source.extension}` : "the default table", actions: r.do.map((a) => (typeof a === "string" ? a : "run" in a ? `run ${a.run.join(" ")}` : "refresh" in a ? `refresh ${a.refresh}` : `newThread ${a.newThread.project}`)) }));
     const plan = planBatch(table, [ev], new Set()).map((a) => ({ rule: a.rule, action: a.label, events: a.events.length }));
     const runsOn = owner?.sources?.[0] ? `a source of the extension ${owner.name}, which runs on ${owner.owner?.name ?? this.machine.name}` : undefined;
     return { event: { kind: e.kind, data: (e.data ?? {}) as Record<string, unknown> }, matched, plan, notInForce: found.notInForce, ...(runsOn ? { from: runsOn } : {}) };
@@ -1097,6 +1140,8 @@ export class Engine {
     if (caller) await this.adminAsk(caller, this.extensions.describeApproval(p.name, p.hash, p.rev), { type: "extension.approve", ...p }, signal);
     const info = this.extensions.approve(p.name, p.hash, p.rev, new Date().toISOString());
     this.publishExtensions();
+    // A panel that was just approved would wait for the next tick to say anything, up to fifteen seconds of "waiting".
+    void this.firePanels();
     return info;
   }
 
@@ -4285,6 +4330,7 @@ export class Engine {
   private publishExtensions(emit = true) {
     this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state, ...(e.owner ? { owner: e.owner } : {}), ...(e.sources ? { sources: e.sources.map((x) => x.id) } : {}) }));
     if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
+    this.publishPanels();
   }
 
   private publishSessionBudget() {

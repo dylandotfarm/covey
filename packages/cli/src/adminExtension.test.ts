@@ -203,3 +203,10 @@ test("moving the owner asks the reader first and sets it on each machine that ho
   assert.deepEqual(calls.filter(([, m]) => m === "extension.setOwner").map(([n, , p]) => [n, p]), [["here", { name: "t", owner: { id: "id-box", name: "box" } }], ["box", { name: "t", owner: { id: "id-box", name: "box" } }]]);
   assert.ok(out.lines.some((l) => /lab did not answer: asleep/.test(l)));
 });
+
+test("a panel is a line in the list and a sentence in the question the reader answers (#249)", () => {
+  const panel = { extension: "t", id: "files", place: "sidebar" as const, title: "Folder", scope: { kind: "covey" as const }, fleet: null, owner: { id: "m1", name: "box" }, runsHere: true, state: "failed" as const, reason: "the folder is locked", rows: [], every: "5m" };
+  const e = info({ panels: [panel], owner: { id: "m1", name: "box" } });
+  assert.match(renderExtensions([e]).join("\n"), /panel files \(sidebar\) every 5m, runs on box: failed: the folder is locked/);
+  assert.match(approvalQuestion(e, ["box"]), /it runs the panel files every 5m on box only, with its secrets, and shows the rows they print to every client of the scope; no code of it runs in a client/);
+});

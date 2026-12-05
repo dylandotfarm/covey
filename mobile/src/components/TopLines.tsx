@@ -13,6 +13,7 @@ import { store } from "../store";
 import { SIZE, T } from "../theme";
 import { Notice } from "../ui";
 import { ChatChooser } from "./ChatTitle";
+import { PanelSlot } from "../PanelSlot";
 
 export function TopLines() {
   const conn = connectionSummary(store.state);
@@ -25,6 +26,7 @@ export function TopLines() {
         </Pressable>
       ) : null}
       <ChatChooser />
+      <PanelSlot />
     </>
   );
 }

@@ -27,7 +27,7 @@ import type { Db } from "./db.js";
 import { planBatch, type ActionName, type PlannedAction, type Rule } from "./rules.js";
 
 /** The name an action handler is found by: the built-in actions, `run` and `newThread`. */
-export type HandlerName = ActionName | "run" | "newThread";
+export type HandlerName = ActionName | "run" | "newThread" | "refresh";
 
 /** An event before the bus gives it an id, a time and a batch. */
 export interface EventDraft<K extends CoveyEventKind = CoveyEventKind> {

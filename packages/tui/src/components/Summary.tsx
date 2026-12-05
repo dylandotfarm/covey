@@ -9,6 +9,8 @@ import { relTime, truncate } from "../lines.js";
 import { buildLine, buildSkew } from "../build.js";
 import { fitHint } from "../titleBar.js";
 import { projectKeyForms } from "../summaryKeys.js";
+import { PanelRows } from "./PanelRows.js";
+import type { PanelCell } from "../panelRows.js";
 
 /**
  * What the main pane shows while the sidebar cursor sits on something that is
@@ -17,17 +19,19 @@ import { projectKeyForms } from "../summaryKeys.js";
  * before deciding where to go — so arrowing over the tree reads like browsing
  * rather than like guessing.
  */
-export function Summary({ state, row, width, height }: { state: AppState; row: SidebarRow; width: number; height: number }) {
+export function Summary({ state, row, width, height, panel = [] }: { state: AppState; row: SidebarRow; width: number; height: number; panel?: PanelCell[] }) {
   const inner = width - 4;
   const m = state.machines.get(row.machine);
   const body = row.kind === "project" && row.pool
-    ? <ProjectSummary state={state} pool={row.pool} archived={!!row.archived} width={inner} height={height - 1} tick={state.tick} />
+    ? <ProjectSummary state={state} pool={row.pool} archived={!!row.archived} width={inner} height={height - 1 - panel.length} tick={state.tick} />
     : row.kind === "machines" || row.kind === "fleet" || !m
-      ? <MachinesSummary state={state} fleet={row.fleet} height={height - 1} />
-      : <MachineSummary m={m} state={state} width={inner} height={height - 1} tick={state.tick} />;
+      ? <MachinesSummary state={state} fleet={row.fleet} height={height - 1 - panel.length} />
+      : <MachineSummary m={m} state={state} width={inner} height={height - 1 - panel.length} tick={state.tick} />;
   return (
     /* `100%` for the same reason as `Transcript`: this box clips. */
     <Box flexDirection="column" width="100%" height={height} paddingX={2} paddingTop={1} overflow="hidden">
+      {/* The panels of the summary's place (#249), above what the pane shows; the body has their rows less. */}
+      {panel.length > 0 && <PanelRows cells={panel} width={inner + 2} />}
       {body}
     </Box>
   );

@@ -143,7 +143,7 @@ export function renderExtensions(list: ExtensionInfo[]): string[] {
   return list.map((e) => {
     const scope = e.scope.kind === "covey" ? "covey" : e.scope.kind === "fleet" ? `fleet ${e.scope.fleet}` : `project ${e.scope.pool}`;
     const skills = e.skills.length ? `, skills: ${e.skills.join(" ")}` : "";
-    return [`  ${e.name}  ${scope}  rev ${e.rev}  ${e.state}${e.reason ? ` (${e.reason})` : ""}${skills}`, ...renderSources(e)].join("\n");
+    return [`  ${e.name}  ${scope}  rev ${e.rev}  ${e.state}${e.reason ? ` (${e.reason})` : ""}${skills}`, ...renderSources(e), ...renderPanels(e)].join("\n");
   });
 }
 
@@ -151,8 +151,16 @@ export function renderExtensions(list: ExtensionInfo[]): string[] {
 export function renderSources(e: ExtensionInfo): string[] {
   return (e.sources ?? []).map((s) => {
     const last = s.lastRunAt ? `, last run ${s.lastRunAt}${s.lastEvents !== undefined ? ` made ${s.lastEvents} event${s.lastEvents === 1 ? "" : "s"}` : ""}` : "";
-    const status = s.state === "elsewhere" || s.state === "stopped" || s.state === "failed" ? `${s.state}: ${s.reason}` : s.state === "waiting" ? "waiting for its first run" : "ok";
+    const status = s.state === "elsewhere" || s.state === "stopped" || s.state === "failed" ? `${s.state}: ${s.reason}` : s.state === "waiting" ? "waiting for its run" : "ok";
     return `      source ${s.id} every ${s.every}${s.backfill ? ", backfill" : ""}, runs on ${s.runsOn}: ${status}${last}${s.notice ? `. Last action: ${s.notice}` : ""}`;
+  });
+}
+
+/** One line for each panel (#249): where it runs, how its last run went, and the reason when it did not go well. */
+export function renderPanels(e: ExtensionInfo): string[] {
+  return (e.panels ?? []).map((p) => {
+    const status = p.state === "ok" ? "ok" : p.state === "waiting" ? "waiting for its run" : `${p.state}: ${p.reason ?? ""}`;
+    return `      panel ${p.id} (${p.place}) every ${p.every}, runs on ${p.owner.name}: ${status}${p.at ? `, answer of ${p.at}` : ""}`;
   });
 }
 
@@ -213,6 +221,7 @@ export function approvalQuestion(info: ExtensionInfo, machines: string[]): strin
   ];
   if (info.secrets.length) parts.push(`its commands get the secrets ${info.secrets.join(", ")}, and no session's environment does`);
   if (info.sources?.length) parts.push(`it runs ${info.sources.map((x) => `the source ${x.id} every ${x.every}`).join(", ")} on ${info.owner?.name ?? "the machine that holds the extension"} only, with its secrets, and turns what they print into events that its rules act on, such as a new thread`);
+  if (info.panels?.length) parts.push(`it runs ${info.panels.map((x) => `the panel ${x.id} every ${x.every}`).join(", ")} on ${info.owner?.name ?? "the machine that holds the extension"} only, with its secrets, and shows the rows they print to every client of the scope; no code of it runs in a client`);
   if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);
   return parts.join("; ");
 }
