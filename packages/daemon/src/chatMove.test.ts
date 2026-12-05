@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { chatTarget, moveChat, planChatMove, type ChatCall, type ChatSide } from "@covey/client";
-import { isChatProject, type CommandEnvelope, type MachineInfo, type ThreadExport } from "@covey/protocol";
+import { CHAT_MOVE_TOKEN_MS, isChatProject, type ApprovalItem, type CommandEnvelope, type MachineInfo, type ThreadExport } from "@covey/protocol";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
 
@@ -183,4 +183,47 @@ test("planChatMove refuses another fleet, the same machine and a missing chat by
   assert.ok("error" in same && /already on dylan/.test(same.error));
   const none = planChatMove(side("dylan", null, false), side("box", null, false));
   assert.ok("error" in none && /holds no covey chat/.test(none.error));
+});
+
+/** A machine whose clock the test sets, with a chat the reader has said yes to moving. */
+async function approved(t: { after(fn: () => void): void }, to = "m-box") {
+  const dir = mkdtempSync(join(tmpdir(), "covey-token-"));
+  let clock = Date.now();
+  const db = new Db(dir);
+  const engine = new Engine(db, { ...info("dylan"), projectsDir: join(dir, "projects") }, {
+    spawn: ({ prompt, options }) => fakeQuery(prompt, options, []), plugins: ["/nowhere/plugin"], now: () => clock,
+  });
+  t.after(() => { engine.shutdown(); rmSync(dir, { recursive: true, force: true }); });
+  const chat = await engine.openChat();
+  // The reader's yes: the approval appears in the chat, and the test answers it.
+  const asked = engine.adminAsk(chat.threadId, "Move the covey chat to box", { type: "project.delete", projectId: chat.projectId }, undefined, { to });
+  let item;
+  for (let i = 0; i < 50 && !item; i++) { item = engine.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval" && x.status === "pending"); await new Promise((r) => setTimeout(r, 5)); }
+  await engine.dispatch({ type: "approval.respond", threadId: chat.threadId, requestId: (item as ApprovalItem).requestId, behavior: "allow", commandId: randomUUID() });
+  const token = (await asked)!;
+  return { engine, db, chat, token, advance: (ms: number) => { clock += ms; } };
+}
+
+test("the reader's yes makes a token, and the normal path uses it once to delete", async (t) => {
+  const { engine, db, chat, token } = await approved(t);
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.deepEqual(await engine.moveToken({ token, to: "m-box" }), { ok: true }, "a check deletes nothing");
+  assert.ok(engine.threadSnapshot(chat.threadId));
+  await engine.moveToken({ token, to: "m-box", delete: true });
+  assert.equal(db.listProjects().find(isChatProject), undefined);
+});
+
+test("a move token is refused by name when it is missing, used, expired or for another target", async (t) => {
+  const { engine, chat, token } = await approved(t);
+  await assert.rejects(() => engine.moveToken({ token: "", to: "m-box", delete: true }), /needs the token the reader's yes made/);
+  await assert.rejects(() => engine.moveToken({ token: "f".repeat(64), to: "m-box", delete: true }), /no such move token/);
+  await assert.rejects(() => engine.moveToken({ token, to: "m-lab", delete: true }), /for another machine/);
+  assert.ok(engine.threadSnapshot(chat.threadId), "a wrong target deletes nothing and does not use the token");
+  await engine.moveToken({ token, to: "m-box", delete: true });
+  await assert.rejects(() => engine.moveToken({ token, to: "m-box", delete: true }), /used already/);
+  await assert.rejects(() => engine.moveToken({ token, to: "m-box" }), /used already/);
+  const second = await approved(t);
+  second.advance(CHAT_MOVE_TOKEN_MS + 1);
+  await assert.rejects(() => second.engine.moveToken({ token: second.token, to: "m-box", delete: true }), /has expired/);
+  assert.ok(second.engine.threadSnapshot(second.chat.threadId), "an expired token deletes nothing");
 });

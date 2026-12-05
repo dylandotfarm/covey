@@ -55,7 +55,7 @@ async function reachTarget(here: Rpc, info: MachineInfo, name: string, connect: 
 
 /** `covey admin chat move`. `here` holds the admin tier of the chat's own machine. */
 export async function runChatMove(
-  req: { to: string; finish?: boolean }, here: Rpc, info: MachineInfo, env: AdminEnv,
+  req: { to: string; finish?: boolean; token?: string }, here: Rpc, info: MachineInfo, env: AdminEnv,
   connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[], wait: ChatWait = CHAT_WAIT,
 ): Promise<LoopOutcome> {
   // The background step has nobody to read its output, so its refusal goes to the chat.
@@ -64,21 +64,30 @@ export async function runChatMove(
   if ("error" in target) return await refuse(target.error);
   const plan = planChatMove(await sideOf(info.name, here, info), await sideOf(target.name, target.rpc, target.info), env.threadId);
   if ("error" in plan) return await refuse(plan.error);
+  const to = target.info.machineId;
+  let token = req.token;
   if (!req.finish) {
-    // The reader answers while the turn is live, and a no stops it here.
-    await here.call("admin.ask", { summary: plan.summary, command: { type: "project.delete", projectId: plan.project.id } satisfies Command });
-    if (plan.busy) return deferred(req.to, plan, env, info.name);
+    // The reader answers while the turn is live, and a no stops it here. Their
+    // yes comes back as a token for this chat and this target, which the
+    // daemon checks before it deletes anything (#270).
+    const answer = (await here.call("admin.ask", { summary: plan.summary, command: { type: "project.delete", projectId: plan.project.id } satisfies Command, grantMove: { to } })) as { token?: string };
+    token = answer.token;
+    if (!token) return { ok: false, lines: ["this machine's daemon is older than the move of the covey chat and gave no token. Update it, then ask again"] };
+    if (plan.busy) return deferred(req.to, plan, env, info.name, token);
   } else {
+    // Refused before anything is copied, and before the wait.
+    if (!token) return await refuse("covey admin chat move --finish needs the token that the reader's yes made");
+    try { await here.call("chat.moveToken", { token, to }); } catch (e) { return await refuse(said(e)); }
     const gone = await waitForIdle(here, plan.thread.id, wait);
     if (gone) return await tell(here, plan, req.to, gone);
   }
-  return await perform(here, info, target, env, connect, opened, req.to);
+  return await perform(here, info, target, env, connect, opened, req.to, token!);
 }
 
 /** Start the background step, and say what the chat does next. */
-function deferred(to: string, plan: ChatMovePlan, env: AdminEnv, from: string): LoopOutcome {
+function deferred(to: string, plan: ChatMovePlan, env: AdminEnv, from: string, token: string): LoopOutcome {
   if (!env.defer) return { ok: false, lines: [`the covey chat is working, and a move waits for the turn to end, which this command cannot do here. Ask again when the chat is idle`] };
-  env.defer(["admin", "chat", "move", "--to", to, "--finish"]);
+  env.defer(["admin", "chat", "move", "--to", to, "--finish", "--token", token]);
   return { ok: true, lines: [
     `The reader said yes. The covey chat moves from ${from} to ${to} when this turn ends.`,
     `End your turn now with one sentence that says so, and send nothing more: ${from}'s copy of this conversation is deleted once ${to} holds it.`,
@@ -105,7 +114,7 @@ async function waitForIdle(here: Rpc, threadId: string, w: ChatWait): Promise<st
 }
 
 /** The move, on connections that name no thread: the delete goes by the plain route. */
-async function perform(here: Rpc, info: MachineInfo, target: Reached, env: AdminEnv, connect: (url: string) => Promise<Rpc>, opened: Rpc[], to: string): Promise<LoopOutcome> {
+async function perform(here: Rpc, info: MachineInfo, target: Reached, env: AdminEnv, connect: (url: string) => Promise<Rpc>, opened: Rpc[], to: string, token: string): Promise<LoopOutcome> {
   const plain = await connect(`ws://127.0.0.1:${env.port}`);
   opened.push(plain);
   await plain.call("hello", { protocolVersion: PROTOCOL_VERSION, client: ADMIN_CLIENT });
@@ -114,7 +123,7 @@ async function perform(here: Rpc, info: MachineInfo, target: Reached, env: Admin
   if ("error" in plan) return await tell(here, undefined, to, plan.error, env);
   const call = (r: Rpc): ChatCall => ({ call: (m, p) => r.call(m, p) });
   try {
-    const moved = await moveChat(call(plain), call(target.rpc), plan, { from: info.name, to: target.name });
+    const moved = await moveChat(call(plain), call(target.rpc), plan, { from: info.name, to: target.name }, () => plain.call("chat.moveToken", { token, to: target.info.machineId, delete: true }));
     return { ok: true, lines: [`moved the covey chat from ${info.name} to ${target.name}, where it is ${moved.threadId.slice(0, 8)}, with ${moved.files} file${moved.files === 1 ? "" : "s"}`] };
   } catch (e) {
     return await tell(here, plan, to, said(e), env);

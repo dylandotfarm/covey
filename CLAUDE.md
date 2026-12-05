@@ -741,8 +741,18 @@
   `exportThread` and the plan both refuse a busy thread. So the reader's "move yourself to
   box" is a command that *defers*: it checks, asks the reader while the turn is live, and
   starts itself again detached (`--finish`, `AdminEnv.defer`) before it returns, so the
-  turn can end. The background step waits until the chat has been idle for two polls,
-  plans again, and moves. It holds no state, which is the reason it is not a field on the
+  turn can end. **`--finish` is not a way round the question**: the reader's yes is a one-time
+  token (`admin.ask` with `grantMove` returns it; the daemon keeps it in memory for
+  `CHAT_MOVE_TOKEN_MS`, for one chat thread and one target machine id), the command
+  passes it to the background step as `--token`, and the daemon checks it before the
+  delete. `--finish` with no token is refused at parse, and with a token the daemon
+  refuses by name — missing, unknown (never made, or the daemon restarted), used,
+  expired, or made for another target — before anything is copied
+  (`chat.moveToken`, check only). The delete itself is `chat.moveToken` with `delete`,
+  which uses the token up and deletes the chat project the token names; the token is
+  the gate, so that call needs no admin tier and no thread. The TUI has no token: its own
+  pick is the reader's yes, as its other deletes are. The background step waits until
+  the chat has been idle for two polls, plans again, and moves. It holds no state, which is the reason it is not a field on the
   thread row: no daemon dials a daemon, so the daemon could not do the work at the end of
   the turn anyway, and a process that dies leaves the chat whole with nothing copied. A
   failure goes to the chat as a message, because nobody reads the output. The step is expected to die at its last call: it carries the chat's `COVEY_THREAD_ID` and `CLAUDECODE=1`, so `thread.delete` stops it as a process the thread left running, after the move is complete and before it can print. That is why the new chat's "Moved here" note, and not the step's output, is the record. The TUI refuses

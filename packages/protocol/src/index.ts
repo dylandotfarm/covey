@@ -1269,6 +1269,12 @@ export const TIMER_MIN_MS = 60_000;
 export const TIMER_MAX_MS = 6 * 3_600_000;
 
 /**
+ * How long the reader's yes to a move of the covey chat stays good (#270). It
+ * covers the wait for the chat's turn to end (30 minutes at most) and the copy.
+ */
+export const CHAT_MOVE_TOKEN_MS = 45 * 60_000;
+
+/**
  * The timer a thread set on itself.
  *
  * An agent that starts work it cannot watch — a build, a deploy, a test run on
@@ -3487,7 +3493,26 @@ export interface RpcMethods {
    * resolves. Admin tier only, like `admin.command`, and refused with code
    * `denied` when the reader says no or nobody answers.
    */
-  "admin.ask": { params: { summary: string; command: Command }; result: { ok: true } };
+  "admin.ask": {
+    /**
+     * `grantMove` names the machine (`machineId`) the covey chat is to move to
+     * (#270). When the reader says yes, the answer carries a one-time `token`
+     * for that move, which `chat.moveToken` checks and uses.
+     */
+    params: { summary: string; command: Command; grantMove?: { to: MachineId } };
+    result: { ok: true; token?: string };
+  };
+  /**
+   * The reader's yes to a move of the covey chat, kept as a token (#270).
+   * `admin.ask` made it, for one chat thread and one target, and it expires
+   * after `CHAT_MOVE_TOKEN_MS`. Without `delete` the token is only checked, so
+   * the background step is refused before it copies anything. With `delete`
+   * the token is used up and the daemon deletes the chat project it names: the
+   * last step of the move. A token missing, unknown, used, expired or made
+   * for another target is refused by name. The token is the whole gate, so the
+   * call is not admin-only: the background step holds no admin tier.
+   */
+  "chat.moveToken": { params: { token: string; to: MachineId; delete?: boolean }; result: { ok: true } };
   /**
    * The extensions this machine holds (#248), with the state of each. Reads
    * the files, so `state` is true now and not as of the last save.

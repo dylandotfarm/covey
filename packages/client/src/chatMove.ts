@@ -114,7 +114,11 @@ export interface ChatMoved { threadId: string; files: number }
  * answered for it before this ran, and the daemon refuses a delete from the
  * chat's own connection.
  */
-export async function moveChat(src: ChatCall, dst: ChatCall, plan: ChatMovePlan, names: { from: string; to: string }): Promise<ChatMoved> {
+export async function moveChat(
+  src: ChatCall, dst: ChatCall, plan: ChatMovePlan, names: { from: string; to: string },
+  /** The last step. The terminal's own delete is the default; `covey admin` passes the daemon's token check. */
+  remove: () => Promise<unknown> = () => src.call("command", { type: "project.delete", projectId: plan.project.id, commandId: uuid() }),
+): Promise<ChatMoved> {
   const files = await readChatFiles(src, plan.thread.id);
   const exp = (await src.call("thread.export", { threadId: plan.thread.id })) as ThreadExport;
   // An import may make the chat's directory, which is quick; a clone is never part of it.
@@ -127,7 +131,7 @@ export async function moveChat(src: ChatCall, dst: ChatCall, plan: ChatMovePlan,
       await dst.call("chat.putFile", { threadId: landed.threadId, path, bytes: f.bytes });
     }
     left = ` ${names.to} holds the chat as ${landed.threadId.slice(0, 8)}, and ${names.from} still holds the first copy, because the delete did not go through.`;
-    await src.call("command", { type: "project.delete", projectId: plan.project.id, commandId: uuid() });
+    await remove();
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     throw new Error(`${why}.${left}`.replace("..", "."));

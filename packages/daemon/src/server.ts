@@ -383,7 +383,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.readThreadFile(p.threadId, String(p.path ?? ""), p.maxBytes === undefined ? undefined : Number(p.maxBytes));
       case "project.git":
         return engine.projectGit(p.projectId);
-      case "chat.open": case "admin.check": case "admin.command": case "admin.ask":
+      case "chat.open": case "chat.moveToken": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "forge.test": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
@@ -588,13 +588,16 @@ function importRpc(engine: Engine, p: { export: ThreadExport; projectId?: string
   return isChatProject(p.export?.project) ? engine.importChat(p.export) : engine.importThread(p.export, { projectId: p.projectId, url: p.url });
 }
 
-async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "admin.command" | "admin.ask", p: { command?: unknown; setup?: unknown; summary?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | "admin.check" | "admin.command" | "admin.ask", p: { token?: unknown; to?: unknown; delete?: unknown; command?: unknown; setup?: unknown; summary?: unknown; grantMove?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   if (method === "chat.open") return engine.openChat({ setup: p.setup === true });
+  // The token is the whole gate: the background step of a move holds no admin tier (#270).
+  if (method === "chat.moveToken") return engine.moveToken({ token: String(p.token ?? ""), to: String(p.to ?? ""), delete: p.delete === true });
   if (!c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
   if (method === "admin.check") return { ok: true };
   if (method === "admin.ask") {
-    await engine.adminAsk(c.callerThread, String(p.summary ?? ""), p.command, c.signal);
-    return { ok: true };
+    const grant = p.grantMove as { to?: unknown } | undefined;
+    const token = await engine.adminAsk(c.callerThread, String(p.summary ?? ""), p.command, c.signal, typeof grant?.to === "string" ? { to: grant.to } : undefined);
+    return { ok: true, ...(token ? { token } : {}) };
   }
   return { seq: await engine.adminCommand(p.command as Command, c.callerThread, c.signal) };
 }

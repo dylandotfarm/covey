@@ -6,7 +6,7 @@ import type {
   ShellSnapshot, ThreadSnapshot, AppBuild, MachineInfo, MachineResources, ThreadExport, PermissionMode, ShellEventBody, ThreadEventBody,
   ThreadOrigin, SecretEntry, SecretWrite, TerminalEvent, TerminalInfo, TerminalSignal, ApprovalItem,
 } from "@covey/protocol";
-import { COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
+import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
 import type { ClaudeInstall, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
@@ -268,6 +268,8 @@ export class Engine {
    *  end of the turn. Memory only: a daemon that restarts leaves the thread on
    *  the screen, which is the safe way for this to fail. */
   private archivePending = new Set<string>();
+  /** The reader's yes to a move of the chat, in memory: a restart makes the reader say it again (#270). */
+  private moveTokens = new Map<string, { threadId: string; projectId: string; to: string; expiresAt: number; used: boolean }>();
   /** Claude Code: the agent of every thread that names no other, and the
    *  one whose models and credentials the machine reports. */
   private readonly backend: AgentBackend;
@@ -859,13 +861,45 @@ export class Engine {
    * where the question goes, whichever machine holds the thing. Nothing is run
    * here — the answer is the whole of it.
    */
-  async adminAsk(caller: string, summary: string, input: unknown, signal?: AbortSignal): Promise<void> {
+  async adminAsk(caller: string, summary: string, input: unknown, signal?: AbortSignal, grantMove?: { to: string }): Promise<string | undefined> {
     const chat = this.db.getThread(caller);
     const p = chat ? this.db.getProject(chat.projectId) : null;
     if (!chat || !isChatProject(p)) throw new EngineError("forbidden", "a delete asks the reader first, in the covey chat's conversation, and this connection named no covey chat thread");
     if (typeof summary !== "string" || summary.trim() === "") throw new EngineError("bad_body", "admin.ask needs the sentence the approval shows");
     const answer = await this.askReader(chat.id, summary, input, signal);
     if (answer !== "allowed") throw new EngineError("denied", answer === "denied" ? `the reader said no: ${summary}` : `nobody answered: ${summary}`);
+    return grantMove ? this.mintMoveToken(chat.id, p!.id, grantMove.to) : undefined;
+  }
+
+  /** The reader's yes to a move of the chat, made once for one thread and one target (#270). */
+  private mintMoveToken(threadId: string, projectId: string, to: string): string {
+    const now = this.now();
+    for (const [k, v] of this.moveTokens) if (v.expiresAt < now) this.moveTokens.delete(k);
+    const token = randomBytes(32).toString("hex");
+    this.moveTokens.set(token, { threadId, projectId, to, expiresAt: now + CHAT_MOVE_TOKEN_MS, used: false });
+    return token;
+  }
+
+  /**
+   * `chat.moveToken`: check the token, and with `remove` use it and delete the
+   * chat project it names. Every refusal is by name. A used token stays on the
+   * map until it expires, so a second try is told it was used and not that it
+   * never existed.
+   */
+  async moveToken(p: { token: string; to: string; delete?: boolean }): Promise<{ ok: true }> {
+    const t = typeof p.token === "string" && p.token ? this.moveTokens.get(p.token) : undefined;
+    if (!p.token) throw new EngineError("denied", "a move of the covey chat needs the token the reader's yes made, and none was given");
+    if (!t) throw new EngineError("denied", "no such move token: it was never made, or this daemon restarted since. Ask the reader to approve the move again");
+    if (t.used) throw new EngineError("denied", "this move token was used already. Ask the reader to approve the move again");
+    if (t.expiresAt < this.now()) throw new EngineError("denied", "this move token has expired. Ask the reader to approve the move again");
+    if (t.to !== p.to) throw new EngineError("denied", "this move token is for another machine than the one named");
+    const thread = this.db.getThread(t.threadId);
+    if (!thread || thread.projectId !== t.projectId || !isChatProject(this.db.getProject(t.projectId))) throw new EngineError("not_found", "the covey chat this token is for is no longer here");
+    if (p.delete) {
+      t.used = true;
+      await this.dispatch({ type: "project.delete", projectId: t.projectId, commandId: randomUUID() }, CHAT_CLIENT, "");
+    }
+    return { ok: true };
   }
 
   // ---- extensions (#248) ----------------------------------------------------

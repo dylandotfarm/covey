@@ -73,7 +73,7 @@ export type AdminVerb =
   | { kind: "thread.delete"; thread: string }
   | { kind: "thread.move"; thread: string; to: string; project?: string }
   | { kind: "project.copy"; project: string; to: string }
-  | { kind: "chat.move"; to: string; finish?: boolean }
+  | { kind: "chat.move"; to: string; finish?: boolean; token?: string }
   | { kind: "model"; model: string | null; scope: AdminScope }
   | { kind: "secret"; key: string; value: string | null; scope: AdminScope };
 
@@ -120,7 +120,7 @@ Put --on <machine> on any of the others to act on that machine: covey admin --on
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey", "--finish"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -177,7 +177,7 @@ export function parseAdminArgs(
   const verb = parseVerb(read.words, read.flags, io);
   if ("error" in verb) return verb;
   if (read.flags.has("--to") && !["thread.move", "project.copy", "chat.move"].includes(verb.request.kind)) return { error: "--to belongs to covey admin thread move, project copy and chat move" };
-  if (read.flags.has("--finish") && verb.request.kind !== "chat.move") return { error: "--finish belongs to covey admin chat move" };
+  if ((read.flags.has("--finish") || read.flags.has("--token")) && verb.request.kind !== "chat.move") return { error: "--finish and --token belong to covey admin chat move" };
   const on = str(read.flags, "--on");
   if (on === undefined) return verb;
   if (verb.request.kind === "chat.move") return { error: "the covey chat moves from the machine it runs on, so covey admin chat move takes --to and no --on" };
@@ -207,7 +207,10 @@ function parseChat(verb: string | undefined, flags: Map<string, string | true>):
   if (verb !== "move") return { error: `covey admin chat takes move, and not ${verb ?? "nothing"}` };
   const to = str(flags, "--to");
   if (!to) return { error: "covey admin chat move needs --to <machine>" };
-  return { request: { kind: "chat.move", to, ...(flags.has("--finish") ? { finish: true } : {}) } };
+  const token = str(flags, "--token");
+  if (flags.has("--finish") && !token) return { error: "covey admin chat move --finish needs the --token that the reader's yes made. Run covey admin chat move --to <machine> and the reader is asked" };
+  if (token && !flags.has("--finish")) return { error: "--token belongs to --finish, the background step of covey admin chat move" };
+  return { request: { kind: "chat.move", to, ...(flags.has("--finish") ? { finish: true, token } : {}) } };
 }
 
 function parseProject(verb: string | undefined, a: string | undefined, b: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
