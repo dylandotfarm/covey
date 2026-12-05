@@ -385,7 +385,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "chat.moveToken": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "forge.test": case "events.list": case "rule.test": case "panel.list": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "extension.disable": case "extension.enable": case "forge.test": case "events.list": case "rule.test": case "panel.list": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe":
         return transcribeRpc(p);
@@ -622,7 +622,7 @@ function tellCurrent(engine: Engine, o: ServerOptions, send: (m: WireFromDaemon)
  * chat alone: the admin tier is the gate, and the reader is asked before an
  * approval or a removal. A client that names no thread is a person's own.
  */
-async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "extension.setOwner" | "forge.test" | "events.list" | "rule.test" | "panel.list", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "extension.setOwner" | "extension.disable" | "extension.enable" | "forge.test" | "events.list" | "rule.test" | "panel.list", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   // `forge.test` runs the reads of a preset and writes nothing: the socket is its gate.
   // The journal reads and never writes, and the socket is its whole gate, as it
   // is for `forge.test`: a client that may open a shell here may read it.
@@ -637,6 +637,8 @@ async function extensionRpc(engine: Engine, method: "extension.list" | "extensio
   if (c.callerThread && !c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
   if (method === "extension.put") return extensionPut(engine, p);
   if (method === "extension.setOwner") return engine.extensionSetOwner({ name, owner: readOwner((p as { owner?: unknown }).owner) });
+  if (method === "extension.disable") return engine.extensionDisable({ name });
+  if (method === "extension.enable") return engine.extensionEnable({ name }, c.callerThread, c.signal);
   if (method === "extension.save") {
     if (p.rev !== null && p.rev !== undefined && typeof p.rev !== "number") throw new EngineError("bad_request", "extension.save takes the rev that was read, or null");
     return engine.extensionSave({ name, scope: p.scope, rev: typeof p.rev === "number" ? p.rev : null });

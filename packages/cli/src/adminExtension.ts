@@ -59,7 +59,7 @@ export type ExtensionVerb =
   | { kind: "extension"; action: "list" }
   | { kind: "extension"; action: "fleet" }
   | { kind: "extension"; action: "save"; name: string; scope: ExtensionScopeArg; rev?: number }
-  | { kind: "extension"; action: "approve" | "remove" | "put" | "sync"; name: string; from?: string; owner?: string }
+  | { kind: "extension"; action: "approve" | "remove" | "put" | "sync" | "disable" | "enable"; name: string; from?: string; owner?: string }
   | { kind: "extension"; action: "owner"; name: string; to: string };
 
 export const EXTENSION_USAGE = `  covey admin extension list
@@ -70,6 +70,11 @@ export const EXTENSION_USAGE = `  covey admin extension list
                              another rev refuses. A change of files or scope needs approval again.
   covey admin extension approve <name>
                              asks the reader first; a changed file suspends the extension
+  covey admin extension disable <name>
+                             switch an approved extension off. It runs nothing, and its files,
+                             rev and approval are kept. It asks nobody.
+  covey admin extension enable <name>
+                             switch it on again at the hash the reader approved. It asks the reader
   covey admin extension approve <name> --on <machine>[,<machine>…]
                              asks the reader once, here, and sends the hash to each machine.
                              A machine whose files hash differently refuses, and is named.
@@ -96,8 +101,8 @@ export function parseExtension(
   action: string | undefined, name: string | undefined, flags: Map<string, string | true>,
 ): { request: ExtensionVerb } | { error: string } {
   if (action === "list" && name === undefined) return { request: { kind: "extension", action: "list" } };
-  const verbs = ["save", "approve", "remove", "put", "sync", "owner"];
-  if (action === undefined || !verbs.includes(action)) return { error: "covey admin extension takes list, save, approve, remove, put, sync or owner" };
+  const verbs = ["save", "approve", "remove", "put", "sync", "owner", "disable", "enable"];
+  if (action === undefined || !verbs.includes(action)) return { error: "covey admin extension takes list, save, approve, remove, put, sync, owner, disable or enable" };
   if (!name) return { error: `covey admin extension ${action} needs the name of an extension` };
   const owner = flags.get("--owner");
   if (owner !== undefined && (action !== "put" || typeof owner !== "string")) return { error: "--owner <machine> belongs to extension put: the machine that runs the sources" };
@@ -109,7 +114,7 @@ export function parseExtension(
   const from = flags.get("--from");
   if (from !== undefined && (action !== "put" && action !== "sync" || typeof from !== "string")) return { error: "--from <machine> belongs to extension put and extension sync" };
   if (action === "put" || action === "sync") return { request: { kind: "extension", action, name, ...(typeof from === "string" ? { from } : {}), ...(typeof owner === "string" ? { owner } : {}) } };
-  if (action !== "save") return { request: { kind: "extension", action: action as "approve" | "remove", name } };
+  if (action !== "save") return { request: { kind: "extension", action: action as "approve" | "remove" | "disable" | "enable", name } };
   const scope = scopeArg(flags);
   if ("error" in scope) return scope;
   const rev = flags.get("--rev");
@@ -185,6 +190,10 @@ export async function runExtension(request: ExtensionVerb, rpc: Rpc, fleet?: Ext
   const held = extensions.find((e) => e.name === request.name);
   if (request.action === "save") return save(request, held, rpc);
   if (!held) return { ok: false, lines: [`this machine holds no extension named ${request.name}; save it first`] };
+  if (request.action === "disable" || request.action === "enable") {
+    const done = (await rpc.call(`extension.${request.action}`, { name: held.name })) as ExtensionInfo;
+    return { ok: true, lines: [`${done.name} is ${done.state}${done.reason && done.state !== "approved" ? ` (${done.reason})` : ""}`] };
+  }
   if (request.action === "remove") {
     await rpc.call("extension.remove", { name: held.name, rev: held.rev });
     return { ok: true, lines: [`removed ${held.name}`] };
@@ -234,6 +243,7 @@ async function onMachines(request: Exclude<ExtensionVerb, { action: "list" } | {
   if (lower.includes(fleet.here.toLowerCase())) return { ok: false, lines: [`${fleet.here} is this machine; --on names the machines the files go to`] };
   const targets = await fleet.reach(names);
   if (request.action === "save" || request.action === "remove") return { ok: false, lines: [`covey admin extension ${request.action} acts on this machine; use put or sync to bring another machine up to date`] };
+  if (request.action === "disable" || request.action === "enable") return { ok: false, lines: [`covey admin extension ${request.action} acts on this machine: the switch is each machine's own, and put and sync never send it`] };
   const from = "from" in request && request.from ? await fleet.reach([request.from]) : null;
   if (from && !from.reached.length) return { ok: false, lines: from.errors };
   const source = from ? from.reached[0]!.rpc : here;

@@ -210,3 +210,19 @@ test("a panel is a line in the list and a sentence in the question the reader an
   assert.match(renderExtensions([e]).join("\n"), /panel files \(sidebar\) every 5m, runs on box: failed: the folder is locked/);
   assert.match(approvalQuestion(e, ["box"]), /it runs the panel files every 5m on box only, with its secrets, and shows the rows they print to every client of the scope; no code of it runs in a client/);
 });
+
+test("disable and enable parse, call the daemon once, and say the state", async () => {
+  assert.deepEqual(parseAdminArgs(["admin", "extension", "disable", "t"]), { request: { kind: "extension", action: "disable", name: "t" } });
+  assert.deepEqual(parseAdminArgs(["admin", "extension", "enable", "t"]), { request: { kind: "extension", action: "enable", name: "t" } });
+  assert.match((parseAdminArgs(["admin", "extension", "enable"]) as { error: string }).error, /needs the name/);
+  const calls: [string, unknown][] = [];
+  const rpc = { call: async (m: string, p: unknown) => { calls.push([m, p]); return m === "extension.list" ? { extensions: [info({ state: "approved", approvedHash: "h" })] } : info({ state: "disabled", reason: "switched off on box" }); } } as unknown as Rpc;
+  const out = await runExtension({ kind: "extension", action: "disable", name: "t" }, rpc);
+  assert.deepEqual(calls.at(-1), ["extension.disable", { name: "t" }]);
+  assert.deepEqual(out.lines, ["t is disabled (switched off on box)"]);
+  assert.match(renderExtensions([info({ state: "disabled", reason: "switched off on box" })])[0]!, /disabled \(switched off on box\)/);
+  const fleet = { here: "a", reach: async () => ({ reached: [], errors: [] }), all: async () => ({ reached: [], missed: [] }) } as ExtensionFleet;
+  const far = await runExtension({ kind: "extension", action: "disable", name: "t" }, rpc, fleet, "box");
+  assert.equal(far.ok, false);
+  assert.match(far.lines[0]!, /acts on this machine/);
+});

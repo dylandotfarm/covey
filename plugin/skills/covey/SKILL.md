@@ -539,6 +539,8 @@ covey admin secret unset <NAME> --project P | --thread T | --machine
 covey admin extension list               the extensions on this machine: scope, rev, state
 covey admin extension save <name> --covey | --fleet <name> | --project P [--rev N]
 covey admin extension approve|remove <name>   asks the reader first
+covey admin extension disable <name>     switch an approved extension off; it keeps its files and approval
+covey admin extension enable <name>      switch it on again at the approved hash; asks the reader first
 covey admin extension put <name> --on M[,N] [--from S]
                                          copy the files, scope and rev to other machines; approves nothing
 covey admin extension approve <name> --on M[,N]
@@ -626,6 +628,21 @@ The rules:
   suspends it, and the thread's note names the file: save again if you meant the change,
   and ask for approval again. Never write an extension into a repository: covey reads
   none from one.
+- **Read the sample before you write an extension.** `examples/extensions/box-status/` in
+  the covey checkout (and on GitHub, in the covey repository) is a complete panel: a
+  manifest, one command that prints every kind of row and every tone, a failure switch,
+  and a README that lists the rules. Read its three files first and copy its shape. It is
+  **off**: covey runs nothing from the checkout. To switch it on for the reader, copy the
+  directory to `$COVEY_HOME/extensions/` (`~/.covey/extensions/` when `COVEY_HOME` is
+  unset), then `covey admin extension save box-status --covey` and `covey admin extension
+  approve box-status`, which asks the reader. Do not edit the files in the checkout.
+- **An extension can be switched off without being removed.** `covey admin extension
+  disable <name>` keeps the files, the rev and the approval, and the extension runs
+  nothing: no skill, rule, source, panel, forge preset or secret reaches anything. The
+  list says `disabled`. `enable` asks the reader and brings it back at the same hash; a
+  file that changed meanwhile makes it `suspended` instead, never approved. The switch
+  is each machine's own: `put` and `sync` do not send it. Prefer `disable` to `remove`
+  when the reader says "turn it off for now".
 - **An extension on more than one machine.** Write and save it on this machine, run
   `covey admin extension put <name> --on box`, then `covey admin extension approve <name>
   --on box`: the reader is asked once, and a machine whose files differ refuses and is named.

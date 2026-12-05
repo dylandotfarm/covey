@@ -61,6 +61,8 @@ export interface ExtensionRecord {
   approvedScope: ExtensionScope | null;
   updatedAt: string;
   approvedAt: string | null;
+  /** Set when a person switched the extension off. The approval above is kept, so enabling needs no new hash. */
+  disabledAt?: string;
   /** The machine that runs this extension's sources (#248, step 5). Every machine of the scope holds the same one. */
   owner?: ExtensionOwner;
 }
@@ -303,6 +305,7 @@ export class Extensions {
 
   private stateOf(r: ExtensionRecord, read: ExtensionFiles, missing: string[]): [ExtensionState, string?] {
     if (!r.approvedHash) return ["unapproved"];
+    if (r.disabledAt) return ["disabled", `switched off on ${this.machineName()}; covey admin extension enable ${r.name} brings it back`];
     if (r.approvedHash === read.hash && sameScope(r.approvedScope, r.scope)) {
       // It does not run with an empty value: a secret its manifest names and
       // this machine does not hold suspends it here, and only here.
@@ -404,6 +407,25 @@ export class Extensions {
       const { info, read } = this.inspect(r);
       this.checkApproval(info, hash, rev);
       this.db.putExtension({ ...r, approvedHash: hash, approvedFiles: read!.perFile, approvedScope: r.scope, approvedAt: now, updatedAt: now });
+      for (const k of this.told.keys()) if (k.endsWith(`:${name}`)) this.told.delete(k);
+      return this.get(name);
+    });
+  }
+
+  /**
+   * Switch an approved extension off, or on again. Both keep the files, the
+   * scope, the rev and the approval, so neither is an edit: the rev does not
+   * move and the hash stays what a person approved. The switch belongs to this
+   * machine and is never sent with `put`.
+   */
+  setEnabled(name: string, enabled: boolean, now: string): ExtensionInfo {
+    return this.db.transaction(() => {
+      const r = this.db.getExtension(name);
+      if (!r) throw new EngineError("not_found", `this machine holds no extension named ${name}`);
+      if (!r.approvedHash) throw new EngineError("bad_request", `${name} is not approved, so it runs nothing and there is nothing to ${enabled ? "enable" : "disable"}`);
+      if (enabled === !r.disabledAt) throw new EngineError("conflict", `${name} is already ${enabled ? "enabled" : "disabled"}`);
+      const { disabledAt: _off, ...rest } = r;
+      this.db.putExtension(enabled ? { ...rest, updatedAt: now } : { ...rest, disabledAt: now, updatedAt: now });
       for (const k of this.told.keys()) if (k.endsWith(`:${name}`)) this.told.delete(k);
       return this.get(name);
     });

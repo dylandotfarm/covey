@@ -27,7 +27,8 @@ const scopeKey = (s: ExtensionScope) => (s.kind === "covey" ? "covey" : s.kind =
  * The notes for one machine, given every machine of its fleet. "rules at rev
  * 3, the fleet is at rev 5" for a machine behind; "waiting for approval on
  * <machine>" for a machine that holds the newest files but has not approved
- * them while another has. A machine that holds the newest rev is silent.
+ * them while another has; "<name> is switched off on <machine>" for one a
+ * person disabled, which keeps its approval and runs nothing. A machine that holds the newest rev is silent.
  */
 export function extensionNotes(machine: string, fleet: MachineExtensions[]): string[] {
   const mine = fleet.find((m) => m.machine === machine);
@@ -38,6 +39,7 @@ export function extensionNotes(machine: string, fleet: MachineExtensions[]): str
     const newest = Math.max(...same.map((x) => x.rev));
     if (e.rev < newest) { notes.push(`${e.name} at rev ${e.rev}, the fleet is at rev ${newest}`); continue; }
     const approvedElsewhere = fleet.some((m) => m.machine !== machine && m.extensions.some((x) => x.name === e.name && x.hash === e.hash && x.state === "approved"));
+    if (e.state === "disabled") { notes.push(`${e.name} is switched off on ${machine}`); continue; }
     if (e.state !== "approved" && approvedElsewhere) notes.push(`${e.name} is waiting for approval on ${machine}`);
   }
   notes.push(...sourceNotes(mine, fleet));
