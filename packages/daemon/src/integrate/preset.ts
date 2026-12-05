@@ -63,7 +63,8 @@ export async function callVerb<V extends VerbName>(
   if (!argv) throw new VerbFailed(verb, preset.name, `this forge has no \`${verb}\``);
   let res: CommandResult;
   try {
-    res = await run({ argv, cwd, stdin: JSON.stringify({ verb, ...input }), env: preset.env });
+    const timeoutMs = (VERBS[verb] as { timeoutMs?: number }).timeoutMs;
+    res = await run({ argv, cwd, stdin: JSON.stringify({ verb, ...input }), env: preset.env, ...(timeoutMs ? { timeoutMs } : {}) });
   } catch (e) {
     throw new VerbFailed(verb, preset.name, e instanceof CommandFailed ? e.message : String((e as Error)?.message ?? e));
   }

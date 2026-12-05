@@ -145,3 +145,17 @@ test("a preset that may not run fails every verb with its own sentence", async (
   await assert.rejects(presetForge({ cwd: "." }, refused, f.run).pullRequest("b"), /mine is suspended: forge\/x\.mjs changed/);
   assert.equal(f.calls.length, 0);
 });
+
+test("the upload runs with its own long limit, and a read keeps the runner's own", async () => {
+  const limits: Record<string, number | undefined> = {};
+  const run: RunCommand = async (spec) => {
+    const { verb } = JSON.parse(spec.stdin) as { verb: string };
+    limits[verb] = spec.timeoutMs;
+    return { stdout: verb === "upload" ? '{"url":"https://github.com/user-attachments/assets/1"}' : "null", ms: 1 };
+  };
+  const forge = presetForge({ cwd: ".", allowAttach: true }, fake({}).preset, run);
+  await forge.uploadAttachment!({ name: "a.mp4", contentType: "video/mp4", bytes: Buffer.from("x") });
+  await forge.pullRequest("b");
+  assert.ok(limits.upload! >= 5 * 60_000);
+  assert.equal(limits.pullRequest, undefined);
+});

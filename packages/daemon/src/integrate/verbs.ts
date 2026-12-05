@@ -79,10 +79,15 @@ export interface VerbSpec<T = unknown> {
   /** Said in `covey forge`, so a person knows what the verb takes. */
   takes: string;
   answer: Schema<T>;
+  /** A limit longer than the runner's own, for a verb that moves bytes. */
+  timeoutMs?: number;
 }
 
 const read = <T>(takes: string, answer: Schema<T>): VerbSpec<T> => ({ mode: "read", takes, answer });
-const write = <T>(takes: string, answer: Schema<T>): VerbSpec<T> => ({ mode: "write", takes, answer });
+const write = <T>(takes: string, answer: Schema<T>, timeoutMs?: number): VerbSpec<T> => ({ mode: "write", takes, answer, ...(timeoutMs ? { timeoutMs } : {}) });
+
+/** The upload moves a video of up to 100 MB inside the command, so it gets minutes and not seconds. */
+export const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * Every verb. The answer of a read that may find nothing is nullable, and a
@@ -104,7 +109,7 @@ export const VERBS = {
   pullRequestItem: read("number", nullable(pullRequestItem)),
   merge: write("number, method", done),
   createPullRequest: write("branch, base, title, body, draft", shape<{ number: number; url: string }>({ number: int, url: str })),
-  upload: write("path, name, contentType", upload),
+  upload: write("path, name, contentType", upload, UPLOAD_TIMEOUT_MS),
   comment: write("number, kind, body", urlOnly),
   review: write("number, event, body", done),
   close: write("number, kind", done),
