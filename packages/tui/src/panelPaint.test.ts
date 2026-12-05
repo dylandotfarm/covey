@@ -137,7 +137,7 @@ test("a panel that changes after the client mounted is repainted: the machine's 
   const store = storeWith([m]);
   const p = await paint(store);
   try {
-    p.rowOf("waiting for its first run");
+    p.rowOf("waiting for its run");
     m.panels = [view()];
     (store as unknown as { touch(): void }).touch();
     await new Promise((r) => setTimeout(r, 300));

@@ -224,3 +224,38 @@ test("a rule may refresh only a panel its own extension holds; save refuses it b
   t.after(s.cleanup);
   assert.throws(() => s.save(), /the rule bad refreshes the panel nope, and this extension has the panels files/);
 });
+
+test("files approved inside the interval run at once: an answer of other code is not this panel's", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.install();
+  s.drop("a.txt");
+  await s.tick();
+  assert.equal(s.view().state, "ok");
+  const first = texts(s.view());
+  // The interval is an hour. The reader edits the script and approves the new hash a minute later.
+  writeFileSync(join(s.dir, "extensions", "files", "panel.sh"), PANEL_SH.replace("has files", "some files"));
+  const saved = s.save();
+  assert.equal(s.view().state, "stopped", "unapproved files run nothing");
+  await s.engine.extensionApprove({ name: "files", hash: saved.hash!, rev: saved.rev }, "");
+  assert.equal(s.view().state, "waiting", "the old answer is not shown as ok under new code");
+  assert.equal(s.view().rows.length, 3, "and its rows stay under the word waiting");
+  await s.tick(61_000);
+  assert.equal(s.view().state, "ok");
+  assert.equal(texts(s.view())[2], "some files");
+  assert.notDeepEqual(texts(s.view()), first);
+});
+
+test("a panel that hangs does not hold back the others", async (t) => {
+  const s = setup({ panels: [
+    { id: "slow", place: "sidebar", run: ["sh", "-c", "sleep 5"], every: "1m", timeout: "1s" },
+    { id: "files", place: "sidebar", run: ["sh", "-c", `echo '{"rows":[{"kind":"text","text":"fast"}]}'`], every: "1m" },
+  ] });
+  t.after(s.cleanup);
+  await s.install();
+  const started = Date.now();
+  await s.tick();
+  assert.ok(Date.now() - started < 4000);
+  assert.deepEqual(texts(s.view()), ["fast"]);
+  assert.match(s.engine.panelViews().find((p) => p.id === "slow")!.reason!, /did not finish in 1 seconds/);
+});

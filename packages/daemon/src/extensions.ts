@@ -261,7 +261,7 @@ export class Extensions {
     const held = new Set(this.db.secretKeys("machine", ""));
     const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
     const [state, reason] = this.stateOf(r, read, missingSecrets);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}), ...(manifest.panels.length ? { panels: this.panelViews(r, manifest.panels, state, reason) } : {}) } };
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}), ...(manifest.panels.length ? { panels: this.panelViews(r, manifest.panels, state, reason, read.hash) } : {}) } };
   }
 
   /**
@@ -269,7 +269,7 @@ export class Extensions {
    * machine that is not the owner holds no answer and says where the panel
    * runs; a panel that fails keeps its last good rows and says why (#132).
    */
-  private panelViews(r: ExtensionRecord, defs: PanelDef[], state: ExtensionState, reason: string | undefined): PanelView[] {
+  private panelViews(r: ExtensionRecord, defs: PanelDef[], state: ExtensionState, reason: string | undefined, hash: string): PanelView[] {
     const owner = r.owner ?? this.here();
     const runsHere = owner.id === this.machineId();
     return defs.map((d) => {
@@ -277,6 +277,8 @@ export class Extensions {
       const base = { extension: r.name, id: d.id, place: d.place, title: d.title, scope: r.scope, fleet: this.fleet(), owner: { id: owner.id, name: owner.name }, runsHere, every: d.every, rows: st?.answer?.rows ?? [], ...(st?.answer?.title ? { title: st.answer.title } : {}), ...(st?.at ? { at: st.at } : {}), ...(st?.lastRunAt ? { lastRunAt: st.lastRunAt } : {}) };
       if (!runsHere) return { ...base, state: "elsewhere" as const, reason: `runs on ${owner.name}` };
       if (state !== "approved") return { ...base, state: "stopped" as const, reason: `${r.name} is ${state}${reason ? `: ${reason}` : ""}, so the panel does not run` };
+      // An answer of other files is not this panel's: it waits for its run, and the old rows stay under it.
+      if (st && st.hash !== hash) return { ...base, state: "waiting" as const };
       if (st?.lastError) return { ...base, state: "failed" as const, reason: st.lastError };
       return { ...base, state: st?.at ? "ok" as const : "waiting" as const };
     });

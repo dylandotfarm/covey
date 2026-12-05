@@ -151,7 +151,7 @@ export function renderExtensions(list: ExtensionInfo[]): string[] {
 export function renderSources(e: ExtensionInfo): string[] {
   return (e.sources ?? []).map((s) => {
     const last = s.lastRunAt ? `, last run ${s.lastRunAt}${s.lastEvents !== undefined ? ` made ${s.lastEvents} event${s.lastEvents === 1 ? "" : "s"}` : ""}` : "";
-    const status = s.state === "elsewhere" || s.state === "stopped" || s.state === "failed" ? `${s.state}: ${s.reason}` : s.state === "waiting" ? "waiting for its first run" : "ok";
+    const status = s.state === "elsewhere" || s.state === "stopped" || s.state === "failed" ? `${s.state}: ${s.reason}` : s.state === "waiting" ? "waiting for its run" : "ok";
     return `      source ${s.id} every ${s.every}${s.backfill ? ", backfill" : ""}, runs on ${s.runsOn}: ${status}${last}${s.notice ? `. Last action: ${s.notice}` : ""}`;
   });
 }
@@ -159,7 +159,7 @@ export function renderSources(e: ExtensionInfo): string[] {
 /** One line for each panel (#249): where it runs, how its last run went, and the reason when it did not go well. */
 export function renderPanels(e: ExtensionInfo): string[] {
   return (e.panels ?? []).map((p) => {
-    const status = p.state === "ok" ? "ok" : p.state === "waiting" ? "waiting for its first run" : `${p.state}: ${p.reason ?? ""}`;
+    const status = p.state === "ok" ? "ok" : p.state === "waiting" ? "waiting for its run" : `${p.state}: ${p.reason ?? ""}`;
     return `      panel ${p.id} (${p.place}) every ${p.every}, runs on ${p.owner.name}: ${status}${p.at ? `, answer of ${p.at}` : ""}`;
   });
 }

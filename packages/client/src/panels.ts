@@ -76,7 +76,7 @@ function noticeOf(v: PanelView, ownerAway: boolean): string | undefined {
   if (v.state === "elsewhere") return `runs on ${v.owner.name}${ownerAway ? `, ${PANEL_AWAY}` : ""}`;
   if (v.state === "failed") return v.reason ?? "its last run failed";
   if (v.state === "stopped") return v.reason ?? "it does not run";
-  if (v.state === "waiting") return "waiting for its first run";
+  if (v.state === "waiting") return "waiting for its run";
   return undefined;
 }
 

@@ -32,6 +32,8 @@ import { redactDeep, redactor } from "./redact.js";
 export interface PanelStored {
   /** The last good answer. */
   answer?: PanelAnswer;
+  /** The hash of the files that made `answer` or `lastError`. An answer of other files is not this panel's: it is due at once and shown as waiting. */
+  hash?: string;
   /** When it was made. */
   at?: string;
   /** The last attempt, good or bad. A failed panel waits its interval like a good one. */
@@ -62,20 +64,19 @@ export class PanelRunner {
 
   /** Run every panel of this machine that is due. Returns `<extension>/<panel>` for each one it ran. */
   async tick(): Promise<string[]> {
-    const ran: string[] = [];
+    const due: { name: string; id: string }[] = [];
     for (const owned of this.host.extensions.ownedPanels()) {
-      for (const def of owned.panels) {
-        if (!this.due(owned.name, def)) continue;
-        await this.run(owned.name, def.id);
-        ran.push(`${owned.name}/${def.id}`);
-      }
+      for (const def of owned.panels) if (this.due(owned.name, owned.hash, def)) due.push({ name: owned.name, id: def.id });
     }
-    return ran;
+    // At once and together: a panel that hangs until its time limit must not hold back the others, or the sources behind them.
+    await Promise.all(due.map((d) => this.run(d.name, d.id)));
+    return due.map((d) => `${d.name}/${d.id}`);
   }
 
-  private due(ext: string, def: PanelDef): boolean {
-    const last = this.host.db.getPanelState(ext, def.id)?.lastRunAt;
-    return !last || Date.parse(last) + def.everyMs <= this.host.now();
+  private due(ext: string, hash: string, def: PanelDef): boolean {
+    const st = this.host.db.getPanelState(ext, def.id);
+    if (!st?.lastRunAt || st.hash !== hash) return true;
+    return Date.parse(st.lastRunAt) + def.everyMs <= this.host.now();
   }
 
   /** A rule's `refresh`: run the panel now. On a machine that is not the owner it runs nothing and says where it runs. */
@@ -114,7 +115,7 @@ export class PanelRunner {
     const was = db.getPanelState(ext, id) ?? {};
     let scrub = (s: string) => s;
     const fail = (why: string) => {
-      db.putPanelState(ext, id, { ...was, lastRunAt: at, lastError: scrub(why) });
+      db.putPanelState(ext, id, { ...was, hash: owned.hash, lastRunAt: at, lastError: scrub(why) });
       if (was.lastError !== scrub(why)) this.host.log(`panel ${ext}/${id} failed: ${scrub(why)}`);
       this.host.changed();
     };
@@ -129,7 +130,7 @@ export class PanelRunner {
       const printed = readPanelOutput(out.stdout);
       if ("error" in printed) return fail(`${ext}/${id}: ${printed.error}`);
       const answer = redactDeep(printed, scrub);
-      db.putPanelState(ext, id, { answer, at, lastRunAt: at });
+      db.putPanelState(ext, id, { answer, hash: owned.hash, at, lastRunAt: at });
       this.host.changed();
     } catch (e: unknown) {
       fail(e instanceof Error ? e.message : String(e));
