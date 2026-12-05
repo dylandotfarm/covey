@@ -63,3 +63,7 @@ test("a time limit reads seconds and minutes", () => {
   assert.equal(timeoutMs("2h"), null);
   assert.equal(timeoutMs(30), null);
 });
+
+test("a config rule cannot be exclusive, which would drop the rules the review gate needs", () => {
+  assert.match(err(readRules({ rules: [{ id: "x", on: "pr.opened", do: ["note"], exclusive: true }] }, files())), /exclusive/);
+});

@@ -19,6 +19,9 @@ import { ACTION_NAMES, DEFAULT_RULES, type ActionName, type Rule, type RuleActio
 export const RUN_MAX_TIMEOUT_MS = 10 * 60_000;
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
+/** A refusal. `gate` is set when the rule is one the review gate needs. */
+export interface RuleError { error: string; gate?: true }
+
 /** A rule as written in a file, before it is read into a `Rule`. */
 export type RawRule = Record<string, unknown>;
 
@@ -55,17 +58,19 @@ function readAction(rule: string, a: unknown, files: Map<string, Buffer>): RuleA
   return out;
 }
 
-function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, string>): Rule | { error: string } {
+function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, string>): Rule | RuleError {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "a rule is one object" };
   const o = raw as RawRule;
   if (typeof o.id !== "string" || !ID.test(o.id)) return { error: `a rule needs an "id" of lowercase letters, digits, dots, dashes and underscores, not ${JSON.stringify(o.id)}` };
   const id = o.id;
   const why = locked.get(id);
-  if (why) return { error: `the review gate needs ${id}: ${why}. An extension cannot switch it off or replace it` };
+  if (why) return { gate: true, error: `the review gate needs ${id}: ${why}. An extension cannot switch it off or replace it` };
   if (o.off === true) {
     if (Object.keys(o).some((k) => k !== "id" && k !== "off")) return { error: `the rule ${id} is switched off and says more than that; give "off" alone` };
     return { id, on: [], do: [], off: true };
   }
+  // `exclusive` drops the actions of every rule that is not exclusive, locked ones too, so a config rule never has it.
+  if (o.exclusive !== undefined) return { error: `the rule ${id} says "exclusive", which only covey's own rules may: it would drop the actions of the rules the review gate needs` };
   if (o.off !== undefined && o.off !== false) return { error: `"off" of the rule ${id} is true or false` };
   const kinds = Array.isArray(o.on) ? o.on : [o.on];
   if (kinds.length === 0 || kinds.some((k) => !(COVEY_EVENT_KINDS as readonly unknown[]).includes(k))) return { error: `the rule ${id} needs "on": an event kind, or a list of them (${COVEY_EVENT_KINDS.join(", ")})` };
@@ -88,7 +93,7 @@ function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, s
     if (typeof r === "object" && "error" in r) return r;
     acts.push(r);
   }
-  return { id, on: (Array.isArray(o.on) ? o.on : [o.on]) as CoveyEventKind[], ...(Object.keys(match).length ? { match } : {}), do: acts, ...(o.exclusive === true ? { exclusive: true } : {}) };
+  return { id, on: (Array.isArray(o.on) ? o.on : [o.on]) as CoveyEventKind[], ...(Object.keys(match).length ? { match } : {}), do: acts };
 }
 
 /**
@@ -96,7 +101,7 @@ function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, s
  * file `rules.json` (a list, or an object with `rules`). A bad rule gives the
  * reason; so does an id written twice.
  */
-export function readRules(manifest: Record<string, unknown>, files: Map<string, Buffer>): Rule[] | { error: string } {
+export function readRules(manifest: Record<string, unknown>, files: Map<string, Buffer>): Rule[] | RuleError {
   const raws: unknown[] = [];
   if (manifest.rules !== undefined) {
     if (!Array.isArray(manifest.rules)) return { error: `"rules" in the manifest must be a list of rules` };

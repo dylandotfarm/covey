@@ -253,10 +253,6 @@ export class Db {
     this.sql.prepare("DELETE FROM events WHERE seq <= COALESCE((SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?), 0)").run(cap);
   }
   /**
-   * An action that was `started` when the daemon stopped did not finish, and
-   * covey does not know how far it got. It is marked, and never run again.
-   */
-  /**
    * Mark what a restart cut short. Returns the count of rows, and each `run`
    * action among them, because a command may have run in part and the reader
    * is told.

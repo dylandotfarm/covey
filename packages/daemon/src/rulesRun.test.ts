@@ -206,3 +206,18 @@ test("an action runs at most once: a restart marks it interrupted, says so, and 
   assert.ok(notes.some((n) => /restarted while the rule timer\.log was running run \.\/log\.sh/.test(n)), notes.join("\n"));
 });
 
+
+test("two rules that want a turn make one turn through the whole bus, and an exclusive config rule is refused", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.write("two", { rules: [{ id: "timer.also", on: "timer.fired", do: ["turn"] }] });
+  await s.install("two", { kind: "project", pool: s.poolA });
+  const turns: string[] = [];
+  const shared = { turn: () => { turns.push("turn"); return null; } };
+  await s.engine.events.emit([{ kind: "timer.fired", thread: "ta", data: { round: 1, note: null } }], { shared });
+  assert.equal(turns.length, 1, "timer.turn and timer.also are one turn");
+  const row = s.db.listEvents({ thread: "ta", kind: "timer.fired" })[0]!;
+  assert.deepEqual(row.actions.map((a) => a.action), ["turn"]);
+  s.write("excl", { rules: [{ id: "x", on: "pr.opened", do: ["note"], exclusive: true }] });
+  assert.throws(() => s.engine.extensionSave({ name: "excl", scope: { kind: "covey" }, rev: null }), (e: EngineError) => /exclusive/.test(e.message));
+});

@@ -112,6 +112,8 @@ export interface PlannedAction {
   action: ActionName | "run";
   /** What `ran` remembers: `rule/action`, or `rule/run:N` for the Nth action of a rule. */
   key: string;
+  /** Every key this act stands for: a turn that joined two rules is both, and both are run once it has run. */
+  keys: string[];
   /** What a reader is told: `turn`, or `run ./mail.py`. */
   label: string;
   events: CoveyEvent[];
@@ -140,12 +142,12 @@ export function planBatch(rules: readonly Rule[], batch: readonly CoveyEvent[], 
       // An exclusive match drops what is yet to run in rules that are not exclusive.
       if (exclusive && !h.rule.exclusive) return;
       const p: PlannedAction = typeof act === "string"
-        ? { rule: h.rule.id, action: act, key, label: act, events: h.events }
-        : { rule: h.rule.id, action: "run", key, label: `run ${act.run.join(" ")}`, events: h.events, run: act, ...(h.rule.source ? { source: h.rule.source } : {}) };
+        ? { rule: h.rule.id, action: act, key, keys: [key], label: act, events: h.events }
+        : { rule: h.rule.id, action: "run", key, keys: [key], label: `run ${act.run.join(" ")}`, events: h.events, run: act, ...(h.rule.source ? { source: h.rule.source } : {}) };
       // One batch is one turn, whichever rule asked: a second rule that wants
       // a turn adds its events to the first one's.
       const twin = p.action === "turn" ? planned.find((q) => q.action === "turn") : undefined;
-      if (twin) twin.events = [...twin.events, ...p.events.filter((e) => !twin.events.includes(e))];
+      if (twin) { twin.events = [...twin.events, ...p.events.filter((e) => !twin.events.includes(e))]; twin.keys.push(key); }
       else planned.push(p);
     });
   }

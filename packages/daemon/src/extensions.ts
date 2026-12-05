@@ -386,7 +386,7 @@ export class Extensions {
     // The rules in a bundle are read the way a save reads them, so an edit that
     // switches off a rule the review gate needs is refused here by name too.
     const manifest = readManifest(name, files.files);
-    if ("error" in manifest && /review gate/.test(manifest.error)) throw new EngineError("bad_request", manifest.error);
+    if ("error" in manifest && "gate" in manifest) throw new EngineError("bad_request", manifest.error);
     if (files.hash !== bundle.hash) throw new EngineError("conflict", `the files of ${name} hash to ${files.hash} here, not to the ${bundle.hash} that was sent, so nothing was written`);
     return this.db.transaction(() => {
       const was = this.db.getExtension(name);

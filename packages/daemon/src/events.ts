@@ -168,7 +168,7 @@ export class EventBus<S = undefined> {
     for (;;) {
       const next = this.nextAction(c, phase);
       if (!next) return;
-      c.ran.add(next.key);
+      for (const k of next.keys) c.ran.add(k);
       const out = this.run(next, c);
       const added = (o: ActionOutcome) => {
         if (o.emit?.length) this.journal(o.emit.map((d) => ({ ...d, cause: d.cause ?? next.events[0]!.id })), c);
@@ -183,7 +183,7 @@ export class EventBus<S = undefined> {
     const plan = planBatch(this.o.rules(c.batch[0]!.thread), c.batch, c.ran);
     for (const p of plan) {
       const live = p.events.filter((e) => !this.tooDeep(e, c.stopped, p));
-      if (live.length === 0) { c.ran.add(p.key); continue; }
+      if (live.length === 0) { for (const k of p.keys) c.ran.add(k); continue; }
       if ((p.action === "merge" ? 0 : 1) !== phase) continue;
       return { ...p, events: live };
     }
