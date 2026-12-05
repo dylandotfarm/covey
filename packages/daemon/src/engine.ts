@@ -20,7 +20,7 @@ import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
 import { Extensions, readScope } from "./extensions.js";
 import { SourceRunner } from "./sources.js";
-import { briefOf, findProject, machineError } from "./newThread.js";
+import { MAX_THREADS_PER_BATCH, briefOf, findProject, machineError } from "./newThread.js";
 import { isSourceKind } from "./sourceConfig.js";
 import type { ExtensionBundle, ExtensionInfo, SecretScope } from "@covey/protocol";
 import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
@@ -452,7 +452,9 @@ export class Engine {
     if ("error" in p) throw new Error(p.error);
     const made: string[] = [];
     const failed: string[] = [];
+    let skipped = 0;
     for (const ev of call.events) {
+      if (made.length >= MAX_THREADS_PER_BATCH) { skipped++; continue; }
       const brief = briefOf(ev);
       if (typeof brief !== "string") { failed.push(brief.error); continue; }
       try {
@@ -464,6 +466,7 @@ export class Engine {
         failed.push(`${ev.kind}${"key" in ev && ev.key ? ` (${ev.key})` : ""}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    if (skipped) failed.push(`${skipped} more were not started: one batch starts at most ${MAX_THREADS_PER_BATCH} threads, and each is a Claude session`);
     if (failed.length) throw new Error(`${made.length} of ${call.events.length} threads were made; ${failed.join("; ")}`);
     return { state: "done", detail: `${made.length} thread${made.length === 1 ? "" : "s"} in ${p.title}` };
   }

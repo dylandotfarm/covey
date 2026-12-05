@@ -1019,9 +1019,13 @@ export const EXTENSION_MANIFEST = "covey-extension.json";
 export const EXTENSION_RESERVED_NAME = "covey";
 
 /** `null` when `name` is a name an extension directory may have, else the reason. */
+/** The first words of covey's own event kinds. An extension's name is the front of every kind its sources print, so none may take one. */
+export const COVEY_KIND_PREFIXES: readonly string[] = ["pr", "review", "watch", "issue", "timer", "limit", "thread"];
+
 export function extensionNameError(name: string): string | null {
   if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) return `"${name}" is not an extension name: use 1 to 40 lowercase letters, digits and hyphens, and start with a letter or a digit`;
   if (name === EXTENSION_RESERVED_NAME) return `"${name}" is the name of covey's own default rules`;
+  if (COVEY_KIND_PREFIXES.includes(name)) return `"${name}" is the first word of covey's own event kinds, and an event a source prints would pass for one of them`;
   return null;
 }
 

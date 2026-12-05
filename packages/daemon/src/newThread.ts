@@ -18,14 +18,16 @@
 import { projectPool } from "@covey/client";
 import type { JournalEvent, Project } from "@covey/protocol";
 
+/** The most threads one batch of events may start: each one is a Claude session. */
+export const MAX_THREADS_PER_BATCH = 20;
+
 /** The longest brief covey sends as a first message. */
 export const MAX_BRIEF_CHARS = 100_000;
 
 /** The project of this machine that `ref` names, or the reason none is. */
 export function findProject(projects: readonly Project[], ref: string): Project | { error: string } {
   const word = ref.trim().toLowerCase();
-  const live = projects;
-  const hits = live.filter((p) => {
+  const hits = projects.filter((p) => {
     const pool = projectPool(p);
     return p.id.toLowerCase() === word || p.title.toLowerCase() === word || (pool ? pool.toLowerCase() === word : false)
       || (p.repositoryIdentity ? p.repositoryIdentity.toLowerCase() === word : false) || (p.localId ? p.localId.toLowerCase() === word : false);

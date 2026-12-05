@@ -102,7 +102,10 @@ function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, s
   }
   if (!Array.isArray(o.do) || o.do.length === 0) return { error: `the rule ${id} needs "do": a list of actions` };
   const acts: RuleAction[] = [];
+  const fromSource = kinds.some((k) => !(COVEY_EVENT_KINDS as readonly unknown[]).includes(k));
   for (const a of o.do) {
+    // An event a source prints has no thread, and a built-in action acts on a thread.
+    if (fromSource && typeof a === "string") return { error: `the rule ${id} is on an event a source prints, which has no thread, so the action "${a}" has nothing to act on; use {"run": [...]} or {"newThread": {...}}` };
     const r = readAction(id, a, files);
     if (typeof r === "object" && "error" in r) return r;
     acts.push(r);

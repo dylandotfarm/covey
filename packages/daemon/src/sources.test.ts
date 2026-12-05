@@ -262,3 +262,29 @@ test("approval is asked about the sources: where they run, how often, and what t
   assert.match(q, /records what it prints and makes no event/);
   assert.match(q, /starts a thread|runs `\.\/log\.sh`/);
 });
+
+test("an extension cannot be named for a covey event kind, and a source event never matches a covey kind", async (t) => {
+  const { extensionNameError } = await import("@covey/protocol");
+  const { matches } = await import("./rules.js");
+  assert.match(extensionNameError("pr")!, /first word of covey's own event kinds/);
+  assert.equal(extensionNameError("files"), null);
+  const forged = { id: "e", kind: "pr.ready", source: "pr", sourceId: "s", key: "k", thread: "", data: { policy: "auto" } } as never;
+  assert.equal(matches({ id: "ready.merge", on: "pr.ready", match: { policy: "auto" }, do: ["merge"] }, forged), false);
+});
+
+test("a rule on a source event cannot name a built-in action", () => {
+  const s = setup(undefined, [{ id: "x", on: "files.new", do: ["turn"] }]);
+  try {
+    assert.throws(() => s.engine.extensionSave({ name: "files", scope: { kind: "covey" }, rev: null }), (e: EngineError) => /has no thread, so the action "turn"/.test(e.message));
+  } finally { s.cleanup(); }
+});
+
+test("one batch starts at most 20 threads, and the note says how many were skipped", async (t) => {
+  const s = setup(undefined, [{ id: "new.thread", on: "files.new", do: [{ newThread: { project: "notes" } }] }], { backfill: true });
+  t.after(s.cleanup);
+  for (let i = 0; i < 25; i++) s.drop(`f${i}.txt`, `task ${i}`);
+  await s.install();
+  await s.tick();
+  assert.equal(s.db.listThreads().length, 20);
+  assert.match(s.engine.extensions.get("files").sources![0]!.notice!, /5 more were not started/);
+});

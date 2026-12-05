@@ -140,6 +140,11 @@ export class SourceRunner {
     const drafts: SourceDraft[] = emitNow.map((p) => redactDeep({
       kind: `${owned.name}.${p.kind}`, thread: "" as const, data: p.data, links: p.links, source: owned.name, sourceId: def.id, key: p.key, project,
     }, scrub));
-    try { await this.host.emit(drafts); } catch (e: unknown) { this.host.log(`source ${owned.name}/${def.id}: could not emit: ${e instanceof Error ? e.message : String(e)}`); }
+    try { await this.host.emit(drafts); } catch (e: unknown) {
+      // The keys are already written down, so these events are lost for good: say so in the row.
+      const why = e instanceof Error ? e.message : String(e);
+      this.host.log(`source ${owned.name}/${def.id}: could not emit: ${why}`);
+      this.notice(owned.name, def.id, `${drafts.length} event${drafts.length === 1 ? "" : "s"} of the run at ${at} were lost: ${why}`);
+    }
   }
 }

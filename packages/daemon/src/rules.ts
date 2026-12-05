@@ -11,6 +11,7 @@
  * action (`eventActions.ts`).
  */
 import type { CoveyEventKind, JournalEvent } from "@covey/protocol";
+import { isSourceKind } from "./sourceConfig.js";
 
 /** The built-in actions. `merge` decides and the rest act. */
 export type ActionName = "turn" | "note" | "archive" | "review" | "merge";
@@ -115,6 +116,8 @@ export function matches(rule: Rule, ev: JournalEvent): boolean {
   if (rule.off) return false;
   const kinds = Array.isArray(rule.on) ? rule.on : [rule.on];
   if (!kinds.includes(ev.kind)) return false;
+  // An event a source printed is never one of covey's own kinds, whatever its extension is called.
+  if ("sourceId" in ev && ev.sourceId && !isSourceKind(ev.kind)) return false;
   const data = ev.data as unknown as Record<string, unknown>;
   for (const [k, v] of Object.entries(rule.match ?? {})) if (data[k] !== v) return false;
   return true;

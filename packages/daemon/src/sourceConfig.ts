@@ -8,7 +8,7 @@
  * refused by name, never defaulted. A run whose output has one wrong event
  * makes no event at all, so nothing is half taken.
  */
-import type { EventLink } from "@covey/protocol";
+import { COVEY_KIND_PREFIXES, type EventLink } from "@covey/protocol";
 
 /** How often a source may run: a minute at the shortest, a day at the longest. */
 export const SOURCE_MIN_EVERY_MS = 60_000;
@@ -24,7 +24,7 @@ export const SOURCE_MAX_EVENT_BYTES = 256 * 1024;
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 const KIND = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.[A-Za-z0-9][A-Za-z0-9_-]{0,63})*$/u;
 /** The first words of covey's own kinds: a source kind never begins with one, so a typo in a covey kind stays an error. */
-const COVEY_PREFIXES = ["pr", "review", "watch", "issue", "timer", "limit", "thread"];
+const COVEY_PREFIXES = COVEY_KIND_PREFIXES;
 
 /** One source of a manifest. */
 export interface SourceDef {
