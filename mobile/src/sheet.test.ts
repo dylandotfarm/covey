@@ -8,7 +8,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sheetCommand } from "./sheet";
+import { decisionField, decisionFieldCommand, decisionFieldPage, sheetCommand } from "./sheet";
 
 const thread = { kind: "thread", machine: "ws://pi:3790", threadId: "t1" } as const;
 const machine = { kind: "machine", machine: "ws://pi:3790" } as const;
@@ -48,4 +48,19 @@ test("a page that names no setting is no command, on either kind of sheet", () =
   // to the machine, and a thread page must not make a machine command.
   assert.equal(sheetCommand(thread, "web", "on"), null);
   assert.equal(sheetCommand(thread, "live", "4"), null);
+});
+
+test("the decision model's choices become decisions patches", () => {
+  assert.deepEqual(sheetCommand(machine, "dec:provider", "typesafe"), { type: "machine.settings", decisions: { provider: "typesafe" } });
+  assert.deepEqual(sheetCommand(machine, "dec:behind", "on"), { type: "machine.settings", decisions: { behind: true } });
+  assert.deepEqual(sheetCommand(machine, "dec:reviewPass", "off"), { type: "machine.settings", decisions: { reviewPass: false } });
+});
+
+test("a decision text field sends its patch, and the key goes to the named secret", () => {
+  assert.equal(decisionField("dec:baseUrl"), "baseUrl");
+  assert.equal(decisionField("dec:behind"), null);
+  assert.deepEqual(decisionFieldCommand("model", " jev-latest ", null), { type: "machine.settings", decisions: { model: "jev-latest" } });
+  assert.deepEqual(decisionFieldCommand("key", "k", null), { type: "machine.setSecrets", secrets: [{ key: "JEV_API_KEY", value: "k" }] });
+  assert.equal(decisionFieldCommand("model", "  ", null), null);
+  assert.equal(decisionFieldPage("key", null).secure, true);
 });

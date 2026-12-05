@@ -12,16 +12,18 @@
  * back means one thing — go up a page, and out of the sheet from the top.
  */
 import { useCallback, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
   sheetChoices, sheetMachine, sheetNote, sheetRows, sheetThread, sheetTitle, viewRowNumber,
 } from "@covey/web";
 import { store } from "../store";
+import { decisionField, decisionFieldCommand, decisionFieldPage, type DecisionField } from "../sheet";
 import { Icon } from "../Icon";
 import { useStore } from "../useStore";
 import { SIZE, T } from "../theme";
 import { Row, S, useContentInsets } from "../ui";
+import { FieldForm } from "./FieldForm";
 import type { Routes } from "../nav";
 
 type Props = NativeStackScreenProps<Routes, "Sheet">;
@@ -44,10 +46,12 @@ export function SheetScreen({ route, navigation }: Props) {
   const s = store.state;
 
   const renaming = page === "rename";
+  const fielding = page === "field";
   const rows = sheetRows(s, sheet);
-  const choices = renaming ? [] : page ? sheetChoices(s, sheet) : [];
-  const title = renaming ? "Rename conversation" : sheetTitle(s, sheet);
-  const note = renaming ? "" : sheetNote(s, sheet);
+  const custom = renaming || fielding;
+  const choices = !custom && page ? sheetChoices(s, sheet) : [];
+  const title = renaming ? "Rename conversation" : fielding ? "Decision model" : sheetTitle(s, sheet);
+  const note = custom ? "" : sheetNote(s, sheet);
 
   const back = useCallback(() => {
     // Up a page first, out of the sheet only from the top. The stack would
@@ -56,7 +60,15 @@ export function SheetScreen({ route, navigation }: Props) {
     else navigation.goBack();
   }, [page, navigation]);
 
+  // The decision model's text fields: a page with one field, which hides the key.
+  const [field, setField] = useState<DecisionField | null>(null);
+  const [text, setText] = useState("");
+  const decisions = target.kind === "machine" ? s.machines.get(target.machine)?.info?.settings?.decisions : undefined;
+  const fieldPage = field && decisionFieldPage(field, decisions);
+
   const act = (id: string) => {
+    const f = decisionField(id);
+    if (target.kind === "machine" && f) { setField(f); setText(decisionFieldPage(f, decisions).initial); setPage("field"); return; }
     if (target.kind !== "thread") return;
     const { machine, threadId } = target;
 
@@ -127,37 +139,27 @@ export function SheetScreen({ route, navigation }: Props) {
       <ScrollView contentContainerStyle={{ paddingBottom: 32 + insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }}>
         {note ? <Text style={[S.subtle, { paddingHorizontal: 16, paddingVertical: 10 }]}>{note}</Text> : null}
 
-        {renaming ? (
-          <View style={{ gap: 12, padding: 12 }}>
-            <TextInput
-              value={rename}
-              onChangeText={setRename}
-              placeholder="A name for this conversation"
-              placeholderTextColor={T.faint}
-              autoFocus
-              style={{ color: T.text, fontSize: SIZE.body, backgroundColor: T.surface, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 11 }}
-            />
-            <View style={{ flexDirection: "row", gap: 10 }}>
-              <View style={S.grow} />
-              <Pressable onPress={back} style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
-                <Text style={{ color: T.muted, fontSize: SIZE.body }}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  if (target.kind !== "thread") return;
-                  const next = rename.trim();
-                  const now = sheetThread(s, sheet)?.title ?? "";
-                  // Nothing to send when the name did not change.
-                  if (next && next !== now) store.renameThread(target.machine, target.threadId, next);
-                  navigation.goBack();
-                }}
-                disabled={!rename.trim()}
-                style={{ backgroundColor: T.accent, opacity: rename.trim() ? 1 : 0.4, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 }}
-              >
-                <Text style={{ color: "#ffffff", fontSize: SIZE.body, fontWeight: "600" }}>Rename</Text>
-              </Pressable>
-            </View>
-          </View>
+        {fielding && fieldPage ? (
+          <FieldForm
+            title={fieldPage.title} value={text} onChange={setText} secure={fieldPage.secure} saveLabel="Save" onCancel={back}
+            onSave={() => {
+              const cmd = target.kind === "machine" && field ? decisionFieldCommand(field, text, decisions) : null;
+              if (cmd && target.kind === "machine") store.machineCommand(target.machine, cmd);
+              navigation.goBack();
+            }}
+          />
+        ) : renaming ? (
+          <FieldForm
+            placeholder="A name for this conversation" value={rename} onChange={setRename} saveLabel="Rename" onCancel={back}
+            onSave={() => {
+              if (target.kind !== "thread") return;
+              const next = rename.trim();
+              const now = sheetThread(s, sheet)?.title ?? "";
+              // Nothing to send when the name did not change.
+              if (next && next !== now) store.renameThread(target.machine, target.threadId, next);
+              navigation.goBack();
+            }}
+          />
         ) : page ? (
           <View style={S.card}>
             {choices.map((c, i) => (

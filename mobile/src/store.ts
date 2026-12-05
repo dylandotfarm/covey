@@ -28,7 +28,7 @@
 import { Alert, AppState } from "react-native";
 import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
 import {
-  APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type GitHubAction, type Lod, type MachineInfo,
+  APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type Command, type GitHubAction, type Lod, type MachineInfo,
   type PeerMachine, type QuestionItem, type Thread,
 } from "@covey/protocol";
 import {
@@ -1005,6 +1005,14 @@ class Store {
   openSheet = (target: SheetTarget): void => { this.state.sheet = { target, page: "" }; this.schedule(); };
   closeSheet = (): void => { this.state.sheet = null; this.schedule(); };
   sheetPage = (page: string): void => { if (this.state.sheet) { this.state.sheet.page = page; this.schedule(); } };
+
+  /** One command to one machine, for a sheet page that has its own field. */
+  machineCommand = (machine: string, cmd: Command): void => {
+    const client = this.clients.get(machine);
+    if (!client) return;
+    this.schedule();
+    void client.command(cmd).catch(this.fail);
+  };
 
   /**
    * One choice on a sheet, as the command it stands for.
