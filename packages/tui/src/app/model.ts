@@ -18,6 +18,7 @@ import { SIDEBAR_W } from "./shared.js";
 import { commandToken, commandMenu, LOCAL_COMMANDS, commandRows } from "../commands.js";
 import { mentionAt, mentionDir, filterEntries, mentionLeaf, entryRows } from "../mentions.js";
 import { type MenuView, menuHeight } from "../composerMenu.js";
+import { fleetOf, projectPool, referenceForms } from "@covey/client";
 import { repoUrlOf, httpBaseFor, type LinkContext } from "../links.js";
 import { ItemLines, activityLine, diffToLines } from "../lines.js";
 import { themeGeneration } from "../theme.js";
@@ -290,7 +291,13 @@ function useTranscriptLayout(m: M6) {
   // showing opens in a browser (#160). The same host, port and token the
   // client already dials, because the daemon serves both on one listener.
   const viewFileBase = viewMachine ? httpBaseFor(viewMachine, state.machines.get(viewMachine)?.saved.token) : undefined;
-  const linkCtx = useMemo<LinkContext>(() => ({ localFiles: !!viewMachine && isLoopbackUrl(viewMachine), homeDir: viewHome, repoUrl: viewRepoUrl, fileBase: viewFileBase }), [viewMachine, viewHome, viewRepoUrl, viewFileBase]);
+  // The reference forms of the extensions that reach this thread (#277).
+  const viewExtensions = viewMachine ? state.machines.get(viewMachine)?.info?.extensions : undefined;
+  const viewFleet = viewMachine ? fleetOf(state.machines.get(viewMachine)?.info?.settings?.fleet, state.machines.get(viewMachine)?.saved.fleet) : "";
+  const viewProject = viewMachine && viewProjectId ? state.machines.get(viewMachine)?.projects.get(viewProjectId) : undefined;
+  const viewPool = viewProject ? projectPool(viewProject) : null;
+  const viewReferences = useMemo(() => referenceForms(viewExtensions, { fleet: viewFleet, pool: viewPool }), [viewExtensions, viewFleet, viewPool]);
+  const linkCtx = useMemo<LinkContext>(() => ({ localFiles: !!viewMachine && isLoopbackUrl(viewMachine), homeDir: viewHome, repoUrl: viewRepoUrl, fileBase: viewFileBase, references: viewReferences }), [viewMachine, viewHome, viewRepoUrl, viewFileBase, viewReferences]);
   // The lines of every item that did not change. A streamed reply replaces one
   // item and leaves the rest alone, so without this the client lays out the
   // whole transcript sixteen times a second to follow a single paragraph.
