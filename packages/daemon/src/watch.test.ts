@@ -11,6 +11,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, truncateSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,7 +42,7 @@ function thread(id: string): Thread {
   };
 }
 
-function setup() {
+function setup(decisionFetch?: typeof fetch) {
   const dir = mkdtempSync(join(tmpdir(), "covey-watch-"));
   const db = new Db(dir);
   db.putProject({
@@ -61,7 +62,7 @@ function setup() {
       38: { number: 38, title: "Release a session after an idle hour", url: "https://github.com/o/r/issues/38", state: "OPEN" },
     },
   });
-  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), forge: () => host });
+  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), forge: () => host, ...(decisionFetch ? { decisionFetch } : {}) });
   const engines: Engine[] = [];
   let engine = make(db);
   engines.push(engine);
@@ -875,4 +876,103 @@ test("a comment goes on the thread's pull request with its media, and a thread w
   await s.command({ type: "thread.watch", threadId: "t2", number: 7 });
   await s.engine.commentPullRequest({ threadId: "t2", body: "Seen." });
   assert.deepEqual(s.host.comments.at(-1), { number: 7, body: signComment("Seen.", "t2"), kind: "pull" });
+});
+
+// ---- the decision model (#206) -------------------------------------------------
+
+function gitIn(cwd: string, ...a: string[]) { return execFileSync("git", a, { cwd, encoding: "utf8" }).trim(); }
+
+/** A remote, a worktree on `covey/t1` with a commit pushed, and a base that moved on. */
+function movedBase(root: string) {
+  const remote = join(root, "remote.git"), work = join(root, "work"), other = join(root, "other");
+  gitIn(root, "init", "--bare", "-b", "main", remote);
+  gitIn(root, "clone", remote, work);
+  for (const d of [work]) { gitIn(d, "config", "user.name", "t"); gitIn(d, "config", "user.email", "t@t"); }
+  writeFileSync(join(work, "a.txt"), "1\n");
+  gitIn(work, "add", "."); gitIn(work, "commit", "-m", "first"); gitIn(work, "push", "origin", "HEAD:main");
+  gitIn(work, "checkout", "-b", "covey/t1");
+  writeFileSync(join(work, "b.txt"), "2\n");
+  gitIn(work, "add", "."); gitIn(work, "commit", "-m", "mine"); gitIn(work, "push", "origin", "covey/t1");
+  gitIn(root, "clone", remote, other);
+  gitIn(other, "config", "user.name", "t"); gitIn(other, "config", "user.email", "t@t");
+  writeFileSync(join(other, "a.txt"), "moved\n");
+  gitIn(other, "commit", "-am", "base moved"); gitIn(other, "push", "origin", "main");
+  return { work, remote };
+}
+
+const answer = (action: string) => (async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ answers: { action: { type: "choice", choice: action, confidence: 0.95 } } }) } }] }))) as unknown as typeof fetch;
+
+async function behindCase(t: { after(f: () => void): void }, action: string | null, on = true) {
+  const s = setup(action ? answer(action) : undefined);
+  t.after(s.cleanup);
+  const { work, remote } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  s.engine.machine.settings.decisions = { provider: "openai", baseUrl: "http://model.test", model: "small-1", secret: "DECISION_API_KEY", behind: on };
+  s.db.putSecret("machine", "", "DECISION_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const turns = s.turns("t1").length;
+  await s.poll();
+  return { s, work, remote, turns, sent: s.turns("t1").length - turns };
+}
+
+test("a behind branch with a clean merge is merged by the daemon, with a note and no turn", async (t) => {
+  const { s, remote, sent } = await behindCase(t, "do");
+  assert.equal(sent, 0, "no turn was sent");
+  assert.match(s.notes("t1").at(-1)!, /Covey merged main into covey\/t1 and pushed covey\/t1/);
+  assert.equal(gitIn(remote, "log", "-1", "--format=%P", "covey/t1").split(" ").length, 2, "a merge commit is on the branch");
+  assert.equal(s.thread("t1").watch?.rounds, 0);
+});
+
+test("a no from the model sends the turn as before, and says so in a note", async (t) => {
+  const { s, sent } = await behindCase(t, "wake");
+  assert.equal(sent, 1);
+  assert.match(s.notes("t1").at(-1)!, /sends the turn instead: the decision model asked for a turn/);
+});
+
+test("with the switch off the turn goes and nothing is written", async (t) => {
+  const { s, sent } = await behindCase(t, "do", false);
+  assert.equal(sent, 1);
+  assert.doesNotMatch(s.notes("t1").join("\n"), /Covey merged|small-1/);
+});
+
+test("a model that does not answer falls back to the turn, and the note says why", async (t) => {
+  const down = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+  const s = setup(down);
+  t.after(s.cleanup);
+  const { work } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  s.engine.machine.settings.decisions = { provider: "openai", baseUrl: "http://model.test", model: "small-1", secret: "DECISION_API_KEY", behind: true };
+  s.db.putSecret("machine", "", "DECISION_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const before = s.turns("t1").length;
+  await s.poll();
+  assert.equal(s.turns("t1").length - before, 1);
+  assert.match(s.notes("t1").at(-1)!, /the decision model gave no answer/);
+});
+
+test("the key may be a project's secret, which is where a reader who works in one project sets it", async (t) => {
+  const jev = (async () => new Response(JSON.stringify({ model: "jev-1.14.0", answers: { action: { type: "choice", choice: "do", confidence: 0.99, probabilities: { do: 0.99, wake: 0.01 } } }, usage: { input_tokens: 1, output_tokens: 1 } }))) as unknown as typeof fetch;
+  const s = setup(jev);
+  t.after(s.cleanup);
+  const { work } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  s.engine.machine.settings.decisions = { provider: "typesafe", baseUrl: "http://model.test", model: "jev-latest", secret: "JEV_API_KEY", behind: true };
+  s.db.putSecret("project", "p1", "JEV_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const before = s.turns("t1").length;
+  await s.poll();
+  assert.equal(s.turns("t1").length - before, 0, "no turn: the project's key was found");
+  assert.match(s.notes("t1").at(-1)!, /Covey merged main into covey\/t1/);
 });

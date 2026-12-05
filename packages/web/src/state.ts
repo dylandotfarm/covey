@@ -18,7 +18,7 @@ import {
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
 import type { ReferenceForm } from "@covey/protocol";
-import { DEFAULT_FLEET, referenceForms, cleanFleet, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_FLEET, referenceForms, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -1052,6 +1052,9 @@ export interface SheetRow {
   tone?: "danger";
 }
 
+/** The prefix of the decision model's rows on a machine sheet. */
+export const DECISION_ROW = "dec:";
+
 /** One row of a page of choices. */
 export interface SheetChoice {
   id: string;
@@ -1195,6 +1198,10 @@ export function machineSheetRows(m: MachineSlot): SheetRow[] {
   const budget = m.info?.sessionBudget;
   rows.push({ id: "live", label: "Live sessions", value: liveValueLabel(g.maxLiveSessions, budget), choices: true });
   rows.push({ id: "idle", label: "Release when idle", value: idleValueLabel(g.sessionIdleMinutes, budget), choices: true });
+  // The decision model (#206): the rows and their words are the shared ones.
+  for (const r of decisionRows(g.decisions, m.info?.decisionKeySet)) {
+    rows.push({ id: `${DECISION_ROW}${r.id}`, label: `Decision model: ${r.label}`, value: r.value, ...(r.id === "provider" || r.id === "behind" ? { choices: true } : {}) });
+  }
   return rows;
 }
 
@@ -1237,6 +1244,8 @@ export function sheetChoices(s: State, sheet: SheetState): SheetChoice[] {
     case "archive": return onOffChoices(g.archiveOnMerge !== false, "a merged pull request archives its thread", "the merge arrives as a turn, and the thread stays");
     case "live": return budgetSheetChoices(liveChoices(g.maxLiveSessions, m?.info?.sessionBudget));
     case "idle": return budgetSheetChoices(idleChoices(g.sessionIdleMinutes, m?.info?.sessionBudget));
+    case `${DECISION_ROW}provider`: return DECISION_HOSTS.map((p) => ({ id: p.id, label: p.label, hint: p.hint, current: p.id === g.decisions?.provider }));
+    case `${DECISION_ROW}behind`: return onOffChoices(g.decisions?.behind === true, decisionMissing(g.decisions, m?.info?.decisionKeySet) ?? "the daemon merges the base into a branch that is behind", "a branch that is behind gets a turn");
     default: return [];
   }
 }
