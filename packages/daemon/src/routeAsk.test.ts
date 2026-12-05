@@ -83,6 +83,20 @@ test("a thread that did not spawn the member cannot answer, and neither can the 
   } finally { await h.cleanup(); }
 });
 
+test("a supervisor cannot answer a request that has escalated", async () => {
+  const h = setup();
+  try {
+    await h.askFromMember();
+    const item = h.pendingItem();
+    h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_ESCALATE_MS - 1000).toISOString() } } as QuestionItem);
+    h.engine.fireRoutes();
+    await assert.rejects(
+      h.engine.dispatch({ commandId: randomUUID(), type: "question.respond", threadId: "mem", requestId: item.requestId, answer: "branch", answers: ["branch"] }, "covey-loop", "sup"),
+      (e: { code?: string }) => e.code === "forbidden",
+    );
+  } finally { await h.cleanup(); }
+});
+
 test("the reader can still answer the member directly", async () => {
   const h = setup();
   try {

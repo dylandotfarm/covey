@@ -1864,7 +1864,7 @@ export class Engine {
           (touched ? ` · ${touched.length} file${touched.length === 1 ? "" : "s"} restored` : " · no git snapshot, files untouched") +
           ` · ${dropped} transcript entries dropped`;
         this.persistItem({ id: `note:${randomUUID()}`, threadId: t.id, turnId: null, seq: 0, createdAt: now, updatedAt: now, kind: "note", tone: "warning", text: summary });
-        return this.mutateThread(t.id, (x) => { x.latestTurn = null; x.status = "idle"; x.lastError = null; x.pendingApprovals = 0; if (freshSession) x.sessionId = freshSession; });
+        return this.mutateThread(t.id, (x) => { x.latestTurn = null; x.status = "idle"; x.lastError = null; x.pendingApprovals = 0; delete x.routedAsks; if (freshSession) x.sessionId = freshSession; });
       }
       case "turn.cancelQueued": {
         const q = this.queues.get(cmd.threadId) ?? [];
@@ -1905,11 +1905,11 @@ export class Engine {
       case "question.respond": {
         const s = this.sessions.get(cmd.threadId);
         if (!s) throw new EngineError("no_session", "no live session for thread");
-        this.pendingFor(s, cmd.threadId, cmd.requestId, caller);
+        const done = this.pendingFor(s, cmd.threadId, cmd.requestId, caller);
         const answered = cmd.type === "approval.respond"
           ? s.answer(cmd.requestId, { behavior: cmd.behavior, updatedPermissions: cmd.updatedPermissions, message: cmd.message })
           : s.answer(cmd.requestId, { behavior: "allow", answer: cmd.answer, answers: cmd.answers });
-        if (!answered) throw new EngineError("not_found", "request no longer pending");
+        if (!answered) throw new EngineError("not_found", "request no longer pending"); done();
         return this.db.shellSeq();
       }
       case "session.stop": {
@@ -3621,6 +3621,7 @@ export class Engine {
       x.status = "idle";
       x.lastError = null;
       x.pendingApprovals = 0;
+      delete x.routedAsks;
       // The timer goes with the conversation. What it was for was written in
       // the transcript this has just emptied, so the turn it would send names
       // work the session has no memory of starting. The pull request, the
@@ -5032,14 +5033,18 @@ export class Engine {
    * answers only what it supervises (#54); a client that names no thread is
    * the reader, and may answer all.
    */
-  private pendingFor(s: AgentSession, threadId: string, requestId: string, caller: string): void {
+  private pendingFor(s: AgentSession, threadId: string, requestId: string, caller: string): () => void {
     if (!s.pendingItem(requestId)) throw new EngineError("not_found", "request no longer pending");
-    if (!caller) return;
+    if (!caller) return () => {};
     const member = this.db.getThread(threadId);
     if (!member || member.reviewOf || member.origin?.parentThreadId !== caller) {
       throw new EngineError("forbidden", "only the thread that spawned this one may answer its request");
     }
-    this.note(threadId, "info", "The thread that spawned this one answered the request.");
+    // The reader holds an escalated request, so a late supervisor must not race them.
+    if ((this.db.getItem(`req:${requestId}`) as AskItem | null)?.route?.state === "escalated") {
+      throw new EngineError("forbidden", "this request now waits on the reader, not on the thread that spawned this one");
+    }
+    return () => this.note(threadId, "info", "The thread that spawned this one answered the request.");
   }
 
   /** Send the request to the supervisor as a turn. A failure escalates it. */
