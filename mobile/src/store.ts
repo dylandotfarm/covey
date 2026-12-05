@@ -1006,13 +1006,6 @@ class Store {
   closeSheet = (): void => { this.state.sheet = null; this.schedule(); };
   sheetPage = (page: string): void => { if (this.state.sheet) { this.state.sheet.page = page; this.schedule(); } };
 
-  /**
-   * One choice on a sheet, as the command it stands for.
-   *
-   * The same mapping `main.ts` does on the page, and the two must stay in step:
-   * a model of `""` clears the setting, and the thread or the machine falls back
-   * to what the user's own Claude configuration says.
-   */
   /** One command to one machine, for a sheet page that has its own field. */
   machineCommand = (machine: string, cmd: Command): void => {
     const client = this.clients.get(machine);
@@ -1021,6 +1014,13 @@ class Store {
     void client.command(cmd).catch(this.fail);
   };
 
+  /**
+   * One choice on a sheet, as the command it stands for.
+   *
+   * The same mapping `main.ts` does on the page, and the two must stay in step:
+   * a model of `""` clears the setting, and the thread or the machine falls back
+   * to what the user's own Claude configuration says.
+   */
   sheetChoose = (target: SheetTarget, page: string, id: string): void => {
     const client = this.clients.get(target.machine);
     if (!client) return;
