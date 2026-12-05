@@ -385,7 +385,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "chat.moveToken": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "forge.test": case "events.list": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "forge.test": case "events.list": case "rule.test": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe":
         return transcribeRpc(p);
@@ -608,11 +608,13 @@ async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | 
  * chat alone: the admin tier is the gate, and the reader is asked before an
  * approval or a removal. A client that names no thread is a person's own.
  */
-async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "forge.test" | "events.list", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "forge.test" | "events.list" | "rule.test", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   // `forge.test` runs the reads of a preset and writes nothing: the socket is its gate.
   // The journal reads and never writes, and the socket is its whole gate, as it
   // is for `forge.test`: a client that may open a shell here may read it.
   if (method === "events.list") return { events: engine.db.listEvents(eventsQuery(p)) };
+  // `rule.test` runs nothing and reads the rules of one thread's project: the socket is its gate.
+  if (method === "rule.test") return engine.ruleTest(String((p as { threadId?: unknown }).threadId ?? ""), (p as { event: { kind: string; data?: Record<string, unknown> } }).event);
   if (method === "forge.test") return engine.forgeTest(p as unknown as Parameters<Engine["forgeTest"]>[0]);
   const name = String(p.name ?? "");
   if (method === "extension.list") return { extensions: engine.extensions.list() };
