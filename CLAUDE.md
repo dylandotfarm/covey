@@ -710,6 +710,54 @@
   the pool by the same `project.create` the reader would send, so nothing is taken
   away and nobody is asked. Retiring a machine is a thread move per thread and then
   a `project delete`, which asks. Change `packages/cli/src/adminMove.ts` with the skill.
+  **The chat itself moves** (#270): `covey admin chat move --to <machine>`, and the palette's
+  *Move the covey chat to another machine* in the TUI. A chat lives where it started, and
+  a laptop that sleeps makes a chat that wakes late. `planChatMove` and `moveChat` in
+  `@covey/client` (`chatMove.ts`) are the one rule, read by both. Six rules.
+  **The target makes its own chat**: `thread.import` of an export whose project is the chat
+  goes to `Engine.importChat`, which makes the target's chat project with the same
+  `ensureChatProject` that `chat.open` uses, so its session gets *that daemon's* admin key
+  and no key crosses. The ordinary import would have made a project called `covey` that no
+  client reads as the chat, because the chat's id (`.covey`) is one no reader can type.
+  **A chat has one holder, an archived one included**, so a target that holds a chat
+  project is refused by name by the plan and again by the daemon. A target in another
+  fleet and a target that does not answer are refused by name before the reader is asked
+  (`reachTarget` dials any machine this one knows, so it can say *which* fleet).
+  **The old copy goes by `project.delete`, and `chatTarget` is untouched**: the three
+  clients read `projects` alone, so deleting the old chat project is what stops the old
+  machine counting as the holder, on every client and with no new field. It is the last
+  step, after the target holds the conversation and every file, and it is a plain
+  `command` from a connection that names no thread, because the daemon refuses a delete
+  from the chat's own connection and the reader's yes was asked before (`admin.ask`, in
+  the chat, naming what is deleted). A failure before it leaves the old chat whole, and
+  the error says what the target holds. The old directory is left on disk, as for any
+  deleted local project. **The files go in `moveChat`'s order**: all read first
+  (`readChatFiles`, with its caps, so a file that cannot go refuses while nothing has
+  changed), then `thread.import`, then `chat.putFile` for each, then the delete.
+  `chat.putFile` is the twin of `thread.readFile`, bounded by the same root, and writes
+  into the chat project only. Of `.covey` only the thread's own store goes, under the new
+  thread's id, and `importChat` rewrites the paths in the items to match. **A chat cannot
+  move during its own turn**, because the export would miss the answer being written, and
+  `exportThread` and the plan both refuse a busy thread. So the reader's "move yourself to
+  box" is a command that *defers*: it checks, asks the reader while the turn is live, and
+  starts itself again detached (`--finish`, `AdminEnv.defer`) before it returns, so the
+  turn can end. **`--finish` is not a way round the question**: the reader's yes is a one-time
+  token (`admin.ask` with `grantMove` returns it; the daemon keeps it in memory for
+  `CHAT_MOVE_TOKEN_MS`, for one chat thread and one target machine id), the command
+  passes it to the background step as `--token`, and the daemon checks it before the
+  delete. `--finish` with no token is refused at parse, and with a token the daemon
+  refuses by name — missing, unknown (never made, or the daemon restarted), used,
+  expired, or made for another target — before anything is copied
+  (`chat.moveToken`, check only). The delete itself is `chat.moveToken` with `delete`,
+  which uses the token up and deletes the chat project the token names; the token is
+  the gate, so that call needs no admin tier and no thread. The TUI has no token: its own
+  pick is the reader's yes, as its other deletes are. The background step waits until
+  the chat has been idle for two polls, plans again, and moves. It holds no state, which is the reason it is not a field on the
+  thread row: no daemon dials a daemon, so the daemon could not do the work at the end of
+  the turn anyway, and a process that dies leaves the chat whole with nothing copied. A
+  failure goes to the chat as a message, because nobody reads the output. The step is expected to die at its last call: it carries the chat's `COVEY_THREAD_ID` and `CLAUDECODE=1`, so `thread.delete` stops it as a process the thread left running, after the move is complete and before it can print. That is why the new chat's "Moved here" note, and not the step's output, is the record. The TUI refuses
+  a busy chat instead of waiting. Change `packages/cli/src/adminChat.ts`, `chatMove.ts`,
+  `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section together.
   Change
   `packages/cli/src/admin.ts`, `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section
   together.

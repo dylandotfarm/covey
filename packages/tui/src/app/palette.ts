@@ -1,4 +1,4 @@
-import { openChatRow } from "./chat.js";
+import { moveChatRow, openChatRow } from "./chat.js";
 import { type PickOption, type SidebarRow, machinesKey, archiveKey, projectsArchiveKey } from "../store.js";
 import { modelSourceLabel, DEFAULT_FLEET } from "@covey/client";
 import { truncate } from "../lines.js";
@@ -65,6 +65,7 @@ function paletteOptions(app: AppCtx, t: PaletteThread, modelRow: PickOption | nu
     hint: "a checklist",
     keywords: ["setup", "onboarding", "login", "log in", "sign in", "install", "checklist", "first run"],
   });
+  opts.push({ id: "movechat", label: "Move the covey chat to another machine — with its conversation and files", hint: "its fleet", keywords: ["chat", "covey chat", "move chat", "relocate"] });
   opts.push({ id: "machine", label: "Machine control panel — update, restart, defaults, session memory", hint: "enter on a machine" });
   // Only offered when there is something to retry, so the list does not grow
   // a row that does nothing when every machine is up.
@@ -135,6 +136,7 @@ function runPaletteCommand(app: AppCtx, id: string, t: PaletteThread, ms: Palett
     case "env": { const at = projectCtx(); return projectSecrets(app, at.machine, at.projectId); }
     case "run": return startRun(app);
     case "usage": return void store.loadUsage(0, "thread");
+    case "movechat": return moveChatRow(app);
     case "machine": return machinePanel(app);
     case "setup": { const m = setupMachine(app); return m ? void store.openSetup(m) : store.notify("no machine is connected, so there is nothing to set up", "warning"); }
     case "retry": { for (const k of offline) store.retryMachine(k); return; }
