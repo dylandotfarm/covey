@@ -42,6 +42,7 @@ import { asTalk, DEFAULT_TALK, type TalkMode } from "./talk";
 import { shrinkOnDevice, uploadFromDevice } from "./attach";
 import { primeUpdateToken } from "./ota";
 import { sheetCommand } from "./sheet";
+import { applyPanels, type PanelMap } from "./panels";
 import { noteFor, noteId } from "./notes";
 import { askNotes, dismissNote, notesAvailable, notesGranted, postNote, startNotes } from "./notify";
 import { holdLinkService, releaseLinkService } from "../modules/covey-link";
@@ -85,6 +86,8 @@ function askLarge(files: { name: string; size: number }[]): Promise<boolean> {
 class Store {
   readonly state: State = emptyState();
   private readonly clients = new Map<string, MachineClient>();
+  /** The last list of panels each machine sent (#249), by the machine's key. */
+  readonly panels: PanelMap = new Map();
   /**
    * The threads this app has asked for and the daemon has not yet made.
    *
@@ -301,6 +304,8 @@ class Store {
       // A build of the app this machine serves at `/apk` (#185). Nothing
       // restarts at the end of one, so the socket is not expected to drop.
       machineAppBuild: (run) => { slot.appBuild = run; this.schedule(); },
+      // The panels this machine holds, whole (#249). Only kept here: painting them is `PanelSlot`, loaded lazily.
+      machinePanels: (panels) => { if (applyPanels(this.panels, slot.key, panels)) this.schedule(); },
     }, { clientName: APP_CLIENT });
     this.clients.set(slot.key, client);
     client.start();
