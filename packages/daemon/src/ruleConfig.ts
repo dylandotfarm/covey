@@ -39,13 +39,14 @@ export function lockedRules(table: readonly Rule[] = DEFAULT_RULES): Map<string,
   return new Map(table.filter((r) => r.locked).map((r) => [r.id, r.locked!]));
 }
 
-function readAction(rule: string, a: unknown, files: Map<string, Buffer>): RuleAction | { error: string } {
+function readAction(rule: string, a: unknown, files: Map<string, Buffer>, panels: ReadonlySet<string>): RuleAction | { error: string } {
   if (typeof a === "string") {
     return (ACTION_NAMES as readonly string[]).includes(a) ? (a as ActionName) : { error: `the rule ${rule} names the action "${a}"; the actions are ${ACTION_NAMES.join(", ")}, and {"run": [...]}` };
   }
-  const o = a as { run?: unknown; timeout?: unknown; newThread?: unknown } | null;
+  const o = a as { run?: unknown; timeout?: unknown; newThread?: unknown; refresh?: unknown } | null;
   if (o && typeof o === "object" && !Array.isArray(o) && "newThread" in o) return readNewThread(rule, o);
-  if (!o || typeof o !== "object" || Array.isArray(o) || !("run" in o)) return { error: `an action of the rule ${rule} is a name, {"run": [...]} or {"newThread": {...}}` };
+  if (o && typeof o === "object" && !Array.isArray(o) && "refresh" in o) return readRefresh(rule, o, panels);
+  if (!o || typeof o !== "object" || Array.isArray(o) || !("run" in o)) return { error: `an action of the rule ${rule} is a name, {"run": [...]}, {"newThread": {...}} or {"refresh": "<panel>"}` };
   const argv = o.run;
   if (!Array.isArray(argv) || argv.length === 0 || argv.some((x) => typeof x !== "string" || x.includes("\0"))) return { error: `the "run" of the rule ${rule} must be a list of strings: the program, then its arguments` };
   for (const x of argv as string[]) {
@@ -60,6 +61,14 @@ function readAction(rule: string, a: unknown, files: Map<string, Buffer>): RuleA
   return out;
 }
 
+/** `{"refresh": "files"}`: a panel of this same extension, run now. */
+function readRefresh(rule: string, o: { refresh?: unknown } & Record<string, unknown>, panels: ReadonlySet<string>): RuleAction | { error: string } {
+  if (Object.keys(o).some((k) => k !== "refresh")) return { error: `the "refresh" action of the rule ${rule} says more than "refresh"` };
+  if (typeof o.refresh !== "string" || !o.refresh) return { error: `"refresh" of the rule ${rule} names a panel of this extension: {"refresh": "<panel id>"}` };
+  if (!panels.has(o.refresh)) return { error: `the rule ${rule} refreshes the panel ${o.refresh}, and this extension has ${panels.size ? `the panels ${[...panels].join(", ")}` : "no panel"}` };
+  return { refresh: o.refresh };
+}
+
 /** `{"newThread": {"project": "acme/api", "machine": "box"}}`. The brief is `data.brief` of the event, and there is no template. */
 function readNewThread(rule: string, o: { newThread?: unknown } & Record<string, unknown>): RuleAction | { error: string } {
   if (Object.keys(o).some((k) => k !== "newThread")) return { error: `the "newThread" action of the rule ${rule} says more than "newThread"` };
@@ -72,7 +81,7 @@ function readNewThread(rule: string, o: { newThread?: unknown } & Record<string,
   return { newThread: { project: n.project.trim(), ...(typeof n.machine === "string" ? { machine: n.machine.trim() } : {}) } };
 }
 
-function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, string>): Rule | RuleError {
+function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, string>, panels: ReadonlySet<string>): Rule | RuleError {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "a rule is one object" };
   const o = raw as RawRule;
   if (typeof o.id !== "string" || !ID.test(o.id)) return { error: `a rule needs an "id" of lowercase letters, digits, dots, dashes and underscores, not ${JSON.stringify(o.id)}` };
@@ -105,8 +114,8 @@ function readOne(raw: unknown, files: Map<string, Buffer>, locked: Map<string, s
   const fromSource = kinds.some((k) => !(COVEY_EVENT_KINDS as readonly unknown[]).includes(k));
   for (const a of o.do) {
     // An event a source prints has no thread, and a built-in action acts on a thread.
-    if (fromSource && typeof a === "string") return { error: `the rule ${id} is on an event a source prints, which has no thread, so the action "${a}" has nothing to act on; use {"run": [...]} or {"newThread": {...}}` };
-    const r = readAction(id, a, files);
+    if (fromSource && typeof a === "string") return { error: `the rule ${id} is on an event a source prints, which has no thread, so the action "${a}" has nothing to act on; use {"run": [...]}, {"newThread": {...}} or {"refresh": "<panel>"}` };
+    const r = readAction(id, a, files, panels);
     if (typeof r === "object" && "error" in r) return r;
     acts.push(r);
   }
@@ -133,10 +142,11 @@ export function readRules(manifest: Record<string, unknown>, files: Map<string, 
     raws.push(...list);
   }
   const locked = lockedRules();
+  const panels = new Set(Array.isArray(manifest.panels) ? (manifest.panels as { id?: unknown }[]).map((p) => p?.id).filter((x): x is string => typeof x === "string") : []);
   const seen = new Set<string>();
   const out: Rule[] = [];
   for (const raw of raws) {
-    const r = readOne(raw, files, locked);
+    const r = readOne(raw, files, locked, panels);
     if ("error" in r) return r;
     if (seen.has(r.id)) return { error: `the rule ${r.id} is written twice` };
     seen.add(r.id);

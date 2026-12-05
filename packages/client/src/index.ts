@@ -3,6 +3,7 @@ export { uuid } from "./uuid.js";
 export { COVEY_COMMANDS, acceptCommand, commandLabel, commandMenu, commandToken, coveyCommand, shellCommand, shellEnd, shellFailed } from "./commands.js";
 export { LINK_STREAM_CHARS, MAX_RUN_LINKS, RUN_KEYS, RunAttach, RunSizing, liveShellRun, pasteData, shellStatus, terminalLinks, type RunKey, type RunSize } from "./shellPanel.js";
 export { projectPool } from "./projects.js";
+export { PANEL_AWAY, panelBoxes, panelLine, panelPlain, type MachinePanels, type PanelBox, type PanelLine } from "./panels.js";
 export { extensionNotes, sourceNotes, type MachineExtensions } from "./extensionRevs.js";
 export {
   DEFAULT_FLEET, MAX_FLEET_NAME, cleanFleet, fleetKey, fleetNameError, fleetOf, fleetScope,

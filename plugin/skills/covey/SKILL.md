@@ -682,6 +682,28 @@ The rules:
   silent drop. A daemon never starts a thread on another machine, so put the source's owner or
   the rule on the machine that holds the project. Prove a rule with `covey rule test event.json`
   (`{"kind": "files.new", "data": {"brief": "x"}}`); it shows the rules of the source's own scope.
+- **A panel is a command that prints state** (`"panels": [{"id": "files", "title": "Folder",
+  "place": "sidebar", "run": ["./panel.sh", "/some/folder"], "every": "5m"}]`). It prints one
+  JSON object, `{"title": "…", "rows": [...]}`, and covey checks every row. A row is
+  `{"kind": "text", "label": "files", "text": "3", "link": {…}}`, `{"kind": "meter", "label":
+  "usage", "value": 45, "max": 100, "text": "45 of 100"}`, `{"kind": "status", "text": "up",
+  "tone": "ok"}` (tones: `ok`, `warn`, `error`, `idle`) or `{"kind": "link", "link": {"kind":
+  "pull", "label": "#12", "url": "https://…"}}`. A link has the same shape as in an event. At
+  most 50 rows. Each client paints the rows with its own parts, and no code of the extension
+  runs in a client, so print data and never markup. `place` is `sidebar` (the top of the
+  sidebar, and the top of the list on the page and the phone) or `summary` (the head of the
+  terminal's summary pane; the page and the phone have none and paint it in the list too).
+  The command gets the rules of a source: the approved hash, no shell, a time limit, only the
+  secrets the manifest names, and it runs on the owner machine alone, the one that runs the
+  extension's sources. Another machine says "runs on box", and "runs on box, which is away"
+  when the owner does not answer. **A command that fails shows its reason in the panel**, the
+  first line of its stderr, with the last good rows under it; so does a wrong row, by name.
+  Covey keeps the last answer, so a client that connects later sees it at once.
+- **A rule can refresh a panel**: `{"id": "files.refresh", "on": "files.new", "do": [{"refresh":
+  "files"}]}` runs the panel `files` of the same extension now, and not at its next interval.
+  The save is refused when the extension has no such panel. A panel may read the journal of the
+  machine it runs on: `"events": {"kinds": ["pr.merged"], "limit": 5}` puts the newest events
+  of those kinds in `events` of its stdin, beside `extension`, `panel` and `now`.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
   another machine) is for an extension's commands alone: a command gets it only when the
   manifest names it, and no session's environment holds it. Each machine needs its own

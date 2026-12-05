@@ -13,6 +13,7 @@
  */
 
 import type { EventsQuery, JournalEntry } from "./events.js";
+import type { PanelView } from "./panels.js";
 
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 3790;
@@ -134,6 +135,8 @@ export interface ExtensionSummary {
   owner?: ExtensionOwner;
   /** The ids of its sources. */
   sources?: string[];
+  /** The ids of its panels (#249). */
+  panels?: string[];
 }
 
 /** The one machine that runs the sources of an extension. Every machine of the scope holds this record. */
@@ -997,6 +1000,8 @@ export interface ExtensionInfo {
   owner?: ExtensionOwner;
   /** Its sources, and where each one stands on this machine. */
   sources?: SourceInfo[];
+  /** Its panels, and where each one stands on this machine (#249). */
+  panels?: PanelView[];
 }
 
 /** The whole of one extension, for a move between machines (#248, step 1b). */
@@ -3601,6 +3606,8 @@ export interface RpcMethods {
    * The journal of events (#251, step 3), newest first. It reads and never
    * writes, and the socket is its whole gate, as it is for `forge.test`.
    */
+  /** The panels of this machine, as the last `panel.updated` push said them (#249). Reads only. */
+  "panel.list": { params: Record<string, never>; result: { panels: PanelView[] } };
   "events.list": { params: EventsQuery; result: { events: JournalEntry[] } };
   /**
    * `covey rule test` (#251, step 4): which rules match one event and which
@@ -3988,7 +3995,9 @@ export type PushMessage =
   | { push: "machine.appBuild"; run: AppBuildRun }
   /** Claude Code install progress. Broadcast for the reason an update is: it
    *  changes what every thread on the machine runs, and ends in a restart. */
-  | { push: "machine.claudeInstall"; run: ClaudeInstallRun };
+  | { push: "machine.claudeInstall"; run: ClaudeInstallRun }
+  /** Every panel this machine holds, whole (#249). A client that connects is sent it once, and then at each change; a panel that went away is a list without it. */
+  | { push: "panel.updated"; panels: PanelView[] };
 
 export type WireFromClient = RpcRequest;
 export type WireFromDaemon = RpcResponse | PushMessage;
@@ -4275,3 +4284,4 @@ export interface MergeParty {
 }
 
 export * from "./events.js";
+export * from "./panels.js";

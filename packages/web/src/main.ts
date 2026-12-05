@@ -87,6 +87,7 @@ function dial(slot: MachineSlot, token: string | undefined) {
     threadEvent: (threadId, ev) => { if (applyThreadEvent(state, slot.key, threadId, ev)) schedule(); },
     threadSynchronized: () => schedule(),
     terminalEvent: (terminalId, ev) => runPanel.event(terminalId, ev),
+    machinePanels: (panels) => { slot.panels = panels; schedule(); },
     machineUpdate: (update) => {
       slot.update = update;
       // The drop that follows is the update working: give the client the

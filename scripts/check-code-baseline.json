@@ -25,7 +25,7 @@
     "packages/daemon/src/main.ts :: runDaemon": 139,
     "packages/daemon/src/server.ts :: startServer": 112,
     "packages/daemon/src/server.ts :: startServer > createServer(…)": 81,
-    "packages/daemon/src/server.ts :: handleConnection": 317,
+    "packages/daemon/src/server.ts :: handleConnection": 311,
     "packages/daemon/src/server.ts :: handleConnection > handle": 224,
     "packages/daemon/src/transcribe.test.ts :: describe(…)": 107,
     "packages/tui/src/components/Overlay.tsx :: OverlayView": 160,

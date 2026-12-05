@@ -49,7 +49,8 @@ const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * A server with no engine behind it. Nothing here calls an rpc, and the ping
- * loop is set up when the connection opens, so the engine is never reached.
+ * loop is set up when the connection opens. The one thing a new connection asks
+ * of the engine is the list of panels (#249), so the stub answers that with none.
  */
 async function serve(t: { after: (fn: () => unknown) => void }) {
   const port = await freePort();
@@ -59,7 +60,7 @@ async function serve(t: { after: (fn: () => unknown) => void }) {
       createdAt: "2026-01-01T00:00:00Z", defaultModel: null, defaultPermissionMode: null,
       defaultStreaming: null, sessionIdleMinutes: null, maxLiveSessions: null,
     } as any,
-    engine: {} as any,
+    engine: { panelViews: () => [], onPanels: () => () => {} } as any,
     updater: new Updater("m1", () => {}),
     builder: new AppBuilder("m1", () => {}), claude: new ClaudeUpdater("m1", () => {}),
     host: "127.0.0.1",

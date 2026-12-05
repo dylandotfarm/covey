@@ -33,12 +33,20 @@ export interface RunAction { run: string[]; timeoutMs?: number }
  */
 export interface NewThreadAction { newThread: { project: string; machine?: string } }
 
-/** What a rule does: a built-in action by name, a command, or a new thread. */
-export type RuleAction = ActionName | RunAction | NewThreadAction;
+/**
+ * The `refresh` action (#249): run one panel of the rule's own extension now,
+ * and not at its next interval. It runs on the machine that owns the panel and
+ * says so on any other. A rule never names another extension's panel.
+ */
+export interface RefreshAction { refresh: string }
+
+/** What a rule does: a built-in action by name, a command, a new thread, or a panel refreshed. */
+export type RuleAction = ActionName | RunAction | NewThreadAction | RefreshAction;
 
 /** An action that is not a built-in name. */
 export const isRun = (a: RuleAction): a is RunAction => typeof a === "object" && "run" in a;
 export const isNewThread = (a: RuleAction): a is NewThreadAction => typeof a === "object" && "newThread" in a;
+export const isRefresh = (a: RuleAction): a is RefreshAction => typeof a === "object" && "refresh" in a;
 
 /** Where a rule from config came from: the extension, and the hash its files had when it was read. */
 export interface RuleSource { extension: string; hash: string; rank: 1 | 2 | 3 }
@@ -126,7 +134,7 @@ export function matches(rule: Rule, ev: JournalEvent): boolean {
 /** One planned act: the rule, the action, and the events of the batch that matched. */
 export interface PlannedAction {
   rule: string;
-  action: ActionName | "run" | "newThread";
+  action: ActionName | "run" | "newThread" | "refresh";
   /** What `ran` remembers: `rule/action`, or `rule/run:N` for the Nth action of a rule. */
   key: string;
   /** Every key this act stands for: a turn that joined two rules is both, and both are run once it has run. */
@@ -136,11 +144,13 @@ export interface PlannedAction {
   events: JournalEvent[];
   run?: RunAction;
   newThread?: NewThreadAction["newThread"];
+  /** The id of the panel a `refresh` runs. */
+  refresh?: string;
   source?: RuleSource;
 }
 
 /** `merge` decides, so it runs before the settle step; every other action runs after. */
-export function phaseOf(action: ActionName | "run" | "newThread"): 0 | 1 {
+export function phaseOf(action: ActionName | "run" | "newThread" | "refresh"): 0 | 1 {
   return action === "merge" ? 0 : 1;
 }
 
@@ -164,7 +174,9 @@ export function planBatch(rules: readonly Rule[], batch: readonly JournalEvent[]
         ? { rule: h.rule.id, action: act, key, keys: [key], label: act, events: h.events }
         : isRun(act)
           ? { rule: h.rule.id, action: "run", key, keys: [key], label: `run ${act.run.join(" ")}`, events: h.events, run: act, ...from }
-          : { rule: h.rule.id, action: "newThread", key, keys: [key], label: `newThread ${act.newThread.project}`, events: h.events, newThread: act.newThread, ...from };
+          : isRefresh(act)
+            ? { rule: h.rule.id, action: "refresh", key, keys: [key], label: `refresh ${act.refresh}`, events: h.events, refresh: act.refresh, ...from }
+            : { rule: h.rule.id, action: "newThread", key, keys: [key], label: `newThread ${act.newThread.project}`, events: h.events, newThread: act.newThread, ...from };
       // One batch is one turn, whichever rule asked: a second rule that wants
       // a turn adds its events to the first one's.
       const twin = p.action === "turn" ? planned.find((q) => q.action === "turn") : undefined;
@@ -179,5 +191,5 @@ export function planBatch(rules: readonly Rule[], batch: readonly JournalEvent[]
 /** The name a planned act is journaled under and remembered by: a run has an index, because a rule may hold several. */
 export function actionKey(rule: string, act: RuleAction, index: number): string {
   if (typeof act === "string") return `${rule}/${act}`;
-  return isRun(act) ? `${rule}/run:${index}` : `${rule}/newThread:${index}`;
+  return isRun(act) ? `${rule}/run:${index}` : isRefresh(act) ? `${rule}/refresh:${index}` : `${rule}/newThread:${index}`;
 }

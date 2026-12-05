@@ -768,3 +768,11 @@ hand. It catches the layout mistakes, which were most of them.
   other.
 - **The command menu.** `commandMenu.ts` is shared and node-tested and the app
   does not use it yet, so a slash command has to be typed out.
+
+## Panels (#249)
+
+A panel is rows that an extension's command printed and covey checked: text, meters, status dots, links. The phone keeps the last list each machine sent (`panel.updated`, `store.panels`) and paints the boxes `panelBoxes` in `@covey/client` makes — the terminal and the page read the same function, so the three rows of a panel read alike on all three. The phone decides nothing about a panel: not whose answer it shows, not what a failure says.
+
+Where: the top of the list, in `TopLines`, under the chat chooser. The phone has no summary pane, so a panel an extension placed in the `summary` paints in the list as well.
+
+**A panel can never stop the app from starting.** The list imports `PanelSlot`, which imports no new module and reads no global. The painter, `PanelCard`, is loaded by a `require` inside `loadPanels` when the first panel is shown, and its failure is a value. Each panel sits in its own `PanelGuard`, so a load that throws, or a paint that throws, is the sentence `the panel <title> could not be painted: <reason>` in that panel's own box and nowhere else. A failed load is tried again at the next paint, so a fix that arrives over the air is picked up. `src/panels.test.ts` holds the state, the three rows, the failure and `runs on <machine>`, the failed load, and that nothing imported at start imports `PanelCard`. It does not run React Native: no test here renders a panel on a device, on Hermes, or through `react-native`.
