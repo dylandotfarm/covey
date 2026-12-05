@@ -15,6 +15,10 @@
  * - **A conflict is the thread's.** A prediction that is not clean, a merge that
  *   fails, and a push that fails all leave the worktree as it was and wake the
  *   thread.
+ * - **The worktree is the thread's.** The model takes seconds to answer, and a
+ *   turn can start in that time. So the daemon checks again that the thread is
+ *   idle and the worktree is clean before it merges. A failed push undoes the
+ *   merge with `reset --keep`, never `--hard`: an edit made meanwhile stays.
  */
 import type { DecisionSettings } from "@covey/protocol";
 import { gitTry, remoteEnv } from "./git.js";
@@ -22,7 +26,8 @@ import { ask, sureChoice, type AskOptions, type Question } from "./decide.js";
 
 export type BehindOutcome =
   | { kind: "merged"; head: string; commits: number }
-  | { kind: "wake"; why: string };
+  /** `asked` is true when the decision model was asked, so the note can say so truthfully. */
+  | { kind: "wake"; why: string; asked: boolean };
 
 export interface BehindInput {
   cwd: string;
@@ -31,6 +36,8 @@ export interface BehindInput {
   cfg: DecisionSettings;
   key: string;
   ask?: AskOptions;
+  /** True while the thread does not work. The daemon asks again before it merges. */
+  idle?: () => boolean;
 }
 
 const QUESTION: Question = {
@@ -46,7 +53,7 @@ const FETCH_MS = 60_000;
 const PUSH_MS = 60_000;
 
 export async function attemptBehind(i: BehindInput): Promise<BehindOutcome> {
-  const wake = (why: string): BehindOutcome => ({ kind: "wake", why });
+  const wake = (why: string, asked = false): BehindOutcome => ({ kind: "wake", why, asked });
   const { cwd, base, branch } = i;
   if (!branch || !base) return wake("the branch or the base is not known");
   if (branch === base) return wake("the branch is the base branch");
@@ -82,22 +89,29 @@ export async function attemptBehind(i: BehindInput): Promise<BehindOutcome> {
     },
     questions: { action: QUESTION },
   }, i.ask);
-  if (!answers) return wake("the decision model gave no answer");
+  if (!answers) return wake("the decision model gave no answer", true);
   const choice = sureChoice(answers.action);
-  if (choice === null) return wake("the decision model was not sure");
-  if (choice !== "do") return wake("the decision model asked for a turn");
+  if (choice === null) return wake("the decision model was not sure", true);
+  if (choice !== "do") return wake("the decision model asked for a turn", true);
+  // The answer took time. A turn that started meanwhile owns the worktree.
+  if (i.idle && !i.idle()) return wake("a turn started while the decision model answered", true);
+  const still = await git(["status", "--porcelain"]);
+  if (!still.ok || still.out !== "") return wake("the worktree changed while the decision model answered", true);
 
   const merged = await git(["merge", "--no-edit", target], 60_000);
   if (!merged.ok) {
     await git(["merge", "--abort"]);
-    return wake(`the merge failed: ${merged.err}`);
+    return wake(`the merge failed: ${merged.err}`, true);
   }
   // The branch itself, spelled out, and never `HEAD` alone: a bare push could
   // land on whatever upstream the worktree holds.
   const pushed = await git(["push", "origin", `HEAD:refs/heads/${branch}`], PUSH_MS, true);
   if (!pushed.ok) {
-    await git(["reset", "--hard", before.out]);
-    return wake(`the push failed: ${pushed.err}`);
+    // `--keep` and never `--hard`: an edit made after the check above is the
+    // thread's, and `--keep` refuses rather than overwrite it.
+    const undone = await git(["reset", "--keep", before.out]);
+    const kept = undone.ok ? "" : `; the merge commit stays in the worktree, because an edit there touches the same files`;
+    return wake(`the push failed: ${pushed.err}${kept}`, true);
   }
   const head = await git(["rev-parse", "--short", "HEAD"]);
   return { kind: "merged", head: head.ok ? head.out : "", commits };
