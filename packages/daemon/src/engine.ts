@@ -18,7 +18,7 @@ import { acpBackend } from "./acpBackend.js";
 import { acpAgent } from "./acpAgents.js";
 import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
-import { Extensions, readScope } from "./extensions.js";
+import { describeScope, Extensions, readScope } from "./extensions.js";
 import { SourceRunner } from "./sources.js";
 import { PanelRunner } from "./panels.js";
 import { MAX_THREADS_PER_BATCH, briefOf, findProject, machineError } from "./newThread.js";
@@ -1142,6 +1142,30 @@ export class Engine {
     const info = this.extensions.approve(p.name, p.hash, p.rev, new Date().toISOString());
     this.publishExtensions();
     // A panel that was just approved would wait for the next tick to say anything, up to fifteen seconds of "waiting".
+    void this.firePanels();
+    return info;
+  }
+
+  /**
+   * `extension.disable` takes away what an extension runs, so it asks nobody.
+   * `extension.enable` gives it back, and the reader is asked first from a
+   * thread's connection, as for an approval: the approved hash is the same, but
+   * its commands start again.
+   */
+  extensionDisable(p: { name: string }): ExtensionInfo {
+    const info = this.extensions.setEnabled(String(p.name ?? ""), false, new Date().toISOString());
+    this.publishExtensions();
+    return info;
+  }
+
+  async extensionEnable(p: { name: string }, caller: string, signal?: AbortSignal): Promise<ExtensionInfo> {
+    const name = String(p.name ?? "");
+    if (caller) {
+      const info = this.extensions.get(name);
+      await this.adminAsk(caller, `Switch the extension ${name} on again for ${describeScope(info.scope)}. It was approved at hash ${(info.approvedHash ?? "").slice(0, 12)}; its commands start again`, { type: "extension.enable", name }, signal);
+    }
+    const info = this.extensions.setEnabled(name, true, new Date().toISOString());
+    this.publishExtensions();
     void this.firePanels();
     return info;
   }
