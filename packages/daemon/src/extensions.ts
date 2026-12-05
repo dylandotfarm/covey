@@ -30,7 +30,7 @@ import { dirname, join } from "node:path";
 import { fleetKey, projectPool } from "@covey/client";
 import {
   EXTENSION_MANIFEST, extensionNameError,
-  type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type Project, type SourceInfo,
+  type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type PanelView, type Project, type SourceInfo,
 } from "@covey/protocol";
 import { EngineError } from "./engine.js";
 import type { ForgeKind } from "./integrate/forge.js";
@@ -39,8 +39,9 @@ import { isVerb, VERB_NAMES, WRITE_VERBS, type VerbName } from "./integrate/verb
 import type { Db } from "./db.js";
 import { readRules, type ScopedRules } from "./ruleConfig.js";
 import type { Rule } from "./rules.js";
-import { isNewThread } from "./rules.js";
+import { isNewThread, isRefresh } from "./rules.js";
 import { readSources, type SourceDef } from "./sourceConfig.js";
+import { readPanels, type PanelDef } from "./panelConfig.js";
 
 /** The most that one extension may hold. It bounds the work of a hash done before every session. */
 export const MAX_EXTENSION_FILES = 500;
@@ -131,10 +132,10 @@ export function changedFiles(was: Record<string, string>, now: Record<string, st
 export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>> }
 
 /** What the manifest says, as far as this covey reads it. */
-export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[] }
+export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[]; panels: PanelDef[] }
 
 /** Manifest keys a later step runs. Declared today, they run nothing, and the approval says so. */
-const LATER_KEYS = ["panels"];
+const LATER_KEYS: string[] = [];
 
 /** The `forge` key of a manifest, or what is wrong with it. Every `./` path must be a file the hash covers. */
 export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): ForgeManifest | null | { error: string } {
@@ -172,8 +173,10 @@ export function readManifest(name: string, files: Map<string, Buffer>): Manifest
   if ("error" in rules) return rules;
   const sources = readSources(o.sources, files);
   if ("error" in sources) return sources;
+  const panels = readPanels(o.panels, files);
+  if ("error" in panels) return panels;
   const unsupported = LATER_KEYS.filter((k) => k in o || [...files.keys()].some((f) => f === k || f.startsWith(`${k}/`) || f === `${k}.json`));
-  return { secrets: secrets as string[], unsupported, forge, rules, sources };
+  return { secrets: secrets as string[], unsupported, forge, rules, sources, panels };
 }
 
 /** The skills of a set of files: each `skills/<dir>/SKILL.md`, by directory name. */
@@ -230,6 +233,7 @@ export class Extensions {
   constructor(
     private db: Db, readonly root: string, private log: (msg: string) => void = () => {},
     private machineName: () => string = () => "this machine", private machineId: () => string = () => "this-machine",
+    private machineFleet: () => string | null = () => null,
   ) {}
 
   /** This machine, as an owner of sources. */
@@ -257,8 +261,29 @@ export class Extensions {
     const held = new Set(this.db.secretKeys("machine", ""));
     const missingSecrets = manifest.secrets.filter((k) => !held.has(k));
     const [state, reason] = this.stateOf(r, read, missingSecrets);
-    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}) } };
+    return { read, info: { ...base, hash: read.hash, state, ...(reason ? { reason } : {}), skills: skillsOf(read.files), secrets: manifest.secrets, unsupported: manifest.unsupported, ...(manifest.forge ? { forge: Object.keys(manifest.forge.verbs) } : {}), ...(manifest.rules.length ? { rules: manifest.rules.map((r) => r.id) } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(manifest.sources.length ? { sources: this.sourceInfos(r, manifest.sources, state, reason) } : {}), ...(manifest.panels.length ? { panels: this.panelViews(r, manifest.panels, state, reason) } : {}) } };
   }
+
+  /**
+   * Where each panel stands here, and the last answer the owner kept. A
+   * machine that is not the owner holds no answer and says where the panel
+   * runs; a panel that fails keeps its last good rows and says why (#132).
+   */
+  private panelViews(r: ExtensionRecord, defs: PanelDef[], state: ExtensionState, reason: string | undefined): PanelView[] {
+    const owner = r.owner ?? this.here();
+    const runsHere = owner.id === this.machineId();
+    return defs.map((d) => {
+      const st = runsHere ? this.db.getPanelState(r.name, d.id) : null;
+      const base = { extension: r.name, id: d.id, place: d.place, title: d.title, scope: r.scope, fleet: this.fleet(), owner: { id: owner.id, name: owner.name }, runsHere, every: d.every, rows: st?.answer?.rows ?? [], ...(st?.answer?.title ? { title: st.answer.title } : {}), ...(st?.at ? { at: st.at } : {}), ...(st?.lastRunAt ? { lastRunAt: st.lastRunAt } : {}) };
+      if (!runsHere) return { ...base, state: "elsewhere" as const, reason: `runs on ${owner.name}` };
+      if (state !== "approved") return { ...base, state: "stopped" as const, reason: `${r.name} is ${state}${reason ? `: ${reason}` : ""}, so the panel does not run` };
+      if (st?.lastError) return { ...base, state: "failed" as const, reason: st.lastError };
+      return { ...base, state: st?.at ? "ok" as const : "waiting" as const };
+    });
+  }
+
+  /** The fleet of this machine, as the views say it. */
+  private fleet(): string | null { return this.machineFleet(); }
 
   /** Where each source stands here: it runs on the owner and nowhere else, and the row says which. */
   private sourceInfos(r: ExtensionRecord, defs: SourceDef[], state: ExtensionState, reason: string | undefined): SourceInfo[] {
@@ -358,6 +383,7 @@ export class Extensions {
     }
     if (info.rules?.length) parts.push(this.describeRules(name, info.rules));
     if (info.sources?.length) parts.push(this.describeSources(name, info));
+    if (info.panels?.length) parts.push(this.describePanels(name, info));
     if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);
     return parts.join("; ");
   }
@@ -623,6 +649,16 @@ export class Extensions {
     return `it runs ${m.sources.length === 1 ? "this source" : "these sources"} on one machine only, ${owner.name}, which holds the secrets and the record of what was seen: ${each.join("; ")}`;
   }
 
+  /** The sentence that says what the panels of an extension would run, and where. */
+  private describePanels(name: string, info: ExtensionInfo): string {
+    const read = readExtensionFiles(this.dirOf(name));
+    const m = "error" in read ? null : readManifest(name, read.files);
+    const owner = info.owner ?? this.here();
+    if (!m || "error" in m) return `it holds the panels ${info.panels!.map((x) => x.id).join(", ")}`;
+    const each = m.panels.map((d) => `\`${d.run.join(" ")}\` every ${d.every} for the ${d.place} (limit ${Math.round(d.timeoutMs / 1000)}s${d.reads ? `; it reads the newest ${d.reads.limit} events of ${d.reads.kinds.join(", ")} from this machine's journal` : ""})`);
+    return `it runs ${m.panels.length === 1 ? "this panel" : "these panels"} on one machine only, ${owner.name}, which holds the secrets: ${each.join("; ")}. The rows it prints are shown to every client, and no code of it runs in a client`;
+  }
+
   /** The sentence that says what the rules of an extension would do, for the question the reader answers. */
   private describeRules(name: string, ids: string[]): string {
     const read = readExtensionFiles(this.dirOf(name));
@@ -633,6 +669,7 @@ export class Extensions {
       const on = Array.isArray(r.on) ? r.on.join(" or ") : r.on;
       const acts = r.do.map((a) => {
         if (typeof a === "string") return a;
+        if (isRefresh(a)) return `runs the panel ${a.refresh} at once, on the machine that owns it`;
         if (isNewThread(a)) return `starts a thread in the project ${a.newThread.project}${a.newThread.machine ? ` on ${a.newThread.machine}` : ""}, with the brief of the event as its first message`;
         return `runs \`${a.run.join(" ")}\` on this machine (limit ${Math.round((a.timeoutMs ?? 30_000) / 1000)}s)`;
       }).join(", then ");
@@ -676,6 +713,19 @@ export class Extensions {
       if (info.state !== "approved" || !read) continue;
       const m = readManifest(r.name, read.files);
       if (!("error" in m) && m.sources.length) out.push({ name: r.name, hash: read.hash, scope: r.scope, sources: m.sources });
+    }
+    return out;
+  }
+
+  /** The panels this machine runs now: the same rule as `ownedSources`, for the same reason. */
+  ownedPanels(): { name: string; hash: string; scope: ExtensionScope; panels: PanelDef[] }[] {
+    const out: { name: string; hash: string; scope: ExtensionScope; panels: PanelDef[] }[] = [];
+    for (const r of this.db.listExtensions()) {
+      if ((r.owner ?? this.here()).id !== this.machineId()) continue;
+      const { info, read } = this.inspect(r);
+      if (info.state !== "approved" || !read) continue;
+      const m = readManifest(r.name, read.files);
+      if (!("error" in m) && m.panels.length) out.push({ name: r.name, hash: read.hash, scope: r.scope, panels: m.panels });
     }
     return out;
   }

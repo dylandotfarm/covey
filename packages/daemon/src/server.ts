@@ -490,6 +490,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         });
       case "run.audit":
         return engine.runAudit(String(p.threadId), String(p.label ?? ""));
+      case "panel.list":
+        return { panels: engine.panelViews() };
       case "machine.restart": {
         const pid = process.pid;
         scheduleRestart(o.log);
@@ -514,13 +516,17 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
   if (o.builder.current) send({ push: "machine.appBuild", run: o.builder.current });
   // The same for a `claude update`, which downloads about 200 MB.
   if (o.claude.current) send({ push: "machine.claudeInstall", run: o.claude.current });
+  // The panels (#249): the last answer of each, now, so a client that connects later does not wait for an interval.
+  // The engine says the same list again whenever a panel changes, and a panel that went away is a list without it.
+  const unPanels = engine.onPanels((panels) => send({ push: "panel.updated", panels }));
+  send({ push: "panel.updated", panels: engine.panelViews() });
 
   ws.on("message", async (data) => {
     let req: RpcRequest;
     try { req = JSON.parse(data.toString()); } catch { return; }
     send(await rpc(req));
   });
-  ws.on("close", () => { closed.abort(); unUpdate(); unBuild(); unClaude(); for (const un of subs.values()) un(); subs.clear(); });
+  ws.on("close", () => { closed.abort(); unUpdate(); unBuild(); unClaude(); unPanels(); for (const un of subs.values()) un(); subs.clear(); });
   ws.on("error", () => {});
   // The ping needs a deadline, or it says nothing (#217). A client whose
   // computer went to sleep leaves the connection half open: no FIN arrives, the

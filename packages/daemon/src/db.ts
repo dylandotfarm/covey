@@ -24,6 +24,7 @@ import type {
 } from "@covey/protocol";
 import type { ExtensionRecord } from "./extensions.js";
 import type { SourceState } from "./sources.js";
+import type { PanelStored } from "./panels.js";
 
 /**
  * SQLite persistence using Node's built-in sqlite (no native deps).
@@ -147,6 +148,9 @@ export class Db {
       CREATE TABLE IF NOT EXISTS source_seen (
         ext TEXT NOT NULL, source TEXT NOT NULL, key TEXT NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL,
         PRIMARY KEY (ext, source, key));
+      CREATE TABLE IF NOT EXISTS panel_state (
+        ext TEXT NOT NULL, panel TEXT NOT NULL, json TEXT NOT NULL,
+        PRIMARY KEY (ext, panel));
       CREATE TABLE IF NOT EXISTS source_state (
         ext TEXT NOT NULL, source TEXT NOT NULL, json TEXT NOT NULL,
         PRIMARY KEY (ext, source));
@@ -294,6 +298,16 @@ export class Db {
   }
 
   // ---- sources (#248, step 5) ---------------------------------------------
+  getPanelState(ext: string, panel: string): PanelStored | null {
+    const r = this.sql.prepare("SELECT json FROM panel_state WHERE ext = ? AND panel = ?").get(ext, panel) as { json: string } | undefined;
+    return r ? JSON.parse(r.json) : null;
+  }
+  putPanelState(ext: string, panel: string, s: PanelStored) {
+    this.sql.prepare("INSERT OR REPLACE INTO panel_state(ext,panel,json) VALUES(?,?,?)").run(ext, panel, JSON.stringify(s));
+  }
+  clearPanels(ext: string) {
+    this.sql.prepare("DELETE FROM panel_state WHERE ext = ?").run(ext);
+  }
   getSourceState(ext: string, source: string): SourceState | null {
     const r = this.sql.prepare("SELECT json FROM source_state WHERE ext = ? AND source = ?").get(ext, source) as { json: string } | undefined;
     return r ? JSON.parse(r.json) : null;
@@ -319,6 +333,7 @@ export class Db {
   clearSources(ext: string) {
     this.sql.prepare("DELETE FROM source_seen WHERE ext = ?").run(ext);
     this.sql.prepare("DELETE FROM source_state WHERE ext = ?").run(ext);
+    this.sql.prepare("DELETE FROM panel_state WHERE ext = ?").run(ext);
   }
 
   // ---- threads ------------------------------------------------------------

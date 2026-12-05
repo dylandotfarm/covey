@@ -3,7 +3,7 @@ import {
   type MachineInfo, type ShellSnapshot, type ShellEvent, type ThreadEvent, type SavedMachine, type CommandEnvelope, type Command,
   type TerminalEvent, type TerminalId,
   type AppBuildRun,
-  type ClaudeInstallRun, type MachineUpdate,
+  type ClaudeInstallRun, type PanelView, type MachineUpdate,
 } from "@covey/protocol";
 import { uuid } from "./uuid.js";
 
@@ -77,6 +77,8 @@ export interface ClientEvents {
    * often the run that says `succeeded`.
    */
   machineClaudeInstall?(run: ClaudeInstallRun): void;
+  /** Every panel this machine holds, whole (#249). Sent on connect and at each change. */
+  machinePanels?(panels: PanelView[]): void;
 }
 
 const BACKOFF = [500, 1000, 2000, 4000, 8000];
@@ -555,6 +557,9 @@ export class MachineClient {
         return;
       case "machine.claudeInstall":
         this.ev.machineClaudeInstall?.(m.run);
+        return;
+      case "panel.updated":
+        this.ev.machinePanels?.(m.panels);
         return;
     }
   }
