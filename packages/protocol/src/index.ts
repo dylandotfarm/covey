@@ -12,6 +12,8 @@
  *    sidebar never pays for message bodies.
  */
 
+import type { EventsQuery, JournalEntry } from "./events.js";
+
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 3790;
 
@@ -3487,6 +3489,11 @@ export interface RpcMethods {
    * read runs with `args`. A write verb is never run: the report only says
    * whether the preset gives it.
    */
+  /**
+   * The journal of events (#251, step 3), newest first. It reads and never
+   * writes, and the socket is its whole gate, as it is for `forge.test`.
+   */
+  "events.list": { params: EventsQuery; result: { events: JournalEntry[] } };
   "forge.test": { params: { threadId: string; verb?: string; args?: Record<string, unknown>; pr?: number; issue?: number; branch?: string }; result: ForgeTestReport };
   /**
    * Record an extension directory as a set at a scope. A write is a
@@ -4151,3 +4158,5 @@ export interface MergeParty {
   id: string;
   integrator: boolean;
 }
+
+export * from "./events.js";

@@ -1,0 +1,265 @@
+/**
+ * The event bus (#251, step 3): one place where a decision becomes an event,
+ * the event is written down, and the rule table says what follows.
+ *
+ * Three rules hold it, and each is the design's:
+ *
+ *  - **The journal comes first.** Every event of a batch is written to the
+ *    `events` table before any action runs, and each action is recorded as
+ *    `started` before it starts and with its result after. A daemon that stops
+ *    in the middle leaves `started`, and the next start marks it `interrupted`.
+ *    Covey never runs an action again after a restart.
+ *  - **A failed action undoes nothing.** The decision stands, the next action
+ *    runs, and the reason goes in a note that names the action (#132).
+ *  - **A chain stops at a depth of three.** An event that an action made has
+ *    the id of the event whose action made it in `cause`. At the third link
+ *    the event is journaled and its actions do not run, and a note names the
+ *    rules that would have.
+ *
+ * `emit` never waits unless an action does, so an action that is plain
+ * synchronous work (a note) is finished when `emit` returns. The callers that
+ * were synchronous before this step stay so.
+ */
+import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { CoveyEvent, CoveyEventKind, EventActionRecord, EventDataMap, EventLink } from "@covey/protocol";
+import type { Db } from "./db.js";
+import { planBatch, type ActionName, type PlannedAction, type Rule } from "./rules.js";
+
+/** An event before the bus gives it an id, a time and a batch. */
+export interface EventDraft<K extends CoveyEventKind = CoveyEventKind> {
+  kind: K;
+  thread: string;
+  data: EventDataMap[K];
+  links?: EventLink[];
+  /** Set by the bus for an event an action made. A decider leaves it out. */
+  cause?: string | null;
+}
+
+/** Make a draft with its `data` checked against its kind. */
+export function draft<K extends CoveyEventKind>(kind: K, thread: string, data: EventDataMap[K], links: EventLink[] = []): EventDraft {
+  return { kind, thread, data, links } as EventDraft;
+}
+
+/** What an action did. `emit` is the events it made: they join the batch with the action's event as cause. */
+export interface ActionOutcome {
+  state: "done" | "skipped" | "failed";
+  detail?: string;
+  emit?: EventDraft[];
+}
+
+export interface ActionCall<S> {
+  rule: string;
+  action: ActionName;
+  /** The events of the batch that the rule matched. */
+  events: CoveyEvent[];
+  /** The whole batch so far, with what earlier actions added. */
+  batch: CoveyEvent[];
+  /** What the decider handed in beside the events: facts that are not for the journal. */
+  shared: S;
+}
+
+export type ActionHandler<S = unknown> = (call: ActionCall<S>) => ActionOutcome | void | Promise<ActionOutcome | void>;
+
+export interface BusOptions<S> {
+  db: Db;
+  now: () => number;
+  rules: () => readonly Rule[];
+  handlers: Partial<Record<ActionName, ActionHandler<S>>>;
+  /** Where an event is from: this machine's id and fleet. */
+  machine: () => { id: string; fleet: string | null };
+  /** The `projectPool` key of the thread's project, or null for a thread that is gone. */
+  project: (threadId: string) => string | null;
+  /** A line in the thread's own conversation, for a failure or a stopped chain. */
+  warn: (threadId: string, text: string) => void;
+  /** Redacts every string of a value. The journal holds what a comment said. */
+  redact: <T>(threadId: string, v: T) => T;
+  log?: (msg: string) => void;
+}
+
+/**
+ * The action that is running, so an event made inside it — an archive that
+ * emits `thread.archived`, a nested `emit` — has that action's event as its
+ * cause without every call between the two passing it down. `active` ends
+ * when the action does: a callback that arrives later from a session an
+ * action started is not caused by it, and saying so would be a guess.
+ */
+const running = new AsyncLocalStorage<{ cause: string; active: boolean }>();
+
+/** A chain of events that cause one another stops here. */
+export const MAX_CHAIN_DEPTH = 3;
+/** How long a row of the journal is kept: the watch's own span. */
+export const JOURNAL_KEEP_MS = 72 * 3_600_000;
+/** And the most rows the journal holds, whatever their age. */
+export const JOURNAL_CAP = 20_000;
+const PRUNE_EVERY_MS = 60_000;
+
+export interface EmitOptions<S> {
+  shared?: S;
+  /**
+   * Runs once, after the actions that decide (`merge`) and before the actions
+   * that act. The decider finishes its work here, with the whole batch in
+   * hand, and may add events — the budget is one.
+   */
+  settle?: (batch: CoveyEvent[], shared: S) => EventDraft[] | void;
+}
+
+/** The state of one `emit`. */
+interface Run<S> {
+  batchId: string;
+  batch: CoveyEvent[];
+  records: Map<string, EventActionRecord[]>;
+  ran: Set<string>;
+  stopped: Set<string>;
+  shared: S;
+}
+
+export class EventBus<S = undefined> {
+  private lastPrune = 0;
+
+  constructor(private o: BusOptions<S>) {}
+
+  /** Write down what a restart cut short, and trim the journal. Call once at start. */
+  start(): void {
+    const n = this.o.db.interruptEventActions(new Date(this.o.now()).toISOString());
+    if (n) this.o.log?.(`events: ${n} row${n === 1 ? "" : "s"} had an action that a restart cut short`);
+    this.prune(true);
+  }
+
+  /**
+   * Journal the drafts as one batch, then run what the rules call for.
+   * Returns every event of the batch, with the ones the actions added.
+   *
+   * This is not an `async` function on purpose: an `await` of a value that is
+   * ready still waits a turn of the event loop, and a caller that was
+   * synchronous before this step (`armUsageLimit`) must stay so.
+   */
+  emit(drafts: EventDraft[], opts: EmitOptions<S> = {}): Promise<CoveyEvent[]> {
+    const c: Run<S> = { batchId: randomUUID(), batch: [], records: new Map(), ran: new Set(), stopped: new Set(), shared: opts.shared as S };
+    this.journal(drafts, c);
+    if (c.batch.length === 0) return Promise.resolve(c.batch);
+    const finish = () => { this.prune(false); return c.batch; };
+    const second = () => {
+      if (opts.settle) {
+        const more = opts.settle(c.batch, c.shared);
+        if (more?.length) this.journal(more, c);
+      }
+      return this.drive(c, 1);
+    };
+    try {
+      const first = this.drive(c, 0);
+      const rest = first instanceof Promise ? first.then(second) : second();
+      return rest instanceof Promise ? rest.then(finish) : Promise.resolve(finish());
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  /** Run the planned actions of one phase, one at a time, planning again after each. */
+  private drive(c: Run<S>, phase: 0 | 1): void | Promise<void> {
+    for (;;) {
+      const next = this.nextAction(c, phase);
+      if (!next) return;
+      c.ran.add(`${next.rule}/${next.action}`);
+      const out = this.run(next, c);
+      const added = (o: ActionOutcome) => {
+        if (o.emit?.length) this.journal(o.emit.map((d) => ({ ...d, cause: d.cause ?? next.events[0]!.id })), c);
+      };
+      if (out instanceof Promise) return out.then((o) => { added(o); return this.drive(c, phase); });
+      added(out);
+    }
+  }
+
+  /** The first action of the plan that may run, or null. Events past the depth limit are named once and skipped. */
+  private nextAction(c: Run<S>, phase: 0 | 1): PlannedAction | null {
+    const plan = planBatch(this.o.rules(), c.batch, c.ran);
+    for (const p of plan) {
+      const live = p.events.filter((e) => !this.tooDeep(e, c.stopped, p));
+      if (live.length === 0) { c.ran.add(`${p.rule}/${p.action}`); continue; }
+      if ((p.action === "merge" ? 0 : 1) !== phase) continue;
+      return { ...p, events: live };
+    }
+    return null;
+  }
+
+  private tooDeep(e: CoveyEvent, stopped: Set<string>, p: PlannedAction): boolean {
+    if (this.depth(e) < MAX_CHAIN_DEPTH) return false;
+    if (!stopped.has(`${e.id}/${p.rule}`)) {
+      stopped.add(`${e.id}/${p.rule}`);
+      const text = `Covey stopped a chain of events at a depth of ${MAX_CHAIN_DEPTH}: ${e.kind} was caused by ${MAX_CHAIN_DEPTH} events before it, so the rule ${p.rule} did not run ${p.action}.`;
+      this.o.warn(e.thread, text);
+      this.o.log?.(`events: ${text}`);
+    }
+    return true;
+  }
+
+  /** How many causes lie behind this event. */
+  private depth(e: CoveyEvent): number {
+    let n = 0;
+    let cause = e.cause;
+    while (cause && n <= MAX_CHAIN_DEPTH) { n++; cause = this.o.db.getEvent(cause)?.event.cause ?? null; }
+    return n;
+  }
+
+  private ambientCause(): string | null {
+    const a = running.getStore();
+    return a?.active ? a.cause : null;
+  }
+
+  private journal(drafts: EventDraft[], c: Run<S>): void {
+    const at = new Date(this.o.now()).toISOString();
+    const where = this.o.machine();
+    for (const d of drafts) {
+      const e = this.o.redact(d.thread, {
+        id: randomUUID(), kind: d.kind, at, source: "covey", machine: where.id, fleet: where.fleet,
+        project: this.o.project(d.thread) ?? "", thread: d.thread, batch: c.batchId, cause: d.cause ?? this.ambientCause(), links: d.links ?? [], data: d.data,
+      } as CoveyEvent);
+      this.o.db.insertEvent(e, []);
+      c.batch.push(e);
+      c.records.set(e.id, []);
+    }
+  }
+
+  private run(p: PlannedAction, c: Run<S>): ActionOutcome | Promise<ActionOutcome> {
+    const record = (state: EventActionRecord["state"], detail: string | null): EventActionRecord => ({ rule: p.rule, action: p.action, state, detail, at: new Date(this.o.now()).toISOString() });
+    const write = (r: EventActionRecord, replace: boolean) => {
+      for (const e of p.events) {
+        const list = c.records.get(e.id) ?? [];
+        if (replace) list.pop();
+        list.push(r);
+        c.records.set(e.id, list);
+        this.o.db.setEventActions(e.id, list);
+      }
+    };
+    const handler = this.o.handlers[p.action];
+    if (!handler) { write(record("skipped", `no handler for ${p.action}`), false); return { state: "skipped" }; }
+    write(record("started", null), false);
+    const settle = (out: ActionOutcome | void): ActionOutcome => {
+      const o = out ?? { state: "done" as const };
+      write(record(o.state, o.detail ?? null), true);
+      return o;
+    };
+    const fail = (e: unknown): ActionOutcome => {
+      const reason = e instanceof Error ? e.message : String(e);
+      write(record("failed", reason), true);
+      this.o.warn(p.events[0]!.thread, `Covey could not run ${p.action} for the rule ${p.rule} after ${p.events[0]!.kind}: ${reason}. What covey decided stands.`);
+      return { state: "failed", detail: reason };
+    };
+    const scope = { cause: p.events[0]!.id, active: true };
+    try {
+      const out = running.run(scope, () => handler({ rule: p.rule, action: p.action, events: p.events, batch: c.batch, shared: c.shared }));
+      if (!(out instanceof Promise)) { scope.active = false; return settle(out); }
+      return out.then((o) => { scope.active = false; return settle(o); }, (e) => { scope.active = false; return fail(e); });
+    } catch (e) {
+      scope.active = false;
+      return fail(e);
+    }
+  }
+
+  private prune(force: boolean): void {
+    const now = this.o.now();
+    if (!force && now - this.lastPrune < PRUNE_EVERY_MS) return;
+    this.lastPrune = now;
+    this.o.db.pruneEvents(new Date(now - JOURNAL_KEEP_MS).toISOString(), JOURNAL_CAP);
+  }
+}

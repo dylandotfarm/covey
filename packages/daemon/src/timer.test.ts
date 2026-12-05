@@ -432,3 +432,21 @@ test("a timer that goes, moves, or is archived while an earlier one fires is not
   assert.equal(s.thread("archived").archivedAt, "2026-11-14T10:01:30Z", "a thread the reader put away came back");
   for (const id of ["cleared", "moved", "archived"]) assert.equal(s.turns(id).length, 0, id);
 });
+
+// ---- the journal of events (#251, step 3) -------------------------------------
+
+test("a timer that fires is an event, and its rule is the one turn", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1");
+  await s.set("t1", 10 * MINUTE, "the CI run on main");
+  s.advance(10 * MINUTE);
+  await s.tick();
+  const [row] = s.db.listEvents({ kind: "timer.fired" });
+  assert.deepEqual(row!.event.data, { round: 1, note: "the CI run on main" });
+  assert.deepEqual(row!.actions.map((a) => `${a.rule}/${a.action}:${a.state}`), ["timer.turn/turn:done"]);
+  assert.equal(s.turns("t1").length, 1, "one turn, as before");
+  s.advance(10 * MINUTE);
+  await s.tick();
+  assert.equal(s.db.listEvents({ kind: "timer.fired" }).length, 1, "a timer fires once");
+});

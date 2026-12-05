@@ -891,3 +891,104 @@ test("a comment older than the seat changes nothing", async (t) => {
   // the daemon wrote is never undone by an older copy of itself.
   assert.deepEqual(s.reviewers("t1")[0], before);
 });
+
+// ---- the journal of events (#251, step 3) -------------------------------------
+
+/** What the rules did about one journal row, as `rule/action:state`. */
+const didRow = (e: { actions: { rule: string; action: string; state: string }[] }) => e.actions.map((a) => `${a.rule}/${a.action}:${a.state}`);
+
+test("a pull request that opens with a reviewer is an event whose rule starts the reviewer", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1");
+  const opened = await s.open("t1");
+  await settle();
+  const [row] = s.db.listEvents({ kind: "pr.opened" });
+  assert.equal((row!.event.data as { reviews: number }).reviews, 1);
+  assert.deepEqual(didRow(row!), ["opened.review/review:done"]);
+  assert.equal(row!.actions[0]!.detail, "1 reviewer started");
+  assert.equal(opened.reviewers.length, 1);
+});
+
+test("a sign-off is an event whose rules note and archive the reviewer, and the archive names its cause", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1");
+  const opened = await s.open("t1");
+  await settle();
+  const reviewerId = opened.reviewers[0]!;
+  await s.engine.reviewDecide({ threadId: reviewerId, verdict: "approve", body: "Reads right." });
+  await settle();
+  const [row] = s.db.listEvents({ kind: "review.signedOff" });
+  assert.equal(row!.event.thread, reviewerId, "the event is about the reviewer");
+  assert.deepEqual(row!.event.data, { author: "t1", number: 101, signedOff: 1, required: 1, note: "Reads right." });
+  assert.deepEqual(didRow(row!), ["signedoff.note/note:done", "signedoff.note/archive:done"]);
+  assert.ok(s.thread(reviewerId).archivedAt);
+  assert.match(s.notes(reviewerId).find((n) => /Signed off/.test(n))!, /1 of 1 automated reviews have signed off/);
+  const [archived] = s.db.listEvents({ kind: "thread.archived", thread: reviewerId });
+  assert.equal(archived!.event.cause, row!.event.id);
+});
+
+test("asking for changes is an event whose rule notes, and the reviewer stays", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1");
+  const opened = await s.open("t1");
+  await settle();
+  const reviewerId = opened.reviewers[0]!;
+  await s.engine.reviewDecide({ threadId: reviewerId, verdict: "changes", body: "Rename it." });
+  await settle();
+  const [row] = s.db.listEvents({ kind: "review.changesRequested" });
+  assert.deepEqual(didRow(row!), ["changes.note/note:done"]);
+  assert.equal(s.thread(reviewerId).archivedAt, null);
+});
+
+test("a dropped review is an event: a turn for an author that watches, and a note for one that does not", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1");
+  const opened = await s.open("t1", { merge: "auto" });
+  await settle();
+  await s.command({ type: "thread.archive", threadId: opened.reviewers[0]!, archived: true });
+  await settle();
+  const [row] = s.db.listEvents({ kind: "review.dropped" });
+  assert.deepEqual(row!.event.data, { author: "t1", number: 101, why: "somebody archived the review thread before it decided", watching: true });
+  assert.deepEqual(didRow(row!), ["dropped.turn/turn:done"]);
+  assert.ok(s.turns("t1").some((x) => /ended with no verdict/.test(x)));
+
+  // The same drop on a pull request nobody watches any more is a note.
+  s.newThread("t2");
+  const second = await s.open("t2");
+  await settle();
+  const author = s.thread("t2");
+  author.watch = { ...author.watch!, state: "dropped" };
+  s.db.putThread(author);
+  await s.command({ type: "thread.archive", threadId: second.reviewers[0]!, archived: true });
+  await settle();
+  const [quiet] = s.db.listEvents({ kind: "review.dropped", limit: 1 });
+  assert.equal((quiet!.event.data as { watching: boolean }).watching, false);
+  assert.deepEqual(didRow(quiet!), ["dropped.note/note:done"]);
+  assert.ok(s.notes("t2").some((x) => /ended with no verdict/.test(x)));
+});
+
+test("a reviewer that is out of rounds is an event: the rules write one note and make no turn, and the author hears it dropped", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.newThread("t1");
+  const opened = await s.open("t1");
+  await settle();
+  const reviewerId = opened.reviewers[0]!;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  await s.poll();
+  // Three pushes spend the reviewer's three rounds, and the fourth is the one that finds it spent.
+  for (const sha of ["aaa1111", "bbb2222", "ccc3333", "ddd4444"]) { facts.headRefOid = sha; await s.poll(); }
+  await settle();
+  const spent = s.db.listEvents({ kind: "watch.budgetSpent", thread: reviewerId });
+  assert.equal(spent.length, 1);
+  assert.equal((spent[0]!.event.data as { role: string }).role, "reviewer");
+  assert.deepEqual(didRow(spent[0]!), ["budget.reviewer/note:done"]);
+  const pushed = s.db.listEvents({ kind: "pr.pushed", thread: reviewerId })[0]!;
+  assert.deepEqual(didRow(pushed), [], "the exclusive rule took the turn away");
+  assert.equal(s.thread(reviewerId).watch!.state, "blocked");
+  assert.equal(s.db.listEvents({ kind: "review.dropped" }).length, 1);
+});

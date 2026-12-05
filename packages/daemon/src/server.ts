@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle } from "@covey/protocol";
+import { PROTOCOL_VERSION, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type EventsQuery } from "@covey/protocol";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
 import { serveApk } from "./apk.js";
@@ -385,7 +385,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "forge.test": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "forge.test": case "events.list": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe":
         return transcribeRpc(p);
@@ -600,8 +600,11 @@ async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "ad
  * chat alone: the admin tier is the gate, and the reader is asked before an
  * approval or a removal. A client that names no thread is a person's own.
  */
-async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "forge.test", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove" | "extension.export" | "extension.put" | "forge.test" | "events.list", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown; bundle?: unknown; thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   // `forge.test` runs the reads of a preset and writes nothing: the socket is its gate.
+  // The journal reads and never writes, and the socket is its whole gate, as it
+  // is for `forge.test`: a client that may open a shell here may read it.
+  if (method === "events.list") return { events: engine.db.listEvents(eventsQuery(p)) };
   if (method === "forge.test") return engine.forgeTest(p as unknown as Parameters<Engine["forgeTest"]>[0]);
   const name = String(p.name ?? "");
   if (method === "extension.list") return { extensions: engine.extensions.list() };
@@ -654,4 +657,13 @@ async function setClaude(engine: Engine, raw: unknown): Promise<ClaudeInstall> {
   if (path && !findClaudes().includes(path)) throw new EngineError("bad_path", `${path} is not a \`claude\` covey found on this machine`);
   engine.machine.settings = { ...saveMachineSettings({ claudePath: path }), bind: engine.machine.settings.bind };
   return (await engine.refreshClaude()) ?? claudeVersions();
+}
+
+/** A journal query from the wire: each field is kept only if it has the right type. */
+function eventsQuery(p: { thread?: unknown; kind?: unknown; batch?: unknown; since?: unknown; limit?: unknown }): EventsQuery {
+  return {
+    ...(typeof p.thread === "string" ? { thread: p.thread } : {}), ...(typeof p.kind === "string" ? { kind: p.kind } : {}),
+    ...(typeof p.batch === "string" ? { batch: p.batch } : {}), ...(typeof p.since === "string" ? { since: p.since } : {}),
+    ...(typeof p.limit === "number" ? { limit: p.limit } : {}),
+  };
 }
