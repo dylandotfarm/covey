@@ -27,7 +27,7 @@ export const DECISION_HOSTS: { id: DecisionProvider; label: string; hint: string
   { id: "anthropic", label: "Anthropic-compatible chat", hint: "POST /v1/messages, asked the same questions", baseUrl: "https://api.anthropic.com", model: "" },
 ];
 
-export type DecisionRowId = "provider" | "baseUrl" | "model" | "secret" | "key" | "behind";
+export type DecisionRowId = "provider" | "baseUrl" | "model" | "secret" | "key" | "behind" | "reviewPass";
 
 export interface DecisionRow {
   id: DecisionRowId;
@@ -57,10 +57,16 @@ export function decisionRows(d: DecisionSettings | null | undefined, keySet: boo
     { id: "secret", label: "Key name", value: d?.secret || DEFAULT_DECISION_SECRET, hint: "the machine secret that holds the key" },
     { id: "key", label: "Key", value: keySet === true ? "set" : keySet === false ? "not set" : "unknown", hint: "kept on this machine only" },
     { id: "behind", label: "Merge the base when behind", value: d?.behind ? "on" : "off", hint: d?.behind ? "the daemon does it; a note says so" : missing ?? "a branch that is behind gets a turn" },
+    { id: "reviewPass", label: "Skip a review pass with no new diff", value: d?.reviewPass ? "on" : "off", hint: d?.reviewPass ? "a note says so" : missing ?? "every push wakes the reviewer" },
   ];
 }
 
+/** The switches, in the order of the rows. Each is one decision. */
+export const DECISION_SWITCHES = ["behind", "reviewPass"] as const;
+export type DecisionSwitch = (typeof DECISION_SWITCHES)[number];
+
 /** The one line a client says after a switch is turned on. */
-export function decisionOnNote(name: string): string {
+export function decisionOnNote(name: string, which: DecisionSwitch = "behind"): string {
+  if (which === "reviewPass") return `${name}: when the author pushes and the diff of the pull request is the same, the reviewer is not woken. A push that changes the diff always wakes it.`;
   return `${name}: when a branch is behind and the merge is clean, the daemon merges the base and pushes the branch. It never merges a pull request.`;
 }
