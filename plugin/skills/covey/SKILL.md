@@ -383,6 +383,22 @@ The rules:
 It works in a local project too: it needs no repository, no branch and no pull
 request.
 
+## Why did covey do that: `covey events`
+
+Covey writes down every event that makes it act: a checks verdict, a merge, a
+review that signs off, a timer that fires, a usage limit that hits. Each row
+says which rule ran which action and how it ended. Read it when the user asks
+why a thread was archived, why a merge did not happen, or why no turn came.
+
+```
+covey events --mine                 this thread's events, newest first
+covey events --kind pr.merged       one kind, on this machine
+covey events --batch <id>           the events of one poll, with what each caused
+covey events --since 2h --json      the last two hours, as JSON
+```
+
+It reads and never writes, and rows are kept for 72 hours.
+
 ## The other threads of this project
 
 A project is one row for the reader and several machines underneath. The same
@@ -711,6 +727,8 @@ covey threads files <id> [<dir>]
                               what is in its working directory
 covey threads get <id> <path> [--out F]
                               one file out of it
+covey events [--mine] [--kind K] [--batch B] [--since 2h] [--limit N] [--json]
+                              the journal of events on this machine, and what each rule did
 covey env                     the secrets this thread can use, by name
 covey env exec -- <cmd>       run one command with those secrets in its environment
 covey forge test [--verb V [--args JSON]] [--pr N] [--issue N]

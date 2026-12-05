@@ -17,6 +17,10 @@ import type {
   UsageGroup,
   UsageGroupBy,
   UsageTotals,
+  CoveyEvent,
+  EventActionRecord,
+  EventsQuery,
+  JournalEntry,
 } from "@covey/protocol";
 import type { ExtensionRecord } from "./extensions.js";
 
@@ -32,6 +36,7 @@ import type { ExtensionRecord } from "./extensions.js";
  *  command_receipts                 — idempotency for retried commands
  *  secrets                          — a project's or a thread's environment (#126)
  *  extensions                       — the scope record and approval of each extension (#248)
+ *  events                           — the journal of events and what each one did (#251)
  */
 /** Take over the database that the previous name of this program wrote. The
  *  checkpoint empties the write-ahead log first, so the move keeps every turn
@@ -132,6 +137,12 @@ export class Db {
         PRIMARY KEY (scope, owner_id, key));
       CREATE TABLE IF NOT EXISTS extensions (
         name TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, at TEXT NOT NULL,
+        kind TEXT NOT NULL, thread_id TEXT NOT NULL, batch TEXT NOT NULL, cause TEXT,
+        json TEXT NOT NULL, actions TEXT NOT NULL DEFAULT '[]');
+      CREATE INDEX IF NOT EXISTS events_thread ON events(thread_id, seq);
+      CREATE INDEX IF NOT EXISTS events_at ON events(at);
     `);
     const cols = (this.sql.prepare("PRAGMA table_info(turn_checkpoints)").all() as any[]).map((c) => c.name);
     if (!cols.includes("user_message_uuid")) this.sql.exec("ALTER TABLE turn_checkpoints ADD COLUMN user_message_uuid TEXT");
@@ -209,6 +220,49 @@ export class Db {
   }
   deleteSecrets(scope: SecretScope, ownerId: string) {
     this.sql.prepare("DELETE FROM secrets WHERE scope = ? AND owner_id = ?").run(scope, ownerId);
+  }
+
+  // ---- the journal of events (#251, step 3) ---------------------------------
+  insertEvent(e: CoveyEvent, actions: EventActionRecord[]): void {
+    this.sql.prepare("INSERT OR IGNORE INTO events(id,at,kind,thread_id,batch,cause,json,actions) VALUES(?,?,?,?,?,?,?,?)")
+      .run(e.id, e.at, e.kind, e.thread, e.batch, e.cause, JSON.stringify(e), JSON.stringify(actions));
+  }
+  setEventActions(id: string, actions: EventActionRecord[]): void {
+    this.sql.prepare("UPDATE events SET actions = ? WHERE id = ?").run(JSON.stringify(actions), id);
+  }
+  getEvent(id: string): JournalEntry | null {
+    const r = this.sql.prepare("SELECT json, actions FROM events WHERE id = ?").get(id) as { json: string; actions: string } | undefined;
+    return r ? { event: JSON.parse(r.json), actions: JSON.parse(r.actions) } : null;
+  }
+  /** The newest rows first. A thread may be named by as much of its id as names one. */
+  listEvents(q: EventsQuery): JournalEntry[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (q.thread) { where.push("thread_id LIKE ?"); args.push(`${q.thread.replace(/[%_]/g, "")}%`); }
+    if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
+    if (q.batch) { where.push("batch = ?"); args.push(q.batch); }
+    if (q.since) { where.push("at > ?"); args.push(q.since); }
+    const limit = Math.max(1, Math.min(Math.floor(q.limit ?? 50), 1000));
+    const rows = this.sql.prepare(`SELECT json, actions FROM events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq DESC LIMIT ${limit}`)
+      .all(...args) as { json: string; actions: string }[];
+    return rows.map((r) => ({ event: JSON.parse(r.json), actions: JSON.parse(r.actions) }));
+  }
+  /** Keep rows newer than `before`, and at most `cap` of them. */
+  pruneEvents(before: string, cap: number): void {
+    this.sql.prepare("DELETE FROM events WHERE at < ?").run(before);
+    this.sql.prepare("DELETE FROM events WHERE seq <= COALESCE((SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?), 0)").run(cap);
+  }
+  /**
+   * An action that was `started` when the daemon stopped did not finish, and
+   * covey does not know how far it got. It is marked, and never run again.
+   */
+  interruptEventActions(at: string): number {
+    const rows = this.sql.prepare("SELECT id, actions FROM events WHERE actions LIKE '%\"started\"%'").all() as { id: string; actions: string }[];
+    for (const r of rows) {
+      const next = (JSON.parse(r.actions) as EventActionRecord[]).map((a) => (a.state === "started" ? { ...a, state: "interrupted" as const, detail: "the daemon stopped before this action finished", at } : a));
+      this.setEventActions(r.id, next);
+    }
+    return rows.length;
   }
 
   // ---- extensions (#248) --------------------------------------------------

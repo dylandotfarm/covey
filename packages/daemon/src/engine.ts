@@ -47,12 +47,16 @@ import { buildQueue } from "./integrate/queue.js";
 import { findingFor } from "./integrate/audit.js";
 import { mergeMember } from "./integrate/merge.js";
 import { unwrapMarkdown } from "./integrate/reflow.js";
-import { news, emptyCursor, describeNews, describeArchive, asksForWork, endsWatch, splitForBudget, mergeReadiness, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
+import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
+import { EventBus, draft, type ActionOutcome, type EventDraft } from "./events.js";
+import { rulesFor } from "./rules.js";
+import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
+import { eventOf, pullLink } from "./eventsOf.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
-import { SETUP_TURN, claudeReady, fleetOf, limitLeftLabel, setupNote, timerLabel } from "@covey/client";
+import { SETUP_TURN, claudeReady, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
 export class EngineError extends Error {
   constructor(public code: string, message: string) { super(message); }
@@ -287,12 +291,21 @@ export class Engine {
   private daemonAsks = new Map<string, { item: ApprovalItem; settle: (status: "allowed" | "denied" | "expired") => void }>();
   /** The extensions of this machine (#248): the directories, the scope records and the approvals. */
   readonly extensions: Extensions;
+  /**
+   * Where a decision becomes an event, the event is written to the journal, and
+   * the rule table says what follows (#251, step 3).
+   */
+  readonly events: EventBus<Shared | undefined>;
+  /** The thread as the clients last saw it, so `threadNews` can read a change. */
+  private seenThreads = new Map<string, Thread>();
   /** The `chat.open` in flight, so two clients that ask at once get one thread. */
   private chatOpening: Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> | null = null;
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
     this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name);
+    this.events = this.makeEventBus();
+    this.events.start();
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
       const queued = db.flaggedUserItems(t.id, "queued");
@@ -329,6 +342,56 @@ export class Engine {
 
   private now(): number {
     return this.opts.now ? this.opts.now() : Date.now();
+  }
+
+  /**
+   * The bus, with the built-in actions and today's rule table. The table is
+   * read again for every batch, because a setting such as `archiveOnMerge`
+   * changes it while the daemon runs.
+   */
+  private makeEventBus(): EventBus<Shared | undefined> {
+    const actions = builtinActions({
+      note: (id, tone, text) => this.note(id, tone, text),
+      archiveWhenIdle: (id) => this.archiveWhenIdle(id),
+      sendTurn: async (id, text) => { await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: id, turnId: randomUUID(), text, system: true }); },
+    });
+    return new EventBus<Shared | undefined>({
+      db: this.db,
+      now: () => this.now(),
+      rules: () => rulesFor(this.machine.settings),
+      handlers: actions,
+      machine: () => ({ id: this.machine.machineId, fleet: this.machine.settings.fleet ?? null }),
+      project: (id) => {
+        const t = this.db.getThread(id);
+        const p = t && this.db.getProject(t.projectId);
+        return p ? projectPool(p) ?? p.id : null;
+      },
+      warn: (id, text) => this.note(id, "warning", text),
+      redact: (id, v) => this.redact(id, v),
+      log: this.opts.log,
+    });
+  }
+
+  /**
+   * Tell every client a thread changed, and say what the change is worth:
+   * `threadNews` runs here as well as in the clients, so `thread.done`,
+   * `thread.failed` and `thread.waiting` are events. It reads a change and
+   * never a state, so the first row of a thread this daemon has seen says
+   * nothing — which is also what keeps a restart from announcing history.
+   */
+  /** Emit from a caller that cannot wait. A journal write that throws is logged, never an unhandled rejection. */
+  private emitQuietly(drafts: EventDraft[], opts?: Parameters<EventBus<Shared | undefined>["emit"]>[1]): void {
+    this.events.emit(drafts, opts).catch((e: unknown) => this.opts.log?.(`events: could not emit ${drafts.map((d) => d.kind).join(",")}: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  private emitUpserted(t: Thread): number {
+    const prev = this.seenThreads.get(t.id);
+    this.seenThreads.set(t.id, structuredClone(t));
+    const seq = this.emitShell({ kind: "thread.upserted", thread: t });
+    const news = prev ? threadNews(prev, t) : null;
+    const kind = news?.mark === "done" ? "thread.done" : news?.mark === "error" ? "thread.failed" : news?.mark === "approval" ? "thread.waiting" : null;
+    if (news && kind) this.emitQuietly([draft(kind, t.id, { lead: news.lead, title: t.title })]);
+    return seq;
   }
 
   onShell(l: ShellListener) { this.shellListeners.add(l); return () => this.shellListeners.delete(l); }
@@ -540,7 +603,7 @@ export class Engine {
     t.updatedAt = new Date().toISOString();
     this.db.putThread(t);
     this.emitThread(t.id, { kind: "thread.updated", thread: t });
-    return this.emitShell({ kind: "thread.upserted", thread: t });
+    return this.emitUpserted(t);
   }
 
   private persistItem(rawItem: TimelineItem): number {
@@ -1283,7 +1346,7 @@ export class Engine {
         this.db.putThread(t);
         if (cleanStart) this.note(t.id, ...cleanStartNote(cleanStart));
         if (cmd.issue !== undefined) await this.takeIssue(t, cmd.issue, p, cmd.title === undefined);
-        return this.emitShell({ kind: "thread.upserted", thread: this.db.getThread(t.id) ?? t });
+        return this.emitUpserted(this.db.getThread(t.id) ?? t);
       }
       case "thread.rename": return this.mutateThread(cmd.threadId, (t) => { t.title = cmd.title; t.titleAuto = false; t.titleSource = "user"; });
       case "thread.clear": {
@@ -1414,7 +1477,7 @@ export class Engine {
           // "ended with no verdict" turn on a thread the reader just put away.
           await this.windUpReviewers(fresh, "the thread that wrote the change was archived", true);
         }
-        return this.mutateThread(cmd.threadId, (x) => { x.archivedAt = cmd.archived ? now : null; });
+        return this.setArchived(t, cmd.archived, now);
       }
       case "thread.pin": return this.mutateThread(cmd.threadId, (t) => { t.pinnedAt = cmd.pinned ? now : null; });
       case "thread.delete": {
@@ -1426,7 +1489,7 @@ export class Engine {
         await stopProcesses(procs);
         this.closeTerminalsOf([t.id]);
         this.queues.delete(t.id);
-        this.forgetAuthFailure(t.id);
+        this.forgetAuthFailure(t.id); this.seenThreads.delete(t.id);
         // Told before the row goes: `dropReviewer` reads this thread to find the
         // author, and a thread already deleted names nobody.
         if (t.reviewOf) await this.dropReviewer(t, "somebody deleted the review thread before it decided");
@@ -1891,7 +1954,8 @@ export class Engine {
       t.titleSource = "creator";
     }
     this.db.putThread(t);
-    this.note(t.id, "info", `Took issue #${issue}${facts?.title ? ` (${facts.title})` : ""}.`);
+    const links = facts?.url ? [{ kind: "issue" as const, label: `#${issue}`, url: facts.url }] : [];
+    await this.events.emit([draft("issue.taken", t.id, { number: issue, title: facts?.title ?? null }, links)], { shared: { notes: () => [{ tone: "info", text: `Took issue #${issue}${facts?.title ? ` (${facts.title})` : ""}.` }] } satisfies Shared });
   }
 
   /**
@@ -1971,10 +2035,20 @@ export class Engine {
     // throw: the pull request is already open on GitHub, and an error here
     // would tell the agent its own work failed. A review nobody could start
     // is a review nobody is waiting for, so the requirement is not raised.
-    const reviewers = await this.startReviewers(fresh.id, reviewCount(params.reviews)).catch((e: any) => {
-      this.note(fresh.id, "warning", `Could not start the automated review of pull request #${opened.number}: ${e?.message ?? String(e)}. The pull request stands, with no review required. Ask again with \`covey pr review\`.`);
-      return [] as string[];
-    });
+    let reviewers: string[] = [];
+    const shared: Shared = {
+      review: async () => {
+        try {
+          reviewers = await this.startReviewers(fresh.id, reviewCount(params.reviews));
+          return { state: "done", detail: `${reviewers.length} reviewer${reviewers.length === 1 ? "" : "s"} started` };
+        } catch (e: any) {
+          this.note(fresh.id, "warning", `Could not start the automated review of pull request #${opened.number}: ${e?.message ?? String(e)}. The pull request stands, with no review required. Ask again with \`covey pr review\`.`);
+          return { state: "failed", detail: String(e?.message ?? e) };
+        }
+      },
+    };
+    const w = fresh.watch;
+    await this.events.emit([draft("pr.opened", fresh.id, { role: "author", number: opened.number, url: opened.url, branch: t.branch, base, policy: w?.merge ?? "manual", reviews: reviewCount(params.reviews) }, [pullLink(opened)])], { shared });
     return { ...opened, reviewers };
   }
 
@@ -2205,19 +2279,24 @@ export class Engine {
     const state: ReviewerState = verdict === "approved" ? "signedOff" : "changesRequested";
     const review = this.recordVerdict(t, state, firstLine(params.body ?? ""));
     const standing = reviewStanding(review);
+    const links = [pullLink({ number: r.number, url: r.url })];
+    const base = { author: r.authorThreadId, number: r.number };
     if (verdict === "approved") {
       // The review is over, so the thread hands its worktree back. The author
       // hears the sign-off through its own poll, with the comment beside it:
-      // what is on the pull request travels on one channel.
-      this.note(t.id, "info", `Signed off on pull request #${r.number}. ${standing.signedOff} of ${standing.required} automated reviews have signed off. This thread is archived; there is nothing more to do.`);
-      // `archiveWhenIdle`, never a plain archive: `covey review approve` runs
-      // from inside the reviewer's own turn, so the thread is always busy at
-      // this moment and a direct archive is refused as `busy`. Every reviewer
-      // that signed off between #196 and this line stayed on the sidebar for
-      // that reason, with nothing but a warning note to say so.
-      await this.archiveWhenIdle(t.id);
+      // what is on the pull request travels on one channel. The rules say what
+      // follows (`signedoff.note`): the note, and then `archiveWhenIdle` and
+      // never a plain archive, because `covey review approve` runs from inside
+      // the reviewer's own turn, so the thread is always busy at this moment
+      // and a direct archive is refused as `busy`. Every reviewer that signed
+      // off between #196 and that rule stayed on the sidebar for that reason.
+      const text = `Signed off on pull request #${r.number}. ${standing.signedOff} of ${standing.required} automated reviews have signed off. This thread is archived; there is nothing more to do.`;
+      await this.events.emit([draft("review.signedOff", t.id, { ...base, signedOff: standing.signedOff, required: standing.required, note: firstLine(params.body ?? "") }, links)],
+        { shared: { notes: () => [{ tone: "info", text }] } satisfies Shared });
     } else {
-      this.note(t.id, "info", `Asked for changes on pull request #${r.number}. Covey holds the merge until you sign off, and wakes this thread when the author pushes.`);
+      const text = `Asked for changes on pull request #${r.number}. Covey holds the merge until you sign off, and wakes this thread when the author pushes.`;
+      await this.events.emit([draft("review.changesRequested", t.id, { ...base, note: firstLine(params.body ?? "") }, links)],
+        { shared: { notes: () => [{ tone: "info", text }] } satisfies Shared });
     }
     return { number: left.number, url: left.url, state, signedOff: standing.signedOff, required: standing.required };
   }
@@ -2360,9 +2439,13 @@ export class Engine {
     if (!author || !mine || mine.state !== "reviewing") return;
     const review = this.recordVerdict(reviewThread, "dropped", why);
     const text = describeDropped({ seat: { index: r.index, of: r.of }, number: r.number, url: r.url, why, review });
-    if (author.watch?.state !== "watching") { this.note(author.id, "warning", text); return; }
-    await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: author.id, turnId: randomUUID(), text, system: true })
-      .catch((e: any) => this.note(author.id, "warning", `${text}\n\n(covey could not deliver this as a turn: ${e?.message ?? String(e)})`));
+    // The author is told as a turn while it watches, and as a note when it does
+    // not (`dropped.turn`, `dropped.note`).
+    const shared: Shared = {
+      notes: () => [{ thread: author.id, tone: "warning", text }],
+      turn: () => ({ thread: author.id, text, onError: (m) => `${text}\n\n(covey could not deliver this as a turn: ${m})` }),
+    };
+    await this.events.emit([draft("review.dropped", reviewThread.id, { author: author.id, number: r.number, why, watching: author.watch?.state === "watching" }, [pullLink({ number: r.number, url: r.url })])], { shared });
   }
 
   // ---- the item view (#108): one number, read and acted on from a client ----
@@ -2618,8 +2701,8 @@ export class Engine {
       // A turn, and not a note: a note is read by a person, and a turn resumes
       // the session the engine released. That is the whole reason a timer
       // exists — it is the watch's rule under another name.
-      await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: id, turnId: randomUUID(), text: timerTurn(timer, now), system: true })
-        .catch((e: any) => this.note(id, "warning", `The timer was up, but covey could not deliver it as a turn: ${e?.message ?? String(e)}. Nothing else will wake this thread.`));
+      const shared: Shared = { turn: () => ({ thread: id, text: timerTurn(timer, now), onError: (m) => `The timer was up, but covey could not deliver it as a turn: ${m}. Nothing else will wake this thread.` }) };
+      await this.events.emit([draft("timer.fired", id, { round: timer.round, note: timer.note })], { shared });
     }
     return woke;
   }
@@ -2689,11 +2772,6 @@ export class Engine {
       live.error = null;
       live.quiet = events.length ? 0 : live.quiet + 1;
 
-      // The merge, under `auto`. Nothing in this batch may ask for work, the
-      // pull request must be ready by every fact GitHub reports, and the
-      // thread must be idle: #45 established that a merge under a running
-      // turn hides the commits it is about to push. One try per head, so a
-      // refusal is not a loop.
       // Computed under either policy, and kept on the watch (#172). A `manual`
       // watch is the one that most wants it: its whole purpose is to tell a
       // person the branch is ready, and a phone's cover screen has room for
@@ -2702,122 +2780,159 @@ export class Engine {
       // so it is handed in. A `reviewer` watch carries none: a reviewer never
       // merges, and the readiness of the change is the author's row to hold.
       const ready = mergeReadiness(facts, base, live.review);
+      const wasReady = live.readiness?.ready === true;
       live.readiness = ready;
-
-      if (live.merge === "auto" && facts.state === "OPEN" && !events.some((e) => asksForWork(e, role)) && cursor.mergeTried !== facts.headRefOid) {
-        const running = fresh.latestTurn?.state === "running" || fresh.status === "running" || fresh.status === "starting";
-        if (ready.ready && !running) {
-          const merger = this.forgeFor(p, { cwd: t.worktreePath ?? p.workspaceRoot, allowMerge: true });
-          try {
-            await merger.mergePullRequest!(live.number, live.mergeMethod);
-            events.push({ kind: "merged", by: "covey", method: live.mergeMethod } satisfies WatchEvent);
-            this.opts.log?.(`watch merged thread=${fresh.id.slice(0, 8)} pr=#${live.number} method=${live.mergeMethod}`);
-          } catch (e: any) {
-            live.cursor = { ...live.cursor, mergeTried: facts.headRefOid };
-            events.push({ kind: "mergeFailed", error: String(e?.stderr ?? e?.message ?? e).trim().split("\n")[0] ?? "gh failed" } satisfies WatchEvent);
-          }
-        } else if (ready.ready && running) {
-          this.opts.log?.(`watch holds the merge thread=${fresh.id.slice(0, 8)} pr=#${live.number}: a turn is running`);
-        }
-      }
-      if (events.length === 0) { this.saveWatch(fresh, facts.comments, false); return; }
-
-      const ctx = {
-        branch: fresh.pullRequest?.branch ?? fresh.reviewOf?.branch ?? fresh.branch ?? "",
-        rounds: live.rounds, maxRounds: live.maxRounds, merge: live.merge,
-        role, review: live.review, base: fresh.reviewOf?.base ?? facts.baseRefName,
-      };
-      const end = events.find(endsWatch);
-      // A merge is the end of the loop, and by default the thread goes with
-      // it. The only answer a turn could bring back is "it merged", and that
-      // answer costs a session, a model call and a row on the screen the
-      // reader has to put away by hand. So the news goes in a note — an
-      // archived thread runs no turn to read it — and the thread is archived.
-      // The rounds budget is not read here: nothing is being asked for.
-      const merged = end?.kind === "merged" ? end : undefined;
-      if (merged && this.machine.settings.archiveOnMerge !== false) {
-        this.endWatch(fresh, "merged", this.watchEndReason(merged));
-        this.note(fresh.id, "info", describeArchive(facts, events, ctx));
-        this.saveWatch(fresh, facts.comments, true);
-        if (role === "reviewer") this.markReviewerOver(fresh, "the pull request was merged");
-        this.opts.log?.(`watch merged thread=${fresh.id.slice(0, 8)} pr=#${w.number}; archived the thread`);
-        await this.archiveWhenIdle(fresh.id);
-        return;
-      }
-      // The budget is spent, and what covey does about it differs by role.
-      //
-      // A reviewer ends here: a review that may not read another push can never
-      // sign off, so the watch stops and the author is told at once rather than
-      // waiting for a verdict that is not coming.
-      //
-      // An author does not. The budget bounds the work covey asks a thread for,
-      // and it never bounded the watch — #199 is what ending the watch with it
-      // costs. So the work-asking news becomes a note a person reads, covey
-      // says once that it has stopped waking the thread, and the poll goes on:
-      // a review that signs off, a checks verdict with nothing to fix and the
-      // merge itself still arrive as turns, and an `auto` watch still merges.
-      //
-      // A batch that ends the watch skips all of it, under either role. The
-      // pull request is over, so there is no work to hold back and no budget
-      // left to spend — and `news` collects a reviewer's `head` event before
-      // its `MERGED` return, so `[head, merged]` is a real batch, which blocked
-      // a reviewer and told the author its review was dropped about a pull
-      // request that had merged.
-      let batch = events;
-      if (!end && events.some((e) => asksForWork(e, role)) && live.rounds >= live.maxRounds) {
-        if (role === "reviewer") {
-          this.note(fresh.id, "warning", describeNews(facts, events, { ...ctx, spent: true }));
-          this.endWatch(fresh, "blocked", `The author pushed ${live.maxRounds} time${live.maxRounds === 1 ? "" : "s"} and this review has not signed off. A person has to read the change.`);
-          this.saveWatch(fresh, facts.comments, true);
-          await this.dropReviewer(fresh, "its own watch ran out of rounds");
-          return;
-        }
-        const split = splitForBudget(events, role);
-        batch = split.tell;
-        this.note(fresh.id, "warning", describeNews(facts, split.hold, { ...ctx, spent: true }));
-        if (!live.spentAt) {
-          live.spentAt = nowIso;
-          // The last clause is not a detail: a base that moved asks for no work
-          // and so still arrives as a turn, and an agent that read this note as
-          // "do nothing further" would leave the branch behind for ever.
-          this.note(fresh.id, "warning", `Covey sent ${live.maxRounds} turn${live.maxRounds === 1 ? "" : "s"} that asked for more work on pull request #${live.number}, and stops waking this thread for more. A person has to look at what is left, which the note above holds. Covey goes on watching: a review that signs off, a checks verdict with nothing to fix, and the merge still arrive here — and so does a base branch that moved, which costs no round, so go on merging it in and pushing.`);
-        }
-        this.opts.log?.(`watch budget spent thread=${fresh.id.slice(0, 8)} pr=#${live.number} held=${split.hold.map((e) => e.kind).join(",")}`);
-      }
-      // Nothing survived the split: the whole batch was work. The cursor still
-      // has to be kept, or the same news comes round again on the next poll.
-      if (batch.length === 0) { this.saveWatch(fresh, facts.comments, true); return; }
-      // A round is budget for work still to come, and a pull request that is
-      // over has none.
-      if (!end && batch.some((e) => asksForWork(e, role))) live.rounds++;
-      ctx.rounds = live.rounds;
-      const text = describeNews(facts, batch, ctx);
-      if (end) this.endWatch(fresh, end.kind, this.watchEndReason(end));
-      this.saveWatch(fresh, facts.comments, true);
-      // The pull request is over, so the reviewer's seat is too. The author is
-      // not told: it is reading the same merge on its own watch.
-      if (end && role === "reviewer") this.markReviewerOver(fresh, end.kind === "closed" ? "the pull request was closed" : "the pull request was merged");
-      this.opts.log?.(`watch news thread=${fresh.id.slice(0, 8)} pr=#${w.number} events=${batch.map((e) => e.kind).join(",")} rounds=${live.rounds}/${live.maxRounds}`);
-      // A turn, not a note: a note is read by a person, and a turn resumes a
-      // session the engine released. This is the whole reason the watch exists.
-      await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: fresh.id, turnId: randomUUID(), text, system: true })
-        .catch((e: any) => this.note(fresh.id, "warning", `Could not deliver the news on pull request #${w.number} as a turn: ${e?.message ?? String(e)}`));
-      // A closed pull request ends a reviewer the way a merge does, and the
-      // merge branch above already returned — so this is where the other end is
-      // put away. `archiveWhenIdle` waits for the turn just dispatched, so the
-      // reviewer reads why it is finished and hands the worktree back when it
-      // stops. Without it the thread sits hidden on a branch nothing will look
-      // at again, with no watch and nothing that can wake it, and unlike a
-      // spent budget there is nobody coming to read it.
-      //
-      // Only a reviewer, and only a close. The author of a closed pull request
-      // may reopen it, and a *merge* that reaches a thread here at all is one
-      // whose machine turned `archiveOnMerge` off — it asked for its threads to
-      // be kept.
-      if (end?.kind === "closed" && role === "reviewer") await this.archiveWhenIdle(fresh.id);
+      await this.deliverPoll({ fresh, live, facts, events, ready, wasReady, role, p, nowIso, cwd: t.worktreePath ?? p.workspaceRoot });
     } finally {
       this.polling.delete(t.id);
     }
+  }
+
+  /**
+   * What a poll found, as events, and what follows each one by the rule table.
+   *
+   * The poll decided every fact already (`news`, `mergeReadiness`). From here
+   * the acts go through the rules: `ready.merge` under `auto`, then — once the
+   * batch is whole — the note and the archive of a merge, or the one turn of
+   * the batch. `settlePoll` is the step between the two, where the budget and
+   * the end of the watch are decided with the whole batch in hand.
+   */
+  private async deliverPoll(r: PollRun): Promise<void> {
+    const { fresh, live, facts, role } = r;
+    const links = [pullLink(facts)];
+    const drafts: EventDraft[] = [];
+    // A ready pull request is news once, and again for an `auto` watch while it
+    // still has a merge to try: a refusal that is held by a running turn is
+    // tried on the next poll, as it always was.
+    if (facts.state === "OPEN" && r.ready.ready && (!r.wasReady || (live.merge === "auto" && live.cursor.mergeTried !== facts.headRefOid))) {
+      drafts.push(draft("pr.ready", fresh.id, { role, policy: live.merge, head: facts.headRefOid, method: live.mergeMethod }, links));
+    }
+    for (const e of r.events) drafts.push(eventOf(fresh.id, role, e, links));
+    if (drafts.length === 0) { this.saveWatch(fresh, facts.comments, false); return; }
+    const s: PollShared = {
+      tell: r.events, text: "", ctx: null, end: undefined, finished: false, reviewerSpent: false, budgetNotes: [],
+      merge: () => this.pollMerge(r),
+      notes: (ev) => {
+        if (ev.kind === "pr.merged" && s.ctx) return [{ tone: "info", text: describeArchive(r.facts, r.events, s.ctx) }];
+        return ev.kind === "watch.budgetSpent" ? s.budgetNotes : [];
+      },
+      turn: () => {
+        if (s.finished || s.tell.length === 0) return null;
+        return { thread: fresh.id, text: s.text, onError: (m) => `Could not deliver the news on pull request #${live.number} as a turn: ${m}` };
+      },
+    };
+    await this.events.emit(drafts, { shared: s, settle: () => this.settlePoll(r, s) });
+    // The reviewer's budget is spent: the watch ends blocked and the author is
+    // told. The note has been written by its rule, so the order is the order of
+    // old: the note, then the end of the watch, then the author.
+    if (s.reviewerSpent) {
+      this.endWatch(fresh, "blocked", `The author pushed ${live.maxRounds} time${live.maxRounds === 1 ? "" : "s"} and this review has not signed off. A person has to read the change.`);
+      this.saveWatch(fresh, facts.comments, true);
+      await this.dropReviewer(fresh, "its own watch ran out of rounds");
+    }
+  }
+
+  /**
+   * The merge, under `auto`. Nothing in this batch may ask for work, the pull
+   * request must be ready by every fact GitHub reports, and the thread must be
+   * idle: #45 established that a merge under a running turn hides the commits
+   * it is about to push. One try per head, so a refusal is not a loop.
+   */
+  private async pollMerge(r: PollRun): Promise<ActionOutcome> {
+    const { fresh, live, facts, role, p, events } = r;
+    if (!(live.merge === "auto" && facts.state === "OPEN" && !events.some((e) => asksForWork(e, role)) && live.cursor.mergeTried !== facts.headRefOid)) {
+      return { state: "skipped", detail: "nothing to merge: the policy, the batch or an earlier try says no" };
+    }
+    const running = fresh.latestTurn?.state === "running" || fresh.status === "running" || fresh.status === "starting";
+    if (!r.ready.ready) return { state: "skipped", detail: r.ready.why };
+    if (running) {
+      this.opts.log?.(`watch holds the merge thread=${fresh.id.slice(0, 8)} pr=#${live.number}: a turn is running`);
+      return { state: "skipped", detail: "a turn is running; the next poll tries again" };
+    }
+    const links = [pullLink(facts)];
+    const merger = this.forgeFor(p, { cwd: r.cwd, allowMerge: true });
+    try {
+      await merger.mergePullRequest!(live.number, live.mergeMethod);
+      events.push({ kind: "merged", by: "covey", method: live.mergeMethod } satisfies WatchEvent);
+      this.opts.log?.(`watch merged thread=${fresh.id.slice(0, 8)} pr=#${live.number} method=${live.mergeMethod}`);
+      return { state: "done", emit: [draft("pr.merged", fresh.id, { role, by: "covey", method: live.mergeMethod }, links)] };
+    } catch (e: any) {
+      live.cursor = { ...live.cursor, mergeTried: facts.headRefOid };
+      const error = String(e?.stderr ?? e?.message ?? e).trim().split("\n")[0] ?? "gh failed";
+      events.push({ kind: "mergeFailed", error } satisfies WatchEvent);
+      return { state: "failed", detail: error, emit: [draft("pr.mergeFailed", fresh.id, { role, error }, links)] };
+    }
+  }
+
+  /**
+   * The decisions that need the whole batch, made once the merge has had its
+   * try: whether the watch ends, and whether the round budget is spent. The
+   * acts that follow are the rules'.
+   *
+   * A batch that ends the watch skips the budget, under either role. The pull
+   * request is over, so there is no work to hold back and no budget left to
+   * spend — and `news` collects a reviewer's `head` event before its `MERGED`
+   * return, so `[head, merged]` is a real batch.
+   */
+  private settlePoll(r: PollRun, s: PollShared): EventDraft[] {
+    const { fresh, live, facts, role, events, nowIso } = r;
+    if (events.length === 0) { this.saveWatch(fresh, facts.comments, false); s.finished = true; return []; }
+    const ctx = {
+      branch: fresh.pullRequest?.branch ?? fresh.reviewOf?.branch ?? fresh.branch ?? "",
+      rounds: live.rounds, maxRounds: live.maxRounds, merge: live.merge,
+      role, review: live.review, base: fresh.reviewOf?.base ?? facts.baseRefName,
+    };
+    s.ctx = ctx;
+    const end = events.find(endsWatch);
+    s.end = end;
+    const out: EventDraft[] = [];
+    let tell = events;
+    if (!end && events.some((e) => asksForWork(e, role)) && live.rounds >= live.maxRounds) {
+      const spent = (held: WatchEvent[], first: boolean) => draft("watch.budgetSpent", fresh.id,
+        { role, number: live.number, rounds: live.rounds, maxRounds: live.maxRounds, held: held.map((e) => e.kind), first }, [pullLink(facts)]);
+      if (role === "reviewer") {
+        // A review that may not read another push can never sign off, so the
+        // watch stops and the author is told at once. The rules write the note
+        // and make no turn; `deliverPoll` does the rest.
+        s.budgetNotes = [{ tone: "warning", text: describeNews(facts, events, { ...ctx, spent: true }) }];
+        s.reviewerSpent = true;
+        s.tell = [];
+        return [spent(events, false)];
+      }
+      // An author does not end. The budget bounds the work covey asks a thread
+      // for, and never the watch — #199: the work-asking news becomes a note a
+      // person reads, covey says once that it stopped waking the thread, and the
+      // poll goes on, so a sign-off, a green check and the merge still arrive.
+      const split = splitForBudget(events, role);
+      tell = split.tell;
+      const first = !live.spentAt;
+      s.budgetNotes = [{ tone: "warning", text: describeNews(facts, split.hold, { ...ctx, spent: true }) }];
+      if (first) {
+        live.spentAt = nowIso;
+        // The last clause is not a detail: a base that moved asks for no work
+        // and so still arrives as a turn, and an agent that read this note as
+        // "do nothing further" would leave the branch behind for ever.
+        s.budgetNotes.push({ tone: "warning", text: `Covey sent ${live.maxRounds} turn${live.maxRounds === 1 ? "" : "s"} that asked for more work on pull request #${live.number}, and stops waking this thread for more. A person has to look at what is left, which the note above holds. Covey goes on watching: a review that signs off, a checks verdict with nothing to fix, and the merge still arrive here — and so does a base branch that moved, which costs no round, so go on merging it in and pushing.` });
+      }
+      this.opts.log?.(`watch budget spent thread=${fresh.id.slice(0, 8)} pr=#${live.number} held=${split.hold.map((e) => e.kind).join(",")}`);
+      out.push(spent(split.hold, first));
+    }
+    s.tell = tell;
+    // Nothing survived the split: the whole batch was work. The cursor still
+    // has to be kept, or the same news comes round again on the next poll.
+    if (tell.length === 0) { this.saveWatch(fresh, facts.comments, true); return out; }
+    // A round is budget for work still to come, and a pull request that is
+    // over has none.
+    if (!end && tell.some((e) => asksForWork(e, role))) live.rounds++;
+    ctx.rounds = live.rounds;
+    s.text = describeNews(facts, tell, ctx);
+    if (end) this.endWatch(fresh, end.kind, this.watchEndReason(end));
+    this.saveWatch(fresh, facts.comments, true);
+    // The pull request is over, so the reviewer's seat is too. The author is
+    // not told: it is reading the same merge on its own watch.
+    if (end && role === "reviewer") this.markReviewerOver(fresh, end.kind === "closed" ? "the pull request was closed" : "the pull request was merged");
+    this.opts.log?.(`watch news thread=${fresh.id.slice(0, 8)} pr=#${live.number} events=${tell.map((e) => e.kind).join(",")} rounds=${live.rounds}/${live.maxRounds}`);
+    return out;
   }
 
   /** Why the watch stopped, in the one sentence the row keeps. */
@@ -3235,6 +3350,13 @@ export class Engine {
     if (!t) throw new EngineError("not_found", "thread not found");
     fn(t);
     return this.putThreadAndEmit(t);
+  }
+
+  /** Put a thread away, or bring it back, and say so: `thread.archived` is an event. */
+  private async setArchived(t: Thread, archived: boolean, now: string): Promise<number> {
+    const seq = this.mutateThread(t.id, (x) => { x.archivedAt = archived ? now : null; });
+    if (archived) await this.events.emit([draft("thread.archived", t.id, { title: t.title })]);
+    return seq;
   }
 
   /**
@@ -4411,7 +4533,8 @@ export class Engine {
     // the thing this feature exists to stop. `lastError` keeps the sentence.
     t.status = "idle";
     this.opts.log?.(`usage limit thread=${t.id.slice(0, 8)} round=${round} in=${limitLeftLabel(limit, nowMs)} read=${plan.resetsAt !== null}`);
-    this.note(t.id, "info", usageLimitNote(limit, nowMs));
+    // Synchronous when its actions are: the note is on the row's frame, as before.
+    this.emitQuietly([draft("limit.hit", t.id, { round, dueAt: limit.dueAt, resetsAt: limit.resetsAt })], { shared: { notes: () => [{ tone: "info", text: usageLimitNote(limit, nowMs) }] } satisfies Shared });
     return true;
   }
 
@@ -4455,7 +4578,8 @@ export class Engine {
       this.putThreadAndEmit(fresh);
       woke.push(id);
       this.opts.log?.(`usage limit reset thread=${id.slice(0, 8)} round=${limit.round}`);
-      if (await this.restartWork(id, limit.turnId, "limit") === "nothing") this.strandedLimit(id, limit);
+      const shared: Shared = { turn: () => ({ run: async () => { if (await this.restartWork(id, limit.turnId, "limit") === "nothing") this.strandedLimit(id, limit); } }) };
+      await this.events.emit([draft("limit.reset", id, { round: limit.round })], { shared });
     }
     return woke;
   }
@@ -4752,7 +4876,7 @@ export class Engine {
     if (lostSecrets.length) {
       this.note(threadId, "warning", `This thread set ${lostSecrets.join(", ")} on ${exp.sourceMachineName}. A value never leaves the machine that holds it, so press e on this thread here to set them again.`);
     }
-    this.emitShell({ kind: "thread.upserted", thread: this.db.getThread(threadId)! });
+    this.emitUpserted(this.db.getThread(threadId)!);
     return { threadId, projectId: project.id };
   }
 
@@ -4953,4 +5077,30 @@ function sameCommands(a: SlashCommandInfo[], b: SlashCommandInfo[]): boolean {
 /** The provider fields of a new thread: an ACP agent when one is named (#250). */
 function providerOf(agent: string | undefined): Pick<Thread, "provider" | "agent"> {
   return agent !== undefined ? { provider: "acp", agent } : { provider: "claude" };
+}
+
+/** What one poll hands to `deliverPoll`: the facts it read and the findings it made. */
+interface PollRun {
+  fresh: Thread;
+  live: PullRequestWatch;
+  facts: NonNullable<Awaited<ReturnType<Forge["pullRequestByNumber"]>>>;
+  events: WatchEvent[];
+  ready: ReturnType<typeof mergeReadiness>;
+  wasReady: boolean;
+  role: WatchRole;
+  p: Project;
+  nowIso: string;
+  cwd: string;
+}
+
+/** What the acts of one poll read beside the events, and what `settlePoll` decided for them. */
+interface PollShared extends Shared {
+  /** The findings the one turn of the batch is about: the batch less what the budget held back. */
+  tell: WatchEvent[];
+  text: string;
+  ctx: NewsContext | null;
+  end: Extract<WatchEvent, { kind: "merged" | "closed" }> | undefined;
+  finished: boolean;
+  reviewerSpent: boolean;
+  budgetNotes: NoteLine[];
 }

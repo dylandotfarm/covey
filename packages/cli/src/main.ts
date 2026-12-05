@@ -9,6 +9,7 @@ import { daemonArgs } from "./daemonArgs.js";
 import { parseLoopArgs, runLoop, LOOP_USAGE } from "./loop.js";
 import { parseEnvArgs, runEnv, ENV_USAGE } from "./env.js";
 import { FORGE_USAGE, parseForgeArgs, runForge } from "./forge.js";
+import { EVENTS_USAGE, parseEventsArgs, runEvents } from "./events.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
 import { parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
 import { parseTimerArgs, runTimer, TIMER_USAGE } from "./timer.js";
@@ -106,7 +107,7 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": case "timer": case "setup": case "admin": case "show": case "forge":
+    case "threads": case "timer": case "setup": case "admin": case "show": case "forge": case "events":
       return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -134,7 +135,7 @@ async function main() {
 }
 
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
-function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" | "forge"): Promise<never> {
+function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" | "forge" | "events"): Promise<never> {
   switch (name) {
     // The other threads of this thread's project, wherever in the fleet they
     // run. This one dials the other machines itself, which is what a
@@ -158,6 +159,8 @@ function runAgentCommand(name: "threads" | "timer" | "setup" | "admin" | "show" 
     // Try a forge preset against a real pull request (#251). The daemon runs
     // the verbs, because the commands run on its machine with its logins.
     case "forge": return agentCommand(parseForgeArgs(argv), FORGE_USAGE, (r) => runForge(r, agentEnv()));
+    // The journal of events (#251): what happened here, and what each rule did.
+    case "events": return agentCommand(parseEventsArgs(argv), EVENTS_USAGE, (r) => runEvents(r, agentEnv()));
   }
 }
 
@@ -201,6 +204,7 @@ Inside a covey thread (the /covey skill runs these):
 ${LOOP_USAGE}
 ${SHOW_USAGE}
 ${FORGE_USAGE}
+${EVENTS_USAGE}
 ${THREADS_USAGE}
 ${TIMER_USAGE}
 ${ENV_USAGE}
