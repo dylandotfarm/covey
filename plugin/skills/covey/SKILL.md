@@ -399,6 +399,26 @@ covey events --since 2h --json      the last two hours, as JSON
 
 It reads and never writes, and rows are kept for 72 hours.
 
+## Answer a thread you spawned: `covey answer`
+
+A thread you spawned may ask a question or ask permission. Covey does not send that to the reader. It sends it to you, as a turn that starts `covey ask:`. The member waits until somebody answers. The turn names the thread, the request and the question, or the tool and its input.
+
+```
+covey answer                                  the requests that wait on you
+covey answer <thread> <request> --choice "<label>" | --text "<words>" ...
+                                              answer a question, one answer for each question, in order
+covey answer <thread> <request> --allow | --deny [--message "<why>"]
+                                              decide an approval
+```
+
+The rules:
+
+- **Answer it yourself when you can.** You hold the context: you chose the task, so you are better placed to decide than the reader.
+- **When the decision is the reader's, ask the reader in your own thread, in your own words.** Write the question you need answered, with the context they need to decide. Do not paste the member's question. Then run `covey answer` with what they said.
+- **Answer soon.** A turn that reaches you while you work is folded into your turn at the next tool call. If nobody answers in ten minutes, or you are archived, covey asks the reader directly and tells you with a `covey ask:` turn. Then do not answer.
+- Only the thread that spawned a thread may answer for it. A thread cannot answer its own request, and a reviewer has no supervisor.
+- It works on this machine only. A thread you spawned on another machine of the fleet asks the reader as before.
+
 ## The other threads of this project
 
 A project is one row for the reader and several machines underneath. The same
@@ -818,6 +838,9 @@ covey timer <time> [--note "…"]
                               six hours at the longest, and it fires once
 covey timer                   what this thread's timer says, and how long is left
 covey timer stop              clear it
+covey answer                  the requests of threads you spawned that wait on you
+covey answer <thread> <request> --choice "…" | --allow | --deny
+                              answer a thread you spawned (a `covey ask:` turn)
 covey threads [--all]         every thread of this project, on every machine of its fleet
 covey threads read <id> [--limit N]
                               what one of those threads said

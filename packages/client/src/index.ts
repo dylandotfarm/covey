@@ -23,6 +23,7 @@ export { MAX_REFERENCE_DIGITS, findReferences, referenceForms, type ReferenceHit
 export { tableAt, tableCells, type Align, type Table } from "./markdown.js";
 export { firstSentence, replyLead, threadActivity, type Activity, type ActivityState } from "./digest.js";
 export { threadNews, type AttentionMark, type ThreadNews } from "./attention.js";
+export { askRouteLabel } from "./askRoute.js";
 export { parseTimer, timerLabel, timerLeftLabel, timerLeftMs, timerLine } from "./timer.js";
 export {
   CLEAR_MODEL, CLEAR_MODEL_ROW, modelApplyNotice, modelScopeOption, modelScopeTitle, modelScopes, modelSourceLabel,
