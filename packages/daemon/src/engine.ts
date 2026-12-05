@@ -18,6 +18,8 @@ import { acpBackend } from "./acpBackend.js";
 import { acpAgent } from "./acpAgents.js";
 import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
+import { Extensions, readScope } from "./extensions.js";
+import type { ExtensionInfo } from "@covey/protocol";
 import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
 import { keepFilePaths, redactDeep, redactor, unredactor } from "./redact.js";
@@ -48,7 +50,7 @@ import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, 
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
-import { SETUP_TURN, claudeReady, limitLeftLabel, setupNote, timerLabel } from "@covey/client";
+import { SETUP_TURN, claudeReady, fleetOf, limitLeftLabel, setupNote, timerLabel } from "@covey/client";
 
 export class EngineError extends Error {
   constructor(public code: string, message: string) { super(message); }
@@ -110,6 +112,8 @@ export interface EngineOptions {
   /** The agent that does the work (#246). With none, the engine builds the
    *  Claude Code backend from `spawn`. */
   backend?: AgentBackend;
+  /** Where the extension directories are (#248). With none, `<COVEY_HOME>/extensions`. */
+  extensionsDir?: string;
   /** The backend for a thread that runs an ACP agent (#250), by agent id.
    *  With none, the engine builds `acpBackend` for each agent `acpAgents.ts`
    *  knows, and `thread.create` refuses any other id. */
@@ -279,11 +283,14 @@ export class Engine {
    * session behind them, so `approval.respond` looks here first.
    */
   private daemonAsks = new Map<string, { item: ApprovalItem; settle: (status: "allowed" | "denied" | "expired") => void }>();
+  /** The extensions of this machine (#248): the directories, the scope records and the approvals. */
+  readonly extensions: Extensions;
   /** The `chat.open` in flight, so two clients that ask at once get one thread. */
   private chatOpening: Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> | null = null;
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
+    this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m));
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
       const queued = db.flaggedUserItems(t.id, "queued");
@@ -850,6 +857,33 @@ export class Engine {
     if (typeof summary !== "string" || summary.trim() === "") throw new EngineError("bad_body", "admin.ask needs the sentence the approval shows");
     const answer = await this.askReader(chat.id, summary, input, signal);
     if (answer !== "allowed") throw new EngineError("denied", answer === "denied" ? `the reader said no: ${summary}` : `nobody answered: ${summary}`);
+  }
+
+  // ---- extensions (#248) ----------------------------------------------------
+
+  /**
+   * `extension.approve`. From a connection that names a thread this is the
+   * covey chat's, and the reader is asked in its conversation first, as a
+   * delete asks. A person's own client names no thread and approves straight
+   * away: the machine's own panel is that route. The reader's yes is not
+   * something the daemon can verify from a thread's connection, and it does
+   * not pretend to: the token already opens a shell here. What the question
+   * protects is a change nobody read, and `Extensions.approve` hashes the
+   * files itself.
+   */
+  async extensionApprove(p: { name: string; hash: string; rev: number }, caller: string, signal?: AbortSignal): Promise<ExtensionInfo> {
+    if (caller) await this.adminAsk(caller, this.extensions.describeApproval(p.name, p.hash, p.rev), { type: "extension.approve", ...p }, signal);
+    return this.extensions.approve(p.name, p.hash, p.rev, new Date().toISOString());
+  }
+
+  /** `extension.remove`: a delete, so a thread's connection asks the reader first. */
+  async extensionRemove(p: { name: string; rev: number }, caller: string, signal?: AbortSignal): Promise<void> {
+    if (caller) await this.adminAsk(caller, `Delete the extension ${p.name} and its files from this machine`, { type: "extension.remove", ...p }, signal);
+    this.extensions.remove(p.name, p.rev);
+  }
+
+  extensionSave(p: { name: string; scope: unknown; rev: number | null }): ExtensionInfo {
+    return this.extensions.save(String(p.name ?? ""), readScope(p.scope), p.rev === null || p.rev === undefined ? null : Number(p.rev), new Date().toISOString());
   }
 
   /**
@@ -3780,6 +3814,22 @@ export class Engine {
     return starting;
   }
 
+  /**
+   * The plugins of a session: covey's own skill with the note that points at
+   * it, and the skills of every approved extension in the session's scope
+   * (#248). An extension needs no note, and an agent that takes no plugin gets
+   * none of them. A suspended extension gives nothing, and the thread is told
+   * which file changed, once for each change.
+   */
+  private sessionPlugins(t: Thread, p: Project, takesPlugins: boolean): { plugins?: string[]; systemPromptAppend?: string } {
+    const own = this.opts.plugins ?? [];
+    if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preambleFor(p), own) } : {};
+    const ext = this.extensions.useExtensions(p, fleetOf(this.machine.settings.fleet));
+    for (const s of ext.suspended) if (s.once) this.note(t.id, "warning", s.text);
+    const plugins = [...own, ...ext.plugins];
+    return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preambleFor(p) } : {}) };
+  }
+
   private async startSession(t: Thread, live: AgentSession | undefined): Promise<AgentSession> {
     // A session that stopped answering still owns a subprocess until somebody
     // aborts it. Replacing it without that leaves a process no map names.
@@ -3812,11 +3862,7 @@ export class Engine {
         // note that names a skill the session cannot load is worse than none.
         // An agent that takes no plugin gets the note with the skill's file
         // named in it, which any agent with a shell can read (#250).
-        ...(this.opts.plugins?.length
-          ? caps.plugins
-            ? { plugins: this.opts.plugins, systemPromptAppend: preambleFor(p) }
-            : { systemPromptAppend: preambleWithoutPlugin(preambleFor(p), this.opts.plugins) }
-          : {}),
+        ...this.sessionPlugins(t, p, caps.plugins),
         // The admin tier goes to the covey chat and to nothing else (#247).
         ...(isChatProject(p) ? { adminKey: this.adminKey } : {}),
       },

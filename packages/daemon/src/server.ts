@@ -385,8 +385,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.projectGit(p.projectId);
       case "chat.open": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "secrets.list":
-        return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId }) };
       case "transcribe":
         return transcribeRpc(p);
       case "secrets.env":
@@ -592,6 +592,25 @@ async function chatRpc(engine: Engine, method: "chat.open" | "admin.check" | "ad
     return { ok: true };
   }
   return { seq: await engine.adminCommand(p.command as Command, c.callerThread, c.signal) };
+}
+
+/**
+ * The three calls that change an extension (#248). A connection that names a
+ * thread is an agent's, and an agent changes an extension through the covey
+ * chat alone: the admin tier is the gate, and the reader is asked before an
+ * approval or a removal. A client that names no thread is a person's own.
+ */
+async function extensionRpc(engine: Engine, method: "extension.list" | "extension.save" | "extension.approve" | "extension.remove", p: { name?: unknown; scope?: unknown; rev?: unknown; hash?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+  const name = String(p.name ?? "");
+  if (method === "extension.list") return { extensions: engine.extensions.list() };
+  if (c.callerThread && !c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
+  if (method === "extension.save") {
+    if (p.rev !== null && p.rev !== undefined && typeof p.rev !== "number") throw new EngineError("bad_request", "extension.save takes the rev that was read, or null");
+    return engine.extensionSave({ name, scope: p.scope, rev: typeof p.rev === "number" ? p.rev : null });
+  }
+  if (typeof p.rev !== "number") throw new EngineError("bad_request", `${method} needs the rev that was read`);
+  if (method === "extension.remove") { await engine.extensionRemove({ name, rev: p.rev }, c.callerThread, c.signal); return { ok: true }; }
+  return engine.extensionApprove({ name, hash: String(p.hash ?? ""), rev: p.rev }, c.callerThread, c.signal);
 }
 
 /**

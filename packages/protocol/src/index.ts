@@ -852,6 +852,62 @@ export const ADMIN_COMMANDS = [
  */
 export const ADMIN_DESTRUCTIVE = ["project.delete", "thread.delete"] as const satisfies readonly Command["type"][];
 
+/**
+ * Where an extension applies (#248). The same three scopes as a model choice:
+ * all of covey, one fleet, or one project. `fleet` is the fleet's key
+ * (`fleetKey`, lowercase) and `pool` is the project's `projectPool` key, so a
+ * project's extension reaches the project on every machine of its pool.
+ */
+export type ExtensionScope =
+  | { kind: "covey" }
+  | { kind: "fleet"; fleet: string }
+  | { kind: "project"; pool: string };
+
+/**
+ * Where an extension stands on one machine.
+ *
+ *  - `unapproved`: nobody approved it, so it runs nothing.
+ *  - `approved`: the files and the scope are what a person approved.
+ *  - `suspended`: a person approved it once, and a file or the scope changed
+ *    since. It runs nothing until a person approves the new hash.
+ *  - `invalid`: the directory cannot be read as an extension.
+ */
+export type ExtensionState = "unapproved" | "approved" | "suspended" | "invalid";
+
+/** One extension on one machine, as `extension.list` answers. */
+export interface ExtensionInfo {
+  name: string;
+  scope: ExtensionScope;
+  /** The set's revision, which goes up by one at each save that changed it. */
+  rev: number;
+  /** The hash of the files on disk now; `null` when they cannot be read. */
+  hash: string | null;
+  /** The hash a person approved, or `null`. */
+  approvedHash: string | null;
+  state: ExtensionState;
+  /** Why it is `suspended` or `invalid`, in a sentence that names the file. */
+  reason?: string;
+  /** The skills it hands to a session, by directory name. */
+  skills: string[];
+  /** The secrets its manifest names. Step 1a runs no command, so none is read. */
+  secrets: string[];
+  /** What the manifest declares that this covey does not run yet. */
+  unsupported: string[];
+}
+
+/** The manifest's name for the file and the directory of an extension. */
+export const EXTENSION_MANIFEST = "covey-extension.json";
+
+/** The one name an extension may not take: the built-in default preset's. */
+export const EXTENSION_RESERVED_NAME = "covey";
+
+/** `null` when `name` is a name an extension directory may have, else the reason. */
+export function extensionNameError(name: string): string | null {
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) return `"${name}" is not an extension name: use 1 to 40 lowercase letters, digits and hyphens, and start with a letter or a digit`;
+  if (name === EXTENSION_RESERVED_NAME) return `"${name}" is the name of covey's own default rules`;
+  return null;
+}
+
 export type PermissionMode =
   | "default"
   | "acceptEdits"
@@ -3357,6 +3413,29 @@ export interface RpcMethods {
    * `denied` when the reader says no or nobody answers.
    */
   "admin.ask": { params: { summary: string; command: Command }; result: { ok: true } };
+  /**
+   * The extensions this machine holds (#248), with the state of each. Reads
+   * the files, so `state` is true now and not as of the last save.
+   */
+  "extension.list": { params: Record<string, never>; result: { extensions: ExtensionInfo[] } };
+  /**
+   * Record an extension directory as a set at a scope. A write is a
+   * compare-and-set: `rev` is the revision the writer read, or `null` to make
+   * the set. A machine that holds another revision refuses with code
+   * `conflict` and names it, so two edits never overwrite each other unseen.
+   * The files already stand in `<COVEY_HOME>/extensions/<name>/`; this takes
+   * their hash. A save that changes nothing leaves the revision alone.
+   */
+  "extension.save": { params: { name: string; scope: ExtensionScope; rev: number | null }; result: ExtensionInfo };
+  /**
+   * Approve what is in the directory now. The daemon hashes its own files and
+   * records the approval only when the hash equals `hash` and the set is at
+   * `rev`. From a connection that names a thread this is the covey chat's
+   * (admin tier), and it asks the reader in the conversation first.
+   */
+  "extension.approve": { params: { name: string; hash: string; rev: number }; result: ExtensionInfo };
+  /** Forget an extension and take its directory away. Admin tier from a thread, and asks the reader first. */
+  "extension.remove": { params: { name: string; rev: number }; result: { ok: true } };
   /** Live branch state, asked for when offering where a new thread should run. */
   "project.git": { params: { projectId: ProjectId }; result: ProjectGit };
   /**

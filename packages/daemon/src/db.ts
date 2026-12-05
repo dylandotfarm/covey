@@ -18,6 +18,7 @@ import type {
   UsageGroupBy,
   UsageTotals,
 } from "@covey/protocol";
+import type { ExtensionRecord } from "./extensions.js";
 
 /**
  * SQLite persistence using Node's built-in sqlite (no native deps).
@@ -30,6 +31,7 @@ import type {
  *  transcripts                      — SDK SessionStore mirror (raw JSONL rows)
  *  command_receipts                 — idempotency for retried commands
  *  secrets                          — a project's or a thread's environment (#126)
+ *  extensions                       — the scope record and approval of each extension (#248)
  */
 /** Take over the database that the previous name of this program wrote. The
  *  checkpoint empties the write-ahead log first, so the move keeps every turn
@@ -128,6 +130,8 @@ export class Db {
         scope TEXT NOT NULL, owner_id TEXT NOT NULL, key TEXT NOT NULL,
         value TEXT NOT NULL, updated_at TEXT NOT NULL,
         PRIMARY KEY (scope, owner_id, key));
+      CREATE TABLE IF NOT EXISTS extensions (
+        name TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at TEXT NOT NULL);
     `);
     const cols = (this.sql.prepare("PRAGMA table_info(turn_checkpoints)").all() as any[]).map((c) => c.name);
     if (!cols.includes("user_message_uuid")) this.sql.exec("ALTER TABLE turn_checkpoints ADD COLUMN user_message_uuid TEXT");
@@ -205,6 +209,21 @@ export class Db {
   }
   deleteSecrets(scope: SecretScope, ownerId: string) {
     this.sql.prepare("DELETE FROM secrets WHERE scope = ? AND owner_id = ?").run(scope, ownerId);
+  }
+
+  // ---- extensions (#248) --------------------------------------------------
+  listExtensions(): ExtensionRecord[] {
+    return (this.sql.prepare("SELECT json FROM extensions ORDER BY name").all() as { json: string }[]).map((r) => JSON.parse(r.json));
+  }
+  getExtension(name: string): ExtensionRecord | null {
+    const r = this.sql.prepare("SELECT json FROM extensions WHERE name = ?").get(name) as { json: string } | undefined;
+    return r ? JSON.parse(r.json) : null;
+  }
+  putExtension(e: ExtensionRecord) {
+    this.sql.prepare("INSERT OR REPLACE INTO extensions(name,json,updated_at) VALUES(?,?,?)").run(e.name, JSON.stringify(e), e.updatedAt);
+  }
+  deleteExtension(name: string) {
+    this.sql.prepare("DELETE FROM extensions WHERE name = ?").run(name);
   }
 
   // ---- threads ------------------------------------------------------------

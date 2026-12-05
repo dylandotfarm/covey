@@ -40,6 +40,7 @@ import {
   ADMIN_DESTRUCTIVE, PROTOCOL_VERSION, isChatProject, secretKeyError,
   type Command, type MachineInfo, type PeerMachine, type Project, type Thread,
 } from "@covey/protocol";
+import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionVerb } from "./adminExtension.js";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
 import { PEER_BUDGET_MS, withToken } from "./threads.js";
 
@@ -50,7 +51,7 @@ export const ADMIN_CLIENT = "covey chat";
 export type AdminScope = { project: string } | { thread: string } | { machine: true };
 
 /** What one `covey admin …` asks for. Projects and threads are named as the agent typed them. */
-export type AdminRequest = AdminVerb & {
+export type AdminRequest = (AdminVerb | ExtensionVerb) & {
   /** Another machine of the fleet to act on, by its name. Absent for this machine. */
   on?: string;
 };
@@ -98,12 +99,14 @@ or a project by its title.
                              the value comes from a variable or from stdin, and never from
                              the command line, which the transcript keeps
 
-Put --on <machine> on any of these to act on that machine: covey admin --on box projects.
+${EXTENSION_USAGE}
+
+Put --on <machine> on any of the others to act on that machine: covey admin --on box projects.
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--port", "--on", "--agent"]);
-const BARE_FLAGS = new Set(["--machine", "--stdin"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--port", "--on", "--agent"]);
+const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
 function readWords(argv: string[]): { words: string[]; flags: Map<string, string | true> } | { error: string } {
@@ -161,6 +164,7 @@ export function parseAdminArgs(
   const on = str(read.flags, "--on");
   if (on === undefined) return verb;
   if (verb.request.kind === "machines") return { error: "covey admin machines lists every machine of the fleet, so it takes no --on" };
+  if (verb.request.kind === "extension") return { error: "covey admin extension acts on this machine only; --on comes with the fleet route of extensions" };
   return { request: { ...verb.request, on } };
 }
 
@@ -168,7 +172,7 @@ export function parseAdminArgs(
 function parseVerb(
   words: string[], flags: Map<string, string | true>,
   io: { readFile?: (f: string) => string; stdin?: () => string; env?: NodeJS.ProcessEnv },
-): { request: AdminVerb } | { error: string } {
+): { request: AdminVerb | ExtensionVerb } | { error: string } {
   const [noun, verb, a, b] = words;
   if (noun === "projects" && words.length === 1) return { request: { kind: "projects" } };
   if (noun === "machines" && words.length === 1) return { request: { kind: "machines" } };
@@ -176,6 +180,7 @@ function parseVerb(
   if (noun === "thread") return parseThread(verb, a, b, flags, io.readFile ?? ((f) => readFileSync(f, "utf8")));
   if (noun === "model") return parseModel(verb, flags);
   if (noun === "secret") return parseSecret(verb, a, flags, io);
+  if (noun === "extension") return parseExtension(verb, a, flags);
   return { error: noun ? `covey admin does not know ${noun}` : "covey admin needs a command" };
 }
 
@@ -407,6 +412,7 @@ export async function runAdmin(
     // the tier is the chat's, whatever the verb and wherever it goes.
     await rpc.call("admin.check", {});
     if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened)) };
+    if (request.kind === "extension") return await runExtension(request, rpc);
     const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
     if (target && "error" in target) return { ok: false, lines: [target.error] };
     return await act(request, rpc, target);
