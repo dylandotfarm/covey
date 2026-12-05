@@ -17,7 +17,7 @@
  *
  * Pure and node-tested, like `timelineRows` and for the same reason.
  */
-import { threadIsFinished, threadOnLimit, threadOnTimer, type Thread } from "@covey/protocol";
+import { threadAwaitsSupervisor, threadIsFinished, threadOnLimit, threadOnTimer, type Thread } from "@covey/protocol";
 
 /**
  * The mark a row carries once this has fired, and the three things a reader
@@ -66,7 +66,7 @@ export function threadNews(prev: Thread, next: Thread): ThreadNews | null {
   // any more.
   if (next.archivedAt) return null;
 
-  const waiting = (t: Thread) => t.pendingApprovals > 0 || t.status === "waiting";
+  const waiting = (t: Thread) => t.pendingApprovals > 0 || (t.status === "waiting" && !threadAwaitsSupervisor(t));
   const nowWaiting = waiting(next) && !waiting(prev);
   const turnEnded = prev.latestTurn?.state === "running" && next.latestTurn?.state === "completed";
   const nowError = prev.latestTurn?.state === "running" && next.latestTurn?.state === "error";
