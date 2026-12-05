@@ -618,7 +618,7 @@ test("the machine sheet is the defaults new threads there inherit, and may hand 
     ["dec:provider", "not set"],
     ["dec:baseUrl", "not set"],
     ["dec:model", "not set"],
-    ["dec:secret", "DECISION_API_KEY"],
+    ["dec:secret", "JEV_API_KEY"],
     ["dec:key", "unknown"],
     ["dec:behind", "off"],
   ]);

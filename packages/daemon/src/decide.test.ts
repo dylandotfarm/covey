@@ -32,17 +32,18 @@ async function host(answer: (seen: Seen) => { status?: number; json: unknown }) 
 const JEV = { model: "typesafe/jev", answers: { action: { type: "choice", choice: "do", confidence: 0.97, probabilities: { do: 0.97, wake: 0.03 } } }, usage: { input_tokens: 5, output_tokens: 1 } };
 
 test("every provider has a path, and Cloudflare's base holds the account", () => {
+  assert.equal(endpointOf(cfg("typesafe", "https://t.test")), "https://t.test/v1/systemone");
   assert.equal(endpointOf(cfg("aimlapi", "https://a.test/")), "https://a.test/v1/decisions");
   assert.equal(endpointOf(cfg("aimlapi", "https://a.test/v1")), "https://a.test/v1/decisions");
   assert.equal(endpointOf(cfg("openrouter", "https://o.test")), "https://o.test/api/alpha/decisions");
   assert.equal(endpointOf(cfg("cloudflare", "https://c.test/client/v4/accounts/9")), "https://c.test/client/v4/accounts/9/ai/run");
   assert.equal(endpointOf(cfg("openai", "https://x.test")), "https://x.test/v1/chat/completions");
   assert.equal(endpointOf(cfg("anthropic", "https://x.test")), "https://x.test/v1/messages");
-  assert.equal(DECISION_PROVIDERS.length, 5);
+  assert.equal(DECISION_PROVIDERS.length, 6);
 });
 
-test("the AI/ML API and OpenRouter shape: model, state and questions at the top, a bearer key", async (t) => {
-  for (const [provider, path] of [["aimlapi", "/v1/decisions"], ["openrouter", "/api/alpha/decisions"]] as const) {
+test("TypeSafe's own API, the AI/ML API and OpenRouter share one shape: model, state and questions at the top, a bearer key", async (t) => {
+  for (const [provider, path] of [["typesafe", "/v1/systemone"], ["aimlapi", "/v1/decisions"], ["openrouter", "/api/alpha/decisions"]] as const) {
     const h = await host(() => ({ json: JEV }));
     t.after(h.close);
     const a = await askDecision(cfg(provider, h.base), "sk-secret", D);

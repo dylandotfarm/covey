@@ -250,13 +250,13 @@ export interface BuildInfo {
 }
 
 /**
- * The APIs a decision model may speak (#206). The first three are *decision*
+ * The APIs a decision model may speak (#206). The first four are *decision*
  * APIs: a state and typed questions go in, typed answers come out (TypeSafe's
  * Jev is one). The last two are chat APIs, which the daemon asks the same
  * questions and reads a constrained JSON answer from. One adapter in the
  * daemon for each.
  */
-export const DECISION_PROVIDERS = ["aimlapi", "openrouter", "cloudflare", "openai", "anthropic"] as const;
+export const DECISION_PROVIDERS = ["typesafe", "aimlapi", "openrouter", "cloudflare", "openai", "anthropic"] as const;
 export type DecisionProvider = (typeof DECISION_PROVIDERS)[number];
 
 /**

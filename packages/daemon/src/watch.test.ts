@@ -957,3 +957,22 @@ test("a model that does not answer falls back to the turn, and the note says why
   assert.equal(s.turns("t1").length - before, 1);
   assert.match(s.notes("t1").at(-1)!, /the decision model gave no answer/);
 });
+
+test("the key may be a project's secret, which is where a reader who works in one project sets it", async (t) => {
+  const jev = (async () => new Response(JSON.stringify({ model: "jev-1.14.0", answers: { action: { type: "choice", choice: "do", confidence: 0.99, probabilities: { do: 0.99, wake: 0.01 } } }, usage: { input_tokens: 1, output_tokens: 1 } }))) as unknown as typeof fetch;
+  const s = setup(jev);
+  t.after(s.cleanup);
+  const { work } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  s.engine.machine.settings.decisions = { provider: "typesafe", baseUrl: "http://model.test", model: "jev-latest", secret: "JEV_API_KEY", behind: true };
+  s.db.putSecret("project", "p1", "JEV_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const before = s.turns("t1").length;
+  await s.poll();
+  assert.equal(s.turns("t1").length - before, 0, "no turn: the project's key was found");
+  assert.match(s.notes("t1").at(-1)!, /Covey merged main into covey\/t1/);
+});

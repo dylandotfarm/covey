@@ -367,10 +367,22 @@ export class Engine {
     this.refreshDecisionKey();
   }
 
-  /** Whether the key the decision model names is set, for the clients to say so. */
-  private refreshDecisionKey() {
+  /**
+   * The key of the decision model, or `undefined`. The machine's own secret
+   * wins; then the secret of the thread's project, which is where a reader who
+   * works in one project sets it. Never logged, never put in a note.
+   */
+  private decisionKey(name: string, projectId: string): string | undefined {
+    return this.db.secretValues("machine", "")[name] ?? this.db.secretValues("project", projectId)[name];
+  }
+
+  /** Whether the key the decision model names is set on the machine or on any project, for the clients to say so. */
+  private refreshDecisionKey(emit = false) {
     const name = this.machine.settings.decisions?.secret;
-    this.machine.decisionKeySet = !!name && this.db.secretKeys("machine", "").includes(name);
+    const set = !!name && (this.db.secretKeys("machine", "").includes(name) || this.db.listProjects().some((p) => this.db.secretKeys("project", p.id).includes(name)));
+    if (emit && this.machine.decisionKeySet === set) return;
+    this.machine.decisionKeySet = set;
+    if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
   }
 
   /** Where this daemon keeps its clones: what the machine reports, else the default. */
@@ -985,6 +997,7 @@ export class Engine {
    * killing it would throw the turn away — and the thread is told so.
    */
   private refreshSecrets(threadIds: string[]) {
+    this.refreshDecisionKey(true);
     for (const id of threadIds) {
       this.redactors.delete(id);
       if (!this.sessions.has(id)) continue;
@@ -3040,7 +3053,7 @@ export class Engine {
     if (role !== "author" || !cfg?.behind || !decisionReady(cfg)) return;
     const at = events.findIndex((e) => e.kind === "checks" && e.block?.code === "behind");
     if (at === -1) return;
-    const key = this.db.secretValues("machine", "")[cfg.secret];
+    const key = this.decisionKey(cfg.secret, fresh.projectId);
     const branch = fresh.pullRequest?.branch ?? fresh.branch ?? "";
     // A thread that works owns its worktree. The turn is sent as before.
     if (!key || !fresh.worktreePath || !branch || threadIsBusy(fresh)) return;
@@ -5556,7 +5569,7 @@ function redactKey(text: string, key: string): string {
 
 /** The decision model after a patch: the fields given change, the rest stay. */
 export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: Partial<DecisionSettings>): DecisionSettings {
-  const base: DecisionSettings = cur ?? { provider: "aimlapi", baseUrl: "", model: "", secret: "DECISION_API_KEY", behind: false };
+  const base: DecisionSettings = cur ?? { provider: "typesafe", baseUrl: "", model: "", secret: "JEV_API_KEY", behind: false };
   return {
     provider: DECISION_PROVIDERS.includes(patch.provider as DecisionProvider) ? patch.provider as DecisionProvider : base.provider,
     baseUrl: typeof patch.baseUrl === "string" ? patch.baseUrl.trim().replace(/\/+$/, "") : base.baseUrl,

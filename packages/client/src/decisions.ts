@@ -11,7 +11,7 @@
  */
 import type { DecisionProvider, DecisionSettings } from "@covey/protocol";
 
-export const DEFAULT_DECISION_SECRET = "DECISION_API_KEY";
+export const DEFAULT_DECISION_SECRET = "JEV_API_KEY";
 
 /**
  * The hosts covey can ask, with the words a reader sees and the values a form
@@ -19,6 +19,7 @@ export const DEFAULT_DECISION_SECRET = "DECISION_API_KEY";
  * record holds what the reader set.
  */
 export const DECISION_HOSTS: { id: DecisionProvider; label: string; hint: string; baseUrl: string; model: string }[] = [
+  { id: "typesafe", label: "TypeSafe (decisions)", hint: "POST /v1/systemone, a bearer key", baseUrl: "https://api.typesafe.ai", model: "jev-latest" },
   { id: "aimlapi", label: "AI/ML API (decisions)", hint: "POST /v1/decisions, a bearer key", baseUrl: "https://api.aimlapi.com", model: "typesafe/jev" },
   { id: "openrouter", label: "OpenRouter (decisions)", hint: "POST /api/alpha/decisions, a bearer key", baseUrl: "https://openrouter.ai", model: "typesafe/jev-1.14" },
   { id: "cloudflare", label: "Cloudflare Workers AI (decisions)", hint: "POST <base>/ai/run; the base holds the account", baseUrl: "https://api.cloudflare.com/client/v4/accounts/<account id>", model: "typesafe/jev" },

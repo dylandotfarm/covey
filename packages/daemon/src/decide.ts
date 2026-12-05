@@ -8,8 +8,9 @@
  * adapter asks the same questions and reads a constrained JSON answer.
  *
  * **No host is fixed.** A reader sets a provider (which path and body the host
- * takes), a base URL, a model name and the name of a secret. The five
- * providers are in `DECISION_PROVIDERS`.
+ * takes), a base URL, a model name and the name of a secret. The
+ * providers are in `DECISION_PROVIDERS`; `typesafe` is the maker's own API
+ * (`POST /v1/systemone`, a bearer key).
  *
  * It is an optimisation and never a gate. Every failure - no key, a timeout, a
  * wrong answer - is `null` from `ask`, and the caller then sends the turn
@@ -52,6 +53,7 @@ const v1 = (b: string, path: string) => (/\/v1$/.test(trimBase(b)) ? `${trimBase
 /** The URL each provider takes. Cloudflare's base holds the account: `…/client/v4/accounts/<id>`. */
 export function endpointOf(cfg: Pick<DecisionSettings, "provider" | "baseUrl">): string {
   switch (cfg.provider) {
+    case "typesafe": return v1(cfg.baseUrl, "systemone");
     case "aimlapi": return v1(cfg.baseUrl, "decisions");
     case "openrouter": return `${trimBase(cfg.baseUrl)}/api/alpha/decisions`;
     case "cloudflare": return `${trimBase(cfg.baseUrl)}/ai/run`;
