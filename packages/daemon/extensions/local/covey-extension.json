@@ -1,0 +1,94 @@
+{
+  "name": "local",
+  "description": "The local forge: every verb answered from local git, for a project whose repository has no hosted remote. A pull request is a record in the repository's git directory, and merge is git merge.",
+  "forge": {
+    "kind": "local",
+    "verbs": {
+      "pullRequest": [
+        "node",
+        "./forge/local.mjs",
+        "pullRequest"
+      ],
+      "pullRequestByNumber": [
+        "node",
+        "./forge/local.mjs",
+        "pullRequestByNumber"
+      ],
+      "reviewComments": [
+        "node",
+        "./forge/local.mjs",
+        "reviewComments"
+      ],
+      "issue": [
+        "node",
+        "./forge/local.mjs",
+        "issue"
+      ],
+      "runPullRequest": [
+        "node",
+        "./forge/local.mjs",
+        "runPullRequest"
+      ],
+      "baseHead": [
+        "node",
+        "./forge/local.mjs",
+        "baseHead"
+      ],
+      "repository": [
+        "node",
+        "./forge/local.mjs",
+        "repository"
+      ],
+      "viewer": [
+        "node",
+        "./forge/local.mjs",
+        "viewer"
+      ],
+      "itemKind": [
+        "node",
+        "./forge/local.mjs",
+        "itemKind"
+      ],
+      "issueItem": [
+        "node",
+        "./forge/local.mjs",
+        "issueItem"
+      ],
+      "pullRequestItem": [
+        "node",
+        "./forge/local.mjs",
+        "pullRequestItem"
+      ],
+      "merge": [
+        "node",
+        "./forge/local.mjs",
+        "merge"
+      ],
+      "createPullRequest": [
+        "node",
+        "./forge/local.mjs",
+        "createPullRequest"
+      ],
+      "comment": [
+        "node",
+        "./forge/local.mjs",
+        "comment"
+      ],
+      "review": [
+        "node",
+        "./forge/local.mjs",
+        "review"
+      ],
+      "close": [
+        "node",
+        "./forge/local.mjs",
+        "close"
+      ],
+      "reopen": [
+        "node",
+        "./forge/local.mjs",
+        "reopen"
+      ]
+    }
+  }
+}

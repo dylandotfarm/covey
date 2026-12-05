@@ -1019,7 +1019,32 @@
   the built-in, because a project that chose its own forge must not be served another one in
   silence. `git` stays covey's own (`integrate/git.ts`: `revList` and the push), as no forge
   owns a commit range. Change `forge/github.mjs`, `verbs.ts` and the skill's *The covey chat*
-  section together. The loop's events, rules and the `run` action are step 3 and later.
+  section together.
+  **The second built-in preset is `local`** (`packages/daemon/extensions/local/`), a forge made
+  of `git` alone, for a project whose repository has no host: `forgeKind` answers `local` when
+  `Project.remoteUrl` is a path on a disk (`isPathRemote`) and `github` for everything else.
+  A project's own approved extension still wins, and `Preset.kind` — what the manifest's
+  `forge.kind` says, `github` or `local` — is what the loop's *text* reads
+  (`Engine.forgeKindOf`), so an extension that names no kind reads as GitHub. Six rules.
+  **A pull request is a record in the repository's git directory** (`covey-local/state.json`,
+  under a lock), shared by the author thread and the reviewer thread because they share the
+  common git directory; its link is `local://pull/N`, which is no web page, so a client opens
+  nothing for it (`webUrl` in the TUI). **Git runs no test, so the preset reports no check**:
+  an invented one would say "the checks passed" about a change nothing tested. The merge
+  therefore waits on the project setting `Project.noChecksReady` ("No checks counts as ready",
+  `project.update`, off by default, the palette row in the TUI and `merged with no checks` in
+  the summary pane; the page and the phone have no project settings screen, so they paint
+  nothing). It lets `absent` pass in `mergeReadiness` and nothing else: a failing, pending or
+  stale check, a conflict and the review still refuse, and a head must have waited
+  `NO_CHECKS_GRACE_MS` first (`noChecksSettled`) — except on `local`, where no check can
+  appear late and the grace is 0. **`createPullRequest` refuses a branch with no commit that
+  the base lacks**, as a forge does. `merge` is a real `git merge` in a temporary worktree,
+  pushed to the base of `origin`, and it signs as `covey` when the machine has no git identity.
+  `runIssue` and `upload` are not given, so a run's issues and `--attach` are refused by name.
+  **No agent is told to run `gh` there**: `reviewBrief` (`forge`), `preambleFor` and the
+  skill's *A project with no forge* section carry it — change them together, as with the loop.
+  `covey forge test` and `docs/DESIGN.md` hold the verbs; the experiment that found these
+  seams is the report on #251. The loop's events, rules and the `run` action are step 3 and later.
 - **Events and the rule table** (#251, step 3; the design is the comment on #248). A decision
   becomes an event, the event is written to the `events` table, and a rule table says what
   follows. `@covey/protocol` holds one `data` type for each kind (`events.ts`);

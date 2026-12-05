@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { EXTENSION_MANIFEST } from "@covey/protocol";
+import type { ForgeKind } from "./forge.js";
 import type { Preset } from "./preset.js";
 import type { VerbName } from "./verbs.js";
 import { readForgeManifest } from "../extensions.js";
@@ -19,15 +20,27 @@ import { readForgeManifest } from "../extensions.js";
 /** The directory of the built-in GitHub extension. */
 export const BUILTIN_GITHUB_DIR = fileURLToPath(new URL("../../extensions/github/", import.meta.url));
 
-/** The built-in preset, read from its manifest. Throws when covey's own files are broken. */
+/** The directory of the built-in local extension: a forge made of git alone. */
+export const BUILTIN_LOCAL_DIR = fileURLToPath(new URL("../../extensions/local/", import.meta.url));
+
+/** The built-in preset of a forge kind, read from its manifest. Throws when covey's own files are broken. */
+export function builtinPreset(kind: ForgeKind): Preset {
+  return kind === "local" ? readBuiltin(BUILTIN_LOCAL_DIR, "local", "forge/local.mjs") : builtinGithubPreset();
+}
+
+/** The built-in GitHub preset. */
 export function builtinGithubPreset(dir = BUILTIN_GITHUB_DIR): Preset {
+  return readBuiltin(dir, "github", "forge/github.mjs");
+}
+
+function readBuiltin(dir: string, name: ForgeKind, file: string): Preset {
   const manifest = JSON.parse(readFileSync(join(dir, EXTENSION_MANIFEST), "utf8")) as { forge?: unknown };
   // The `./` paths are checked against the files of the directory, as for any extension.
   const files = new Map<string, Buffer>();
-  for (const f of ["forge/github.mjs"]) files.set(f, readFileSync(join(dir, f)));
+  files.set(file, readFileSync(join(dir, file)));
   const forge = readForgeManifest(manifest.forge, files);
-  if (!forge || "error" in forge) throw new Error(`the built-in GitHub extension is broken: ${forge ? forge.error : "it has no forge"}`);
+  if (!forge || "error" in forge) throw new Error(`the built-in ${name} extension is broken: ${forge ? forge.error : "it has no forge"}`);
   const verbs: Preset["verbs"] = {};
   for (const [verb, argv] of Object.entries(forge.verbs) as [VerbName, string[]][]) verbs[verb] = argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a));
-  return { name: "github", source: "built-in", verbs, env: {} };
+  return { name, kind: forge.kind, source: "built-in", verbs, env: {} };
 }

@@ -713,6 +713,14 @@ export interface Project {
    * feature branch over many threads instead of on `main`.
    */
   baseBranch?: string;
+  /**
+   * "No checks counts as ready": a pull request with no checks may merge once
+   * the review and the other rules allow it. Absent or false, a change with no
+   * checks never merges by itself, because nothing tested it. A failing,
+   * pending or stale check refuses either way. Read by the watch of every
+   * thread of the project; the reader sets it on a project with no forge.
+   */
+  noChecksReady?: boolean;
   defaultModel: string | null;
   /**
    * The names of the secrets this project holds, sorted, and never a value
@@ -2920,6 +2928,8 @@ export type Command =
       title?: string;
       defaultModel?: string | null;
       baseBranch?: string | null;
+      /** `false` returns the project to the default, which is off. */
+      noChecksReady?: boolean;
     }
   /**
    * Turn a local project into a repository project, so the loop applies to it:
