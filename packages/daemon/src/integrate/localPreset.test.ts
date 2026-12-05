@@ -5,8 +5,8 @@
  */
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { builtinPreset } from "./builtin.js";
@@ -73,6 +73,45 @@ test("a pull request for a branch with no commit is refused, and one with a comm
   const landed = execFileSync("git", ["show", "main:b.txt"], { cwd: origin, encoding: "utf8" });
   assert.equal(landed, "b\n", "the merge reached the base branch of the remote");
   assert.match(git(origin, "log", "-1", "--format=%s", "main"), /^Merge pull request #1 from covey\/x/);
+});
+
+test("the head of a pull request is what was pushed, so a commit never pushed is never read or merged", async () => {
+  const { work, origin } = repo("unpushed");
+  git(work, "switch", "--quiet", "-c", "covey/y");
+  writeFileSync(join(work, "b.txt"), "b\n");
+  git(work, "add", "."); git(work, "commit", "--quiet", "-m", "pushed");
+  const forge = presetForge({ cwd: work, allowCreate: true, allowMerge: true }, builtinPreset("local"));
+  await forge.createPullRequest!({ branch: "covey/y", base: "main", title: "T", body: "B", draft: false });
+  const pushed = git(work, "rev-parse", "HEAD");
+
+  writeFileSync(join(work, "c.txt"), "never pushed\n");
+  git(work, "add", "."); git(work, "commit", "--quiet", "-m", "local only");
+  const pr = (await forge.pullRequestByNumber(1))!;
+  assert.equal(pr.headRefOid, pushed, "the reviewer reads the pushed branch, and so does the forge");
+  assert.deepEqual(pr.files, ["b.txt"]);
+
+  await forge.mergePullRequest!(1, "merge");
+  assert.equal(execFileSync("git", ["show", "main:b.txt"], { cwd: origin, encoding: "utf8" }), "b\n");
+  assert.throws(() => execFileSync("git", ["show", "main:c.txt"], { cwd: origin, stdio: "pipe" }), "a commit nobody pushed is not merged");
+});
+
+test("a lock left by a command that was killed does not stop the next write", async () => {
+  const { work } = repo("stale");
+  git(work, "switch", "--quiet", "-c", "covey/z");
+  writeFileSync(join(work, "b.txt"), "b\n");
+  git(work, "add", "."); git(work, "commit", "--quiet", "-m", "change");
+  const forge = presetForge({ cwd: work, allowCreate: true, allowComment: true }, builtinPreset("local"));
+  await forge.createPullRequest!({ branch: "covey/z", base: "main", title: "T", body: "B", draft: false });
+  // The lock a merge leaves when the runner kills it at its time limit: the process it names is gone.
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
+  const lock = join(work, ".git", "covey-local", "lock");
+  mkdirSync(lock);
+  writeFileSync(join(lock, "pid"), String(dead));
+  const started = Date.now();
+  await forge.commentPullRequest!(1, "after the kill");
+  assert.ok(Date.now() - started < 5_000, "the write does not wait out the lock of a process that is gone");
+  assert.equal((await forge.pullRequestByNumber(1))!.comments.length, 1);
+  assert.ok(!existsSync(lock), "the write gave its own lock back");
 });
 
 test("the manifest of the built-in preset names its kind and no verb it has not got", () => {

@@ -99,6 +99,7 @@ const fs = require("node:fs");
 const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + "\\n");
 const key = a.slice(0, 2).join(" ");
+if (key === "pr view" && a[2] === "hidden") { console.error("GraphQL: Could not resolve to a Repository with the name 'o/r'. (repository)"); process.exit(1); }
 if (key === "pr view" && a[2] === "nope") { console.error("no pull requests found for branch \\"nope\\""); process.exit(1); }
 if (key === "pr view") { console.log(JSON.stringify({ number: 7, url: "https://github.com/o/r/pull/7", title: "T", author: { login: "agent" }, headRefName: "b", baseRefName: "main", headRefOid: "abc", state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "", additions: 1, deletions: 0, files: [{ path: "a.ts" }], statusCheckRollup: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }], reviews: [], comments: [] })); process.exit(0); }
 if (key === "pr merge" || key === "pr comment") { console.log("https://github.com/o/r/pull/7#issuecomment-1"); process.exit(0); }
@@ -120,6 +121,7 @@ test("end to end: a pull request is read through the script, and 'none' is null 
   assert.equal(await forge().issue(99), null);
   assert.equal(await forge().baseHead("main"), null, "a 404 on the base is none");
   await assert.rejects(forge().repository(), /not logged in/, "a gh that is logged out is never read as none");
+  await assert.rejects(forge().pullRequest("hidden"), /Could not resolve to a Repository/, "a repository the token cannot see is never read as no pull request");
   assert.deepEqual((await forge().reviewComments(7))[0], { id: "9", author: "r", body: "b", createdAt: null, url: null, path: "a.ts", line: 3 });
 });
 

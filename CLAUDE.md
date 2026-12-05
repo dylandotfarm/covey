@@ -1093,7 +1093,11 @@
   **A pull request is a record in the repository's git directory** (`covey-local/state.json`,
   under a lock), shared by the author thread and the reviewer thread because they share the
   common git directory; its link is `local://pull/N`, which is no web page, so a client opens
-  nothing for it (`webUrl` in the TUI). **Git runs no test, so the preset reports no check**:
+  nothing for it (`webUrl` in the TUI). Its head is the branch as it was pushed (`origin/<branch>`) and never the
+  author's local branch, because a commit nobody pushed is one the reviewer never read and the
+  merge must not take it. The record's lock names the process that holds it, and a lock whose
+  process is gone is removed, because the runner kills a command at its time limit and a killed
+  command never gives its lock back. **Git runs no test, so the preset reports no check**:
   an invented one would say "the checks passed" about a change nothing tested. The merge
   therefore waits on the project setting `Project.noChecksReady` ("No checks counts as ready",
   `project.update`, off by default, the palette row in the TUI and `merged with no checks` in
