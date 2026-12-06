@@ -18,7 +18,7 @@ const MODELS: ModelChoice[] = [
   { id: "claude-fable-5-1[1m]", label: "Fable", resolved: "claude-fable-5-1", description: "Fable 5.1 · Most capable for your hardest tasks" },
   { id: "sonnet", label: "Sonnet", resolved: "claude-sonnet-5", description: "Sonnet 5 · Efficient for routine tasks" },
 ];
-const CLAUDE_DEFAULT: ModelChoice = { id: "", label: "Default (recommended)", resolved: "claude-opus-5[1m]", description: "Opus 5 with 1M context" };
+const CLAUDE_DEFAULT: ModelChoice = { id: "", label: "Default (recommended)", resolved: "claude-opus-5[1m]", description: "Opus 5 with 1M context · Best for everyday, complex tasks" };
 const info = (name: string, fleet?: string): MachineInfo => ({
   machineId: `${name}-id`, name, os: "linux", arch: "arm64", homeDir: "/home/x", daemonVersion: "t", protocolVersion: 1,
   capabilities: { claude: true, worktrees: true, moveThreads: true, providers: ["claude"] },

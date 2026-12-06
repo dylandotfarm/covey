@@ -4,7 +4,7 @@
  */
 import { type ModelHover, modelSourceLabel, CLEAR_MODEL, CLEAR_MODEL_ROW, modelScopeTitle, modelScopes, modelScopeOption, type ModelScope } from "@covey/client";
 import { type ModelTarget, machineFleet, fleetMachines, machineLabel, fleetsOf, modelScopeFacts } from "../store.js";
-import { KNOWN_MODELS, modelVersion, modelIsCurrent, modelLabel, type ModelSource, threadModel } from "@covey/protocol";
+import { KNOWN_MODELS, modelVersion, modelIsCurrent, modelLabel, type ModelSource, type ModelChoice, threadModel } from "@covey/protocol";
 import type { AppCtx } from "./model.js";
 
 /**
@@ -74,7 +74,7 @@ export function openModelFlow(app: AppCtx, x: { hover: ModelHover; target: Model
   const fleets = fleetsOf(state).filter((f) => fleetMachines(state, f).length > 0).length;
   openPick(`Model for ${modelSubjectName(app, x)} — now ${now.name}, ${modelSourceLabel(now.from)}`,
     [
-      ...models.map((k) => ({ id: k.id, label: k.label, hint: modelIsCurrent(k, live) ? "current" : (modelVersion(k) || k.id) })),
+      ...models.map((k) => ({ id: k.id, label: k.label, hint: modelIsCurrent(k, live) ? "current" : modelHint(k) })),
       // Last, so an enter pressed too soon picks a model rather than
       // takes a choice away. The second screen says what then decides.
       { id: CLEAR_MODEL, ...CLEAR_MODEL_ROW },
@@ -88,4 +88,15 @@ export function openModelFlow(app: AppCtx, x: { hover: ModelHover; target: Model
         void store.applyModel(sc as ModelScope, x.target, model, name, facts);
       });
     });
+}
+
+/**
+ * The hint beside a row of the model picker: the version when the label does
+ * not already say it, else Claude Code's one line about the model.
+ */
+export function modelHint(k: ModelChoice): string {
+  const version = modelVersion(k);
+  if (version && version !== k.label) return version;
+  const blurb = k.description?.split(" · ").pop()?.trim();
+  return blurb && blurb !== version ? blurb : k.id;
 }

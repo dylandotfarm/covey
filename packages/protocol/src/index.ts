@@ -4389,12 +4389,19 @@ export function threadModel(
 /**
  * Which model a row is, in as few words as Claude Code gives.
  *
- * A description reads `Sonnet 5 · Efficient for routine tasks`: the version
- * first, then the blurb. A terminal row has no width for both, and the version
- * is the half a reader needs — it is how they tell one Opus from the next.
+ * Claude Code writes the description in two forms. The "Default" row reads
+ * `Opus 5.5 · Best for everyday, complex tasks`: the version, then the blurb.
+ * The other rows read `For complex work and everyday tasks` and carry the
+ * version in `label` (`Opus 5.5`). So the version is the part before ` · `
+ * when the description has one, and else the label. The "Default" row has
+ * no model name in its label, so it gives "" when its description has no
+ * version, and the caller says where the model comes from instead.
  */
 export function modelVersion(m: ModelChoice | undefined): string {
-  return m?.description?.split(" · ")[0]?.trim() ?? "";
+  if (!m) return "";
+  const parts = m.description?.split(" · ") ?? [];
+  if (parts.length > 1 && parts[0]!.trim()) return parts[0]!.trim();
+  return m.id === "" ? "" : m.label.trim();
 }
 
 /**

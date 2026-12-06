@@ -122,7 +122,7 @@ export function Composer({ thread, value, cursor, focused, width, pending, machi
         <Box flexShrink={0}>
           {diff && !running && <Text><Text color={T.success}>+{diff.additions}</Text><Text color={T.danger}> −{diff.deletions}</Text><Text color={T.subtle}> · {diff.files.length} file{diff.files.length === 1 ? "" : "s"} · </Text><Text color={T.accent}>d</Text><Text color={T.subtle}> diff  </Text></Text>}
           {queued > 0 && <Text color={T.warning}>{queued} queued  </Text>}
-          {running ? <Text color={T.working}>working… <Text color={T.subtle}>esc interrupt{width > 100 ? " · ctrl+b background" : ""} · enter joins in</Text></Text> : <Text color={T.faint}>{stats}</Text>}
+          {running ? <Text color={T.working}>working…</Text> : <Text color={T.faint}>{stats}</Text>}
           <Text color={T.faint}>{running ? "" : width > 110 ? "  enter send · shift+enter newline" : ""}</Text>
         </Box>
       </Box>
