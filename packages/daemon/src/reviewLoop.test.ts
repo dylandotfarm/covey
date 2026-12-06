@@ -28,6 +28,12 @@ import { REVIEW_TAGLINE } from "./integrate/review.js";
 import { autoReply, fakeCli, settle } from "./claudeFake.js";
 import { scratchRemote, git, head } from "./scratch.js";
 
+// A command of an extension inherits this process's environment. Run inside a
+// Claude Code session, that holds CLAUDECODE=1, and with COVEY_THREAD_ID it
+// marks the command as a tool call of thread "t1": an archive of "t1" in
+// another test file, read from /proc, would stop it.
+delete process.env.CLAUDECODE;
+
 const MACHINE: MachineInfo = {
   machineId: "m1", name: "test", os: "linux", arch: "arm64", homeDir: "/tmp", daemonVersion: "0",
   protocolVersion: 1, capabilities: { claude: true, worktrees: true, moveThreads: true, providers: ["claude"] },

@@ -24,6 +24,12 @@ import { POLL_MAX_MS, WATCH_MAX_MS, pollDelayMs } from "./integrate/news.js";
 import { signComment } from "./integrate/sign.js";
 import { autoReply, fakeCli, settle } from "./claudeFake.js";
 
+// A command of an extension inherits this process's environment. Run inside a
+// Claude Code session, that holds CLAUDECODE=1, and with COVEY_THREAD_ID it
+// marks the command as a tool call of thread "t1": an archive of "t1" in
+// another test file, read from /proc, would stop it.
+delete process.env.CLAUDECODE;
+
 const MACHINE: MachineInfo = {
   machineId: "m1", name: "test", os: "linux", arch: "arm64", homeDir: "/tmp", daemonVersion: "0",
   protocolVersion: 1, capabilities: { claude: true, worktrees: true, moveThreads: true, providers: ["claude"] },
@@ -974,7 +980,7 @@ test("a worktree run holds the thread: a message sent meanwhile waits and goes a
   assert.equal(item?.queued, true, "the message waits behind the command");
   await polled;
   await settle();
-  assert.equal(s.thread("t1").latestTurn?.turnId, "held-1", "the message went when the command ended");
+  assert.equal(s.thread("t1").latestTurn?.turnId, "held-1", `the message went when the command ended: ${s.notes("t1").join(" / ")}`);
 });
 
 test("an archive, a move and a clear never take a worktree a rule's command works in (#313)", async (t) => {
