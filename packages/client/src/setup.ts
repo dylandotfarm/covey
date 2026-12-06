@@ -37,6 +37,19 @@ export function setupLine(r: SetupRow): string {
   return `${setupMark(r)} ${r.label}${need}: ${r.detail}${action ? ` — ${action}` : ""}`;
 }
 
+/**
+ * One row in the fewest words, for a pick a narrow terminal cuts at its right
+ * edge: the cause in one word in place of the detail, so the `!` command fits
+ * (#321). For example `✗ Claude Code: not logged in — !claude /login`. A row
+ * that is done keeps its detail, because there is no command to make room for.
+ */
+export function setupPickLine(r: SetupRow): string {
+  if (r.ok || !r.cause) return setupLine(r);
+  const action = setupAction(r);
+  const need = r.need !== "required" ? ` (${r.need})` : "";
+  return `${setupMark(r)} ${r.label}${need}: ${SETUP_CAUSE[r.cause]}${action ? ` — ${action}` : ""}`;
+}
+
 /** True when Claude Code is there and logged in, so a thread can answer. */
 export function claudeReady(rows: SetupRow[]): boolean {
   return rows.some((r) => r.id === "claude" && r.ok);
@@ -49,20 +62,27 @@ export function setupTodo(rows: SetupRow[]): SetupRow[] {
 }
 
 /**
- * The note the first-run chat starts with: the checklist, and what to do
- * first. With Claude Code not ready, nothing in a thread can answer yet, so
- * the note says the one command that comes first.
+ * The note the first-run chat starts with: what to do first, and then the
+ * checklist. With Claude Code not ready, nothing in a thread can answer yet,
+ * so the note says the one command that comes first.
+ *
+ * The instruction is the first line, and it is short. A client folds a long
+ * note to its first line (`noteFold`), and the instruction is the one part a
+ * new reader must see without a tap (#321).
  */
 export function setupNote(rows: SetupRow[], machine: string): string {
-  const lines = [`Setup checklist for ${machine}:`, ...rows.map((r) => `  ${setupLine(r)}`)];
+  const checklist = [`Setup checklist for ${machine}:`, ...rows.map((r) => `  ${setupLine(r)}`)];
   const claude = rows.find((r) => r.id === "claude");
   if (claude && !claude.ok) {
-    const first = setupAction(claude);
-    lines.push("", `Claude Code comes first, because the chat runs on it. Type ${first} here. When it is done, covey hands the result to the chat, and the chat takes it from there.`);
-  } else if (setupTodo(rows).length) {
-    lines.push("", "Type a ! command above to run it here. The tool's own login asks for the credential; covey never sees it.");
+    const first = claude.command
+      ? `To log in to Claude Code, type !${claude.command} here. The chat runs on it.`
+      : `${claude.hint ?? "Install Claude Code"} first. The chat runs on Claude Code.`;
+    return [first, ...checklist, "", "When it is done, covey hands the result to the chat, and the chat takes it from there."].join("\n");
   }
-  return lines.join("\n");
+  if (setupTodo(rows).length) {
+    return ["To set up a row below, type its ! command here.", ...checklist, "", "The tool's own login asks for the credential; covey never sees it."].join("\n");
+  }
+  return checklist.join("\n");
 }
 
 /** The first turn of the first-run chat. Covey writes it, so it goes as a system message. */

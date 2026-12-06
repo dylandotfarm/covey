@@ -66,7 +66,7 @@ export async function summariseActivity(items: TimelineItem[], cwd: string, abor
       },
     });
     for await (const msg of q) {
-      if (msg.type === "result") return msg.subtype === "success" ? cleanActivity(msg.result) : null;
+      if (msg.type === "result") return msg.subtype === "success" && !msg.is_error ? cleanActivity(msg.result) : null;
     }
     return null;
   } catch {

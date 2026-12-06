@@ -7,7 +7,8 @@ import type { PermissionMode, TimelineItem, ToolBackground, ApprovalItem, Questi
 import { summariseTool } from "./toolSummary.js";
 import { toCommandInfos } from "./slashCommands.js";
 import { attachmentBlocks } from "./attachments.js";
-import { ADMIN_KEY_ENV, withoutAdminKey } from "./chat.js";
+import { ADMIN_KEY_ENV, CHAT_READ_RULES, withoutAdminKey } from "./chat.js";
+import { withLoginHint } from "./auth.js";
 import type { SessionStore } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentSession, ApprovalAnswer, SessionSink } from "./agentSession.js";
 
@@ -145,6 +146,8 @@ export class ClaudeSession implements AgentSession {
    * resolves to. `done` marks a block the `assistant` message has already
    * written, whose text is authoritative.
    */
+  /** The last text block of the turn, which an error result may repeat. */
+  private lastProse: { id: string; text: string; turnId: string | null } | null = null;
   private blocks: { itemId: string; kind: "text" | "thinking" | "tool"; text: string; json: string; done?: boolean; toolName?: string; toolUseId?: string }[] = [];
   /** The API message the stream is inside, from `message_start`. */
   private streamMessageId: string | null = null;
@@ -253,6 +256,10 @@ export class ClaudeSession implements AgentSession {
         COVEY_PROJECT_ID: this.params.projectId,
         ...(this.params.adminKey ? { [ADMIN_KEY_ENV]: this.params.adminKey } : {}),
       },
+      // The covey chat runs covey's own read-only commands with no approval
+      // (#320). The key is what makes a session the chat, so the rules go
+      // with it and with nothing else.
+      ...(this.params.adminKey ? { allowedTools: [...CHAT_READ_RULES] } : {}),
       ...(this.params.model ? { model: this.params.model } : {}),
       ...(this.params.additionalDirectories ? { additionalDirectories: this.params.additionalDirectories } : {}),
       ...(this.params.plugins?.length ? { plugins: this.params.plugins.map((path) => ({ type: "local" as const, path })) } : {}),
@@ -534,7 +541,7 @@ export class ClaudeSession implements AgentSession {
       if (this.closed || this.abort.signal.aborted) return;
       this.sink.onStatus("error", e?.message ?? String(e));
       const now = this.sink.now();
-      this.sink.upsertItem({ id: `err:${randomUUID()}`, threadId: this.params.threadId, turnId: this.currentTurnId, seq: 0, createdAt: now, updatedAt: now, kind: "error", text: e?.message ?? String(e) });
+      this.sink.upsertItem({ id: `err:${randomUUID()}`, threadId: this.params.threadId, turnId: this.currentTurnId, seq: 0, createdAt: now, updatedAt: now, kind: "error", text: withLoginHint(e?.message ?? String(e)) });
     } finally {
       this.q = null;
       this.closed = true;
@@ -769,6 +776,7 @@ export class ClaudeSession implements AgentSession {
           const b = this.blocks[ordinal];
           if (b) b.done = true;
           if (cb.type === "text") {
+            this.lastProse = { id: blockId, text: String(cb.text ?? ""), turnId: this.currentTurnId };
             this.sink.upsertItem({ ...base, id: blockId, kind: "assistant", text: cb.text, streaming: false, model: msg.message.model ?? this.params.model });
           } else if (cb.type === "thinking") {
             this.sink.upsertItem({ ...base, id: blockId, kind: "thinking", text: cb.thinking ?? "", streaming: false });
@@ -805,9 +813,8 @@ export class ClaudeSession implements AgentSession {
           result: r.result ?? "",
           userMessageUuid: r.user_message_uuid ?? r.user_message_uuids?.[0] ?? null,
         });
-        if (r.is_error && r.result) {
-          this.sink.upsertItem({ ...base, id: this.newItemId(), kind: "error", text: String(r.result) });
-        }
+        if (r.is_error && r.result) this.resultError(base, String(r.result));
+        this.lastProse = null;
         this.currentTurnId = null;
         this.answering = false;
         this.interrupted = false;
@@ -816,6 +823,17 @@ export class ClaudeSession implements AgentSession {
       default:
         return;
     }
+  }
+
+  /**
+   * The error a turn ended with. Claude Code writes a refusal twice: as the
+   * turn's text and again as the error result. The error takes the place of
+   * that text, so the reader reads it once, in the colour of a failure (#318).
+   */
+  private resultError(base: { threadId: string; turnId: string | null; seq: number; createdAt: string; updatedAt: string }, text: string) {
+    const prose = this.lastProse;
+    const echo = prose && prose.turnId === this.currentTurnId && prose.text.trim() === text.trim() ? prose.id : null;
+    this.sink.upsertItem({ ...base, id: echo ?? this.newItemId(), kind: "error", text: withLoginHint(text) });
   }
 
   /** This turn's share of the session's running totals. */

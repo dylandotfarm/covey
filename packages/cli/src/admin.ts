@@ -725,11 +725,21 @@ export async function reachMachine(
   return { error: `no machine of this fleet is called ${name}. The fleet is ${names.join(", ")}${missed.length ? `, and ${missed.map((m) => m.name).join(", ")} did not answer` : ""}` };
 }
 
-/** `covey admin machines`: this machine, then the rest of the fleet. */
+/** The words after a machine that serves the web client, and after none. */
+export const SERVES_WEB = "  serves the web client";
+export const NO_WEB = "no machine that answered serves the web client, so no address opens covey on a phone. To start it, the reader presses enter on a machine in the covey TUI and chooses \"Web server: off\"";
+
+/**
+ * `covey admin machines`: this machine, then the rest of the fleet. Each
+ * machine says when it serves the web client, because the chat must not give
+ * the reader an address that answers 404 (#320).
+ */
 export function renderMachines(info: MachineInfo, fleet: { reached: Reached[]; missed: Unreached[] }): string[] {
-  const lines = [`  ${info.name}  (this machine, where the chat runs)`];
-  for (const r of fleet.reached) lines.push(`  ${r.name}`);
+  const web = (m: MachineInfo) => (m.settings.webEnabled ? SERVES_WEB : "");
+  const lines = [`  ${info.name}  (this machine, where the chat runs)${web(info)}`];
+  for (const r of fleet.reached) lines.push(`  ${r.name}${web(r.info)}`);
   for (const m of fleet.missed) lines.push(`  ${m.name}  did not answer: ${m.why}`);
+  if (![info, ...fleet.reached.map((r) => r.info)].some((m) => m.settings.webEnabled)) lines.push(NO_WEB);
   if (fleet.reached.length === 0 && fleet.missed.length === 0) lines.push("this machine knows of no other machine. The covey TUI tells it the fleet when it connects");
   else lines.push("act on one with covey admin --on <machine> …");
   return lines;

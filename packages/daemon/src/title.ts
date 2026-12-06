@@ -52,7 +52,7 @@ export async function generateTitle(text: string, cwd: string, abort = new Abort
       },
     });
     for await (const msg of q) {
-      if (msg.type === "result") return msg.subtype === "success" ? cleanTitle(msg.result) : null;
+      if (msg.type === "result") return msg.subtype === "success" && !msg.is_error ? cleanTitle(msg.result) : null;
     }
     return null;
   } catch {

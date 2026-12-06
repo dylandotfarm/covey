@@ -1,4 +1,4 @@
-import { setupLine } from "@covey/client";
+import { setupPickLine } from "@covey/client";
 import type { SetupRow } from "@covey/protocol";
 import { isLoopbackUrl, machineLabel, runPaneSize, type PickOption } from "../store.js";
 import type { AppCtx } from "./model.js";
@@ -14,10 +14,12 @@ export function openSetupPick(app: AppCtx, machine: string, rows: SetupRow[]): v
   const { openPick, state, store } = app;
   const options: PickOption[] = rows.map((r) => ({
     id: r.id,
-    label: setupLine(r),
-    hint: !r.ok && r.command ? "enter runs it in the covey chat" : "",
+    label: setupPickLine(r),
+    hint: "",
   }));
-  openPick(`Set up ${machineLabel(state, machine)}: enter on a row to mend it`, options, (id) => {
+  // The title says once what enter does, so each row keeps its width for the
+  // `!` command (#321).
+  openPick(`Set up ${machineLabel(state, machine)}: enter runs a row's ! command in the covey chat`, options, (id) => {
     const row = rows.find((r) => r.id === id);
     store.setOverlay(null);
     if (!row || row.ok) return;

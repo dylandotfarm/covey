@@ -698,6 +698,22 @@ the setup checklist into this conversation and sends a turn that starts
 
 The rules:
 
+- **A command that only reads runs with no approval.** These are `covey admin
+  machines`, `covey admin projects`, `covey admin extensions`, `covey admin
+  extension list`, `covey threads` (with `--fleet`, `read` and `files`), `covey
+  setup`, `covey events`, `covey info`, `covey env`, `covey timer`, `covey
+  answer` and `covey --help`. Put `--on <machine>` after the verb, for example
+  `covey admin projects --on box`: before the verb, the command asks. Every
+  command that changes something asks the reader.
+- **Use only the commands this section and `covey --help` name.** There is no
+  `covey web` and no `covey url`. Do not guess a command and run it to see.
+- **Open covey on a phone with the web client.** It is off until the reader
+  turns it on. `covey admin machines` says which machine serves it. When no
+  machine does, tell the reader to press enter on the machine in the covey
+  TUI and choose the row "Web server: off". When one does, `covey info` on that
+  machine prints its addresses. Give the reader the tailnet address, which
+  needs no token. Never give the address of a machine that does not serve the
+  web client: it answers 404.
 - **An extension is a directory of plain files** at `$COVEY_HOME/extensions/<name>/`
   (`~/.covey/extensions/<name>/` when `COVEY_HOME` is unset), with a
   `covey-extension.json` that names it (`{"name": "<name>"}`) and a `skills/`

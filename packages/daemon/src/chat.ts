@@ -72,3 +72,45 @@ export function adminCommandError(type: string, cmd?: object): string | null {
 export function adminIsDestructive(type: string): boolean {
   return (ADMIN_DESTRUCTIVE as readonly string[]).includes(type);
 }
+
+/**
+ * The covey commands the chat runs with no approval (#320): each one only
+ * reads. A new reader's first question took three approvals and more than two
+ * minutes, all of it a wait on `y` for commands that change nothing.
+ *
+ * They go to Claude Code as permission rules (`allowedTools`), so Claude
+ * Code's own parser reads the command line: a rule for `covey setup` does not
+ * allow `covey setup; rm -rf x`, because each part of a compound command must
+ * match a rule of its own. `:*` lets arguments follow, so `--on <machine>`
+ * after the verb still reads with no approval.
+ *
+ * Every verb that writes still asks, and a delete still asks through
+ * `adminAsk` as well. `covey info` is here because it prints no token in a
+ * session (`tokenHidden`, #319). `covey threads get` is not here, because
+ * `--out` writes a file.
+ */
+export const CHAT_READ_COMMANDS: readonly string[] = [
+  "covey admin machines",
+  "covey admin projects:*",
+  "covey admin extensions:*",
+  "covey admin extension list:*",
+  "covey threads",
+  "covey threads --all",
+  "covey threads --fleet",
+  "covey threads --fleet --all",
+  "covey threads read:*",
+  "covey threads files:*",
+  "covey threads --fleet read:*",
+  "covey threads --fleet files:*",
+  "covey setup",
+  "covey events:*",
+  "covey info:*",
+  "covey env",
+  "covey timer",
+  "covey answer",
+  "covey --help",
+  "covey help",
+];
+
+/** The same commands as Claude Code permission rules. */
+export const CHAT_READ_RULES: readonly string[] = CHAT_READ_COMMANDS.map((c) => `Bash(${c})`);
