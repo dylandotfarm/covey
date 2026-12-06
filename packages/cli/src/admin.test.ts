@@ -197,8 +197,9 @@ test("--on sends the command to that machine, after the tier is asked here", asy
   assert.ok(order.indexOf("here:admin.check") < order.indexOf("box:hello"), order.join(" "));
   const sent = f.calls.filter(([who, m]) => who === "box" && m === "command").map(([, , p]) => p as Command & { commandId: string });
   assert.deepEqual(sent.map((c) => c.type), ["thread.create", "turn.send"]);
-  // No parent on another machine: a request goes to a supervisor on the same daemon only (#310).
-  assert.deepEqual((sent[0] as { origin?: unknown }).origin, { by: "user", client: "covey chat" });
+  // The chat supervises it from this machine (#306): the daemon there sends its questions here.
+  assert.deepEqual((sent[0] as { origin?: unknown }).origin, { by: "user", client: "covey chat", remoteParent: { machineId: "m-desk", threadId: "c" } });
+  assert.match(out.lines[1]!, /box keeps no link back to this chat, so the thread asks the reader itself/, "the fake there kept no link");
   assert.ok(sent.every((c) => typeof c.commandId === "string"));
   assert.ok(!f.calls.some(([who, m]) => who === "here" && m === "admin.command"), "nothing ran on the chat's machine");
 });
@@ -392,4 +393,21 @@ test("covey admin decisions refuses a wrong word by name", () => {
   for (const line of ["admin decisions", "admin decisions --provider nope", "admin decisions --behind maybe", "admin decisions --secret PATH", "admin decisions --threshold 0.4", "admin decisions --threshold 1.2", "admin decisions --threshold high"]) {
     assert.ok(error(line).length > 0, line);
   }
+});
+
+test("--on thread create says when the chat supervises the new thread (#306)", async () => {
+  const kept: Thread[] = [];
+  const snap = { ...SNAP, get threads() { return [...SNAP.threads, ...kept]; } } as AdminSnapshot;
+  const f = fakeFleet([{ name: "box", snap }]);
+  const connect = async (url: string): Promise<Rpc> => {
+    const rpc = await f.connect(url);
+    return { ...rpc, call: async (m: string, p: unknown) => {
+      const c = p as { type?: string; threadId?: string; origin?: Thread["origin"] };
+      if (url.startsWith("ws://box") && m === "command" && c.type === "thread.create") kept.push({ ...SNAP.threads[0]!, id: c.threadId!, origin: c.origin });
+      return rpc.call(m, p);
+    } } as Rpc;
+  };
+  const out = await runAdmin({ kind: "thread.create", project: "notes", on: "box" }, CHAT_ENV, connect);
+  assert.equal(out.ok, true, out.lines.join("\n"));
+  assert.match(out.lines[1]!, /^you supervise it: its questions and approvals come to this conversation/);
 });

@@ -190,6 +190,21 @@ test("a thread's own connection never clicks an action link for the reader (#277
   await assert.rejects(reader.rpc("action.run", { threadId: "t1", action: "open-workspace" }), (e: RpcError) => e.code === "not_found");
 });
 
+test("a thread's own connection cannot send ask.relay, and a daemon's can (#306)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  const open = await socket(s.engine, t);
+  const relay = { kind: "ask", to: "t1", from: { machineId: "m2", machineName: "box", threadId: "mem", title: "x" }, item: { kind: "question", requestId: "r1", questions: [] } };
+  const agent = await open();
+  await agent.rpc("hello", { protocolVersion: 1, client: "covey cli", threadId: "t1" });
+  await assert.rejects(agent.rpc("ask.relay", relay), (e: RpcError) => e.code === "forbidden" && /a thread cannot send it/.test(e.message));
+  // The relay itself names no thread at hello. A supervisor that is gone is the answer here, so no turn starts.
+  const daemon = await open();
+  await daemon.rpc("hello", { protocolVersion: 1, client: "covey-relay" });
+  assert.deepEqual(await daemon.rpc("ask.relay", { ...relay, to: "nobody" }), { gone: "its supervisor was deleted" });
+});
+
 test("an ordinary thread that runs an admin command is refused by name", async (t) => {
   const s = setup();
   t.after(s.cleanup);
