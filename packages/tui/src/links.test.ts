@@ -237,6 +237,10 @@ test("an address that ends in a cut mark is not a link (#276)", () => {
     "curl -s https://example.com/some/long/pat...",
     "cat /Users/d/some/long/pat…",
     "cat /Users/d/some/long/pat...",
+    // The sentence's own punctuation after the mark: the cut is still there.
+    "see https://example.com/some/long/pat…, then",
+    "see https://example.com/some/long/pat..., then",
+    "see https://example.com/some/long/pat…: then",
   ];
   for (const s of cut) assert.deepEqual(findTargets(s, local), [], s);
   // A path cut inside a word, then the mark: the match ends before the `…`.

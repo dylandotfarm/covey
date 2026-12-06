@@ -463,7 +463,7 @@ The rules:
 Some projects have a git repository and no forge: the remote is a directory on a disk, and there is no GitHub behind it. Your session is told so before its first turn. The loop is the same, and only the tool changes. Four things differ:
 
 - **Run no `gh` command.** There is no login to use and nothing for it to read. `covey pr open`, `covey pr comment`, `covey pr status` and `covey review` work as they do anywhere. To read a change, use `git diff origin/<base>...HEAD` and `git log`.
-- **A pull request is a record in the repository's git directory.** Its link is `local://pull/N`, which is no web page. A merge is a `git merge` into the base branch, pushed to the remote. `covey pr open` refuses a branch with no commit that the base lacks, so commit first.
+- **A pull request is a record in the repository's git directory.** Its link is `local://pull/N`, which is no web page. A merge is a `git merge` into the base branch, pushed to the remote. Covey reads and merges the branch as you pushed it, so `git push` every commit that belongs in the change. `covey pr open` refuses a branch with no commit that the base lacks, so commit first.
 - **No check runs.** Git runs no test, so the watch says that no check ran. Covey merges the change only when the project's setting "No checks counts as ready" is on, and it is off until the reader turns it on. Never tell the reader the checks passed. Run the project's own tests before you open the pull request, and say in the body how you ran them.
 - **There are no issues and no pictures on the pull request.** `covey issue take` has nothing to take, and `--attach` is refused by name. Use `covey show` to let the reader look at a file.
 
@@ -610,7 +610,7 @@ retire a machine, move its threads, then delete its project with
 machine where it started: a laptop that sleeps makes a chat that wakes late.
 The move carries the conversation and the chat's files to `box`, where covey
 makes the chat project and `box`'s own daemon gives the new session its own
-admin key. Then `dylan`'s copy of the chat is deleted, with its transcript.
+admin key. Then the copy of the chat on this machine is deleted, with its transcript.
 The files stay on disk in the old directory, as for any deleted local project.
 Three things hold:
 
@@ -740,7 +740,8 @@ The rules:
   "usage", "value": 45, "max": 100, "text": "45 of 100"}`, `{"kind": "status", "text": "up",
   "tone": "ok"}` (tones: `ok`, `warn`, `error`, `idle`) or `{"kind": "link", "link": {"kind":
   "pull", "label": "#12", "url": "https://…"}}`. A link has the same shape as in an event. At
-  most 50 rows. Each client paints the rows with its own parts, and no code of the extension
+  most 50 rows. Each string is one line of plain text: a newline, a tab or an escape refuses the
+  answer by name. Each client paints the rows with its own parts, and no code of the extension
   runs in a client, so print data and never markup. `place` is `sidebar` (the top of the
   sidebar, and the top of the list on the page and the phone) or `summary` (the head of the
   terminal's summary pane; the page and the phone have none and paint it in the list too).
@@ -775,8 +776,8 @@ The rules:
   reader's message show the text. Write the extension's skill so that it lists its action ids,
   because an agent offers an id it was told. An id that two extensions define is live in neither.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
-  another machine) is for an extension's commands alone: a command gets it only when the
-  manifest names it, and no session's environment holds it. Each machine needs its own
+  another machine) is for an extension's commands and for the key of the decision model: a
+  command gets it only when the manifest names it, and no session's environment holds it. Each machine needs its own
   value; one is never copied. An extension that names a secret the machine lacks is
   suspended there until the reader sets it.
 - **A delete asks the reader.** Covey puts an approval in this conversation and

@@ -110,3 +110,13 @@ test("an archived thread runs no action", async (t) => {
   s.db.putThread({ ...s.db.getThread("ta")!, archivedAt: NOW } as Thread);
   await assert.rejects(s.engine.runActionLink("ta", "open-workspace"), /not here/);
 });
+
+test("an action of an extension that is switched off says to switch it on, not to approve it", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  s.write("acme", MANIFEST, { "go.sh": SCRIPT });
+  await s.install("acme", { kind: "covey" });
+  s.engine.extensionDisable({ name: "acme" });
+  await assert.rejects(s.engine.runActionLink("ta", "open-workspace"), (e: Error) => /acme is disabled/.test(e.message) && /extension enable acme/.test(e.message) && !/approve/.test(e.message));
+  assert.equal(existsSync(join(s.dir, "extensions", ".data", "acme", "clicks.log")), false);
+});

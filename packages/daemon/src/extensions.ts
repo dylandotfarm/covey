@@ -450,8 +450,8 @@ export class Extensions {
 
   /**
    * The environment of one command of an extension: the machine secrets its
-   * manifest names, and nothing else. This is the only reader of a machine
-   * secret's value. It throws when the extension is not approved here or
+   * manifest names, and nothing else. This and `Engine.decisionKey` are the
+   * two readers of a machine secret's value. It throws when the extension is not approved here or
    * when a named secret has no value, so a command never runs with an empty
    * one.
    */
@@ -649,17 +649,23 @@ export class Extensions {
     const ctx = { fleet, pool: project ? projectPool(project) : null };
     const found: { extension: string; hash: string; def: ActionDef }[] = [];
     const refused: string[] = [];
+    // A switched-off extension says how to switch it on (its reason); approval would not bring it back.
+    let unapproved = false;
     for (const r of this.db.listExtensions()) {
       if (!scopeReaches(r.scope, ctx)) continue;
       const { info, read } = this.inspect(r);
       if (!info.actions?.some((a) => a.id === id)) continue;
-      if (info.state !== "approved" || !read) { refused.push(`${r.name} is ${info.state}${info.reason ? `: ${info.reason}` : ""}`); continue; }
+      if (info.state !== "approved" || !read) {
+        refused.push(`${r.name} is ${info.state}${info.reason ? `: ${info.reason}` : ""}`);
+        if (info.state !== "disabled") unapproved = true;
+        continue;
+      }
       const m = readManifest(r.name, read.files);
       const def = "error" in m ? undefined : m.actions.find((a) => a.id === id);
       if (def) found.push({ extension: r.name, hash: read.hash, def });
     }
     if (found.length > 1) throw new EngineError("bad_request", `the action ${id} is defined by ${found.map((f) => f.extension).join(" and ")}; covey runs none of them until one extension is left`);
-    if (found.length === 0) throw new EngineError("not_found", refused.length ? `the action ${id} does not run: ${refused.join("; ")}; a person must approve it (\`covey admin extension approve <name>\` in the covey chat)` : `no approved extension that reaches this project defines an action ${id}`);
+    if (found.length === 0) throw new EngineError("not_found", refused.length ? `the action ${id} does not run: ${refused.join("; ")}${unapproved ? "; a person must approve it (\`covey admin extension approve <name>\` in the covey chat)" : ""}` : `no approved extension that reaches this project defines an action ${id}`);
     return found[0]!;
   }
 

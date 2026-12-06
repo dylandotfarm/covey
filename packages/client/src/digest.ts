@@ -13,7 +13,7 @@
  * lands. A small screen that had to wait for a round trip would be a small
  * screen that says nothing for the first second.
  */
-import { threadIsBusy, threadOnLimit, type AssistantMessageItem, type Thread, type TimelineItem } from "@covey/protocol";
+import { threadIsBusy, threadOnLimit, threadShownStatus, type AssistantMessageItem, type Thread, type TimelineItem } from "@covey/protocol";
 import { limitLabel, limitLeftLabel } from "./limit.js";
 
 /**
@@ -52,11 +52,15 @@ function runningCalls(items: TimelineItem[]): number {
   return items.filter((i) => i.kind === "tool" && i.status === "running").length;
 }
 
-/** A question or an approval nobody has answered. */
+/**
+ * A question or an approval that waits on the reader. A request that the
+ * supervisor holds is not the reader's (#54), so it does not count.
+ */
 function pending(items: TimelineItem[]): { asking: boolean; approving: boolean } {
   let asking = false;
   let approving = false;
   for (const i of items) {
+    if ((i.kind === "question" || i.kind === "approval") && i.route?.state === "supervisor") continue;
     if (i.kind === "question" && i.status === "pending") asking = true;
     if (i.kind === "approval" && i.status === "pending") approving = true;
   }
@@ -75,7 +79,7 @@ function pending(items: TimelineItem[]): { asking: boolean; approving: boolean }
 export function threadActivity(thread: Thread, items: TimelineItem[] = []): ActivityState {
   const { asking, approving } = pending(items);
   // The reader first: these are the two states only they can clear.
-  if (asking || (!items.length && thread.status === "waiting")) {
+  if (asking || (!items.length && threadShownStatus(thread) === "waiting")) {
     return { activity: "asking", label: "Asking you", detail: null };
   }
   if (approving || thread.pendingApprovals > 0) {

@@ -229,6 +229,10 @@ export function approvalQuestion(info: ExtensionInfo, machines: string[]): strin
     info.skills.length ? `it hands these skills to every session in that scope: ${info.skills.join(", ")}` : "it holds no skills",
   ];
   if (info.secrets.length) parts.push(`its commands get the secrets ${info.secrets.join(", ")}, and no session's environment does`);
+  // The question here names every kind of command the local question names, or a yes here grants commands nobody was told of.
+  if (info.forge?.length) parts.push(`it provides the forge of every project in that scope: the commands ${info.forge.join(", ")}, which run on each machine with that machine's own logins`);
+  if (info.rules?.length) parts.push(`it holds the rules ${info.rules.join(", ")}, which act when an event in that scope happens and may run its commands`);
+  if (info.actions?.length) parts.push(`it offers the actions ${info.actions.map((a) => a.id).join(", ")}, which run its commands when the reader clicks the link in a reply`);
   if (info.sources?.length) parts.push(`it runs ${info.sources.map((x) => `the source ${x.id} every ${x.every}`).join(", ")} on ${info.owner?.name ?? "the machine that holds the extension"} only, with its secrets, and turns what they print into events that its rules act on, such as a new thread`);
   if (info.panels?.length) parts.push(`it runs ${info.panels.map((x) => `the panel ${x.id} every ${x.every}`).join(", ")} on ${info.owner?.name ?? "the machine that holds the extension"} only, with its secrets, and shows the rows they print to every client of the scope; no code of it runs in a client`);
   if (info.unsupported.length) parts.push(`it declares ${info.unsupported.join(", ")}, which this version of covey does not run`);

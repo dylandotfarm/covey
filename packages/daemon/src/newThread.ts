@@ -9,6 +9,7 @@
  * which project of this machine that is, or why none is. It never guesses: a
  * name that fits two projects is refused by name, and so is a project in the
  * archive, because covey puts no new work inside a fold the reader is not in.
+ * The covey chat's project is never found: its sessions hold the admin key.
  *
  * A daemon never dials another daemon, so the machine a rule names has to be
  * this one. A rule that names another machine fails by name and leaves a note,
@@ -16,7 +17,7 @@
  * rule, to that machine.
  */
 import { projectPool } from "@covey/client";
-import type { JournalEvent, Project } from "@covey/protocol";
+import { isChatProject, type JournalEvent, type Project } from "@covey/protocol";
 
 /** The most threads one batch of events may start: each one is a Claude session. */
 export const MAX_THREADS_PER_BATCH = 20;
@@ -27,7 +28,9 @@ export const MAX_BRIEF_CHARS = 100_000;
 /** The project of this machine that `ref` names, or the reason none is. */
 export function findProject(projects: readonly Project[], ref: string): Project | { error: string } {
   const word = ref.trim().toLowerCase();
-  const hits = projects.filter((p) => {
+  // The covey chat is never a target. Its sessions get the admin key, and a
+  // brief that a source printed must not reach a session with that key.
+  const hits = projects.filter((p) => !isChatProject(p)).filter((p) => {
     const pool = projectPool(p);
     return p.id.toLowerCase() === word || p.title.toLowerCase() === word || (pool ? pool.toLowerCase() === word : false)
       || (p.repositoryIdentity ? p.repositoryIdentity.toLowerCase() === word : false) || (p.localId ? p.localId.toLowerCase() === word : false);

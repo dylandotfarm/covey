@@ -13,6 +13,7 @@
  * which the caller asks first.
  */
 import { spawn } from "node:child_process";
+import { redactor } from "./redact.js";
 
 export interface CommandSpec {
   /** The program and its arguments. `node` means the node that runs the daemon. */
@@ -44,9 +45,20 @@ function baseEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** The first line that says something, for a reason. */
+/**
+ * The control characters of C0, DEL and C1. A terminal reads them as commands:
+ * an escape in a reason that the TUI paints can move the cursor, change the
+ * title or write the reader's clipboard (OSC 52).
+ */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/gu;
+
+/**
+ * The first line that says something, for a reason. A command of an extension
+ * writes this line, and covey shows it in a panel, a note or a row, so each
+ * control character becomes a space.
+ */
 export function firstLine(text: string): string {
-  return text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  return text.split("\n").map((l) => l.replace(CONTROL, " ").trim()).find(Boolean) ?? "";
 }
 
 export function runCommand(spec: CommandSpec): Promise<CommandResult> {
@@ -84,7 +96,9 @@ export function runCommand(spec: CommandSpec): Promise<CommandResult> {
     child.on("close", (code, signal) => {
       clearTimeout(timer);
       if (failure) return reject(new CommandFailed(failure));
-      if (code !== 0) return reject(new CommandFailed(firstLine(err) || `${program} exited with ${signal ?? `code ${code}`} and said nothing`));
+      // Redact the command's own secrets before `firstLine` cleans the text: a value that holds a control character matches only before the clean.
+      const own = redactor(spec.env ?? {});
+      if (code !== 0) return reject(new CommandFailed(firstLine(own ? own(err) : err) || `${program} exited with ${signal ?? `code ${code}`} and said nothing`));
       resolve({ stdout: Buffer.concat(out).toString("utf8"), ms: Date.now() - started });
     });
     // A command that ends before it reads its input closes the pipe: that is

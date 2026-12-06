@@ -144,8 +144,9 @@ function spansOf(part: string, actions: ActionIds): Span[] {
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) =>
     wrap({ kind: "link", url }, label));
   // An address a cutter ended (`…`, `...`) is text: the real one is not here (#276).
+  // The sentence's own punctuation may follow the mark, so the test reads past it.
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_m, pre: string, url: string) =>
-    /(?:…|\.{3,})$/.test(url) ? pre + url : `${pre}${wrap({ kind: "link", url }, url)}`);
+    /(?:…|\.{3,})[.,;:!?'"]*$/.test(url) ? pre + url : `${pre}${wrap({ kind: "link", url }, url)}`);
   s = s.replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => wrap({ kind: "bold" }, inner));
   s = s.replace(new RegExp(REF.source, REF.flags), (_m, pre: string, n: string) =>
     `${pre}${self({ kind: "ref", text: `#${n}`, number: Number(n) })}`);

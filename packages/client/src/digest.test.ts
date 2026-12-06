@@ -93,3 +93,14 @@ test("replyLead prefers the daemon's sentence, then the reply's own opening", ()
   assert.equal(replyLead([tool("completed")]), "");
   assert.equal(replyLead([]), "");
 });
+
+test("a request that the supervisor holds is not the reader's, and the cover says the thread works (#54)", () => {
+  const routed = thread({ status: "waiting", routedAsks: 1, latestTurn: { turnId: "u1", state: "running", startedAt: "", completedAt: null } });
+  const ask = (state: "supervisor" | "escalated"): TimelineItem => ({
+    ...base, id: "req:1", kind: "question", requestId: "1", questions: [{ question: "Which way?" }], answers: [], status: "pending",
+    route: { to: "sup", state, at: "" },
+  } as unknown as TimelineItem);
+  assert.equal(threadActivity(routed).label, "Working", "with no items");
+  assert.equal(threadActivity(routed, [ask("supervisor")]).label, "Thinking", "with the routed item");
+  assert.equal(threadActivity({ ...routed, pendingApprovals: 1 }, [ask("escalated")]).label, "Asking you", "an escalated request is the reader's");
+});

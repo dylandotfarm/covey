@@ -241,7 +241,7 @@ test("crossed markup reads oddly and never throws", () => {
 });
 
 test("an address a cutter ended is text, not a link, as on the page (#276)", () => {
-  for (const s of ["see https://example.com/some/long/pat…", "see https://example.com/some/long/pat..."]) {
+  for (const s of ["see https://example.com/some/long/pat…", "see https://example.com/some/long/pat...", "see https://example.com/some/long/pat…, then", "see https://example.com/some/long/pat..., then", "see https://example.com/some/long/pat…\" then"]) {
     assert.ok(!markdownToHtml(s).includes("<a "), "the page: " + s);
     assert.ok(!inlineSpans(s).some((sp) => sp.kind === "link"), "the phone: " + s);
     assert.equal(spansText(inlineSpans(s)), s);
