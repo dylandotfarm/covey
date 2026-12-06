@@ -32,7 +32,7 @@ const SNAP: AdminSnapshot = {
 let n = 0;
 const ids = () => `id-${++n}`;
 const commands = (line: string, io = {}) => {
-  const steps = adminCommands(request(line, io) as Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" }>, SNAP, ids);
+  const steps = adminCommands(request(line, io) as Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" | "token.rotate" }>, SNAP, ids);
   assert.ok(Array.isArray(steps), JSON.stringify(steps));
   return steps.map((s) => s.command);
 };

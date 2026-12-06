@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
 import { PROTOCOL_VERSION, isChatProject, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery, type AskRelay } from "@covey/protocol";
 import { Engine, EngineError } from "./engine.js";
@@ -21,6 +22,7 @@ import { serveThreadFile } from "./threadFiles.js";
 import { serveThreadUpload } from "./threadUpload.js";
 import { webAddresses } from "./addresses.js";
 import { adminRefusal } from "./chat.js";
+import { DaemonToken } from "./daemonToken.js";
 
 const STARTED_AT = new Date().toISOString();
 
@@ -47,6 +49,8 @@ export interface ServerOptions {
   log: (msg: string) => void;
   /** How often to ping a connection, in milliseconds. Only a test moves it. */
   pingMs?: number;
+  /** This machine's token, shared by every listener so a rotation reaches all of them (#319). With none, a holder of `config.token` that writes nothing. */
+  token?: DaemonToken;
 }
 
 /**
@@ -56,7 +60,7 @@ export interface ServerOptions {
  *  3. a tailnet peer is accepted if `tailscale whois` says it belongs to the
  *     same tailnet user as this daemon — zero-config for a personal tailnet.
  */
-async function authenticate(req: IncomingMessage, cfg: DaemonConfig, selfUserId: number | null): Promise<{ ok: true; via: string } | { ok: false; reason: string }> {
+async function authenticate(req: IncomingMessage, cfg: { token: string }, selfUserId: number | null): Promise<{ ok: true; via: string } | { ok: false; reason: string }> {
   const ip = req.socket.remoteAddress ?? "";
   if (isLoopback(ip)) return { ok: true, via: "loopback" };
   const url = new URL(req.url ?? "/", "http://x");
@@ -71,6 +75,8 @@ async function authenticate(req: IncomingMessage, cfg: DaemonConfig, selfUserId:
 }
 
 export async function startServer(o: ServerOptions): Promise<{ close(): void; port: number }> {
+  const token = o.token ?? new DaemonToken(o.config.token, () => { /* a test's listener writes no file */ });
+  const keys = { get token() { return token.current; } };
   const self = await tailscaleSelf();
   const selfUserId = self?.userId ?? null;
   // Found once: the package graph does not move while the daemon runs.
@@ -98,7 +104,7 @@ export async function startServer(o: ServerOptions): Promise<{ close(): void; po
     // holds the bytes is very often not the daemon that served the page. Gating
     // this on `webEnabled` made every image on a second machine a broken image.
     if (req.url?.startsWith("/file?") || req.url === "/file") {
-      void authenticate(req, o.config, selfUserId).then((auth) => {
+      void authenticate(req, keys, selfUserId).then((auth) => {
         if (!auth.ok) { res.writeHead(401, { "content-type": "text/plain; charset=utf-8" }); res.end(`file: ${auth.reason}\n`); return; }
         serveThreadFile(req, res, (id) => o.engine.threadFilesRoot(id), (id, path) => o.engine.threadFilePath(id, path));
       }).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
@@ -111,7 +117,7 @@ export async function startServer(o: ServerOptions): Promise<{ close(): void; po
     // every file in it), and the web client's own setting has no say, because
     // the daemon that holds the thread is often not the one serving the page.
     if (req.url === "/upload" || req.url?.startsWith("/upload?")) {
-      void authenticate(req, o.config, selfUserId).then((auth) => {
+      void authenticate(req, keys, selfUserId).then((auth) => {
         if (!auth.ok) { res.writeHead(401, { "content-type": "text/plain; charset=utf-8" }); res.end(`upload: ${auth.reason}\n`); return; }
         return serveThreadUpload(req, res, { reserve: (id, name) => o.engine.threadUploadPath(id, name), log: o.log });
       }).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
@@ -121,7 +127,7 @@ export async function startServer(o: ServerOptions): Promise<{ close(): void; po
     // Gated exactly as `/updates` is, and a browser carries the token on the
     // URL because a download has no header to put it in (#135).
     if (req.url === "/apk" || req.url?.startsWith("/apk?")) {
-      void authenticate(req, o.config, selfUserId).then((auth) => {
+      void authenticate(req, keys, selfUserId).then((auth) => {
         if (!auth.ok) { res.writeHead(401, { "content-type": "text/plain; charset=utf-8" }); res.end(`apk: ${auth.reason}\n`); return; }
         void serveApk(req, res);
       }).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
@@ -131,9 +137,9 @@ export async function startServer(o: ServerOptions): Promise<{ close(): void; po
     // `authenticate` and by nothing else — see `updates.ts` for why the web
     // client's own setting has no say here.
     if (req.url === "/updates" || req.url?.startsWith("/updates/") || req.url?.startsWith("/updates?")) {
-      void authenticate(req, o.config, selfUserId).then((auth) => {
+      void authenticate(req, keys, selfUserId).then((auth) => {
         if (!auth.ok) { res.writeHead(401, { "content-type": "text/plain; charset=utf-8" }); res.end(`updates: ${auth.reason}\n`); return; }
-        serveUpdates(req, res, { dir: updateDir, token: o.config.token, log: o.log });
+        serveUpdates(req, res, { dir: updateDir, token: token.current, log: o.log });
       }).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
       return;
     }
@@ -146,7 +152,7 @@ export async function startServer(o: ServerOptions): Promise<{ close(): void; po
       // The one file route that is gated: the answer is a signed link to the
       // bytes, which only the owner may have.
       if (req.url?.startsWith("/media?") || req.url === "/media") {
-        void authenticate(req, o.config, selfUserId).then((auth) => {
+        void authenticate(req, keys, selfUserId).then((auth) => {
           if (!auth.ok) { res.writeHead(401, { "content-type": "text/plain; charset=utf-8" }); res.end(`media: ${auth.reason}\n`); return; }
           return serveMedia(req, res);
         }).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
@@ -162,25 +168,30 @@ export async function startServer(o: ServerOptions): Promise<{ close(): void; po
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
 
-  http.on("upgrade", async (req, socket, head) => {
-    const auth = await authenticate(req, o.config, selfUserId);
-    if (!auth.ok) {
-      o.log(`rejected ${req.socket.remoteAddress}: ${auth.reason}`);
-      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      o.log(`client connected from ${req.socket.remoteAddress} via ${auth.via}`);
-      handleConnection(ws, o, self, auth.via === "loopback");
-    });
-  });
+  http.on("upgrade", (req, socket, head) => { void upgrade({ req, socket, head, wss, o: { ...o, token }, self, selfUserId }); });
 
   await new Promise<void>((res, rej) => {
     http.once("error", rej);
     http.listen(o.config.port, o.host, () => res());
   });
   return { close: () => { wss.close(); http.close(); }, port: o.config.port };
+}
+
+/** Let a socket in when `authenticate` passes it. A socket the token let in closes when the token is rotated (#319). */
+async function upgrade(u: { req: IncomingMessage; socket: Duplex; head: Buffer; wss: WebSocketServer; o: ServerOptions & { token: DaemonToken }; self: TailscaleSelf | null; selfUserId: number | null }): Promise<void> {
+  const { req, socket, o } = u;
+  const auth = await authenticate(req, { token: o.token.current }, u.selfUserId);
+  if (!auth.ok) {
+    o.log(`rejected ${req.socket.remoteAddress}: ${auth.reason}`);
+    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  u.wss.handleUpgrade(req, socket, u.head, (ws) => {
+    o.log(`client connected from ${req.socket.remoteAddress} via ${auth.via}`);
+    handleConnection(ws, o, u.self, auth.via === "loopback");
+    if (auth.via === "token") ws.once("close", o.token.onRotate(() => ws.close(4001, "the token of this machine was rotated")));
+  });
 }
 
 /**
@@ -406,8 +417,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
           text: p.text === undefined ? undefined : String(p.text),
           files: readAttachmentParams(p.files),
         });
-      case "turn.diff":
-        return engine.turnDiff(p.threadId, p.turnId);
+      case "turn.diff": return engine.turnDiff(p.threadId, p.turnId);
       case "usage.report":
         return engine.usageReport({ since: p.since, until: p.until, groupBy: p.groupBy });
       case "machine.source": case "machine.claudeVersions": case "machine.setup":
@@ -415,7 +425,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
       case "machine.access":
         // Every connection here passed `authenticate`, so it may hold the
         // token: a tailnet peer is the owner, and the others already have it.
-        return { token: o.config.token, addresses: webAddresses({ port: o.config.port, bind: o.config.bind, tailnetName: tailnet?.dnsName, tailnetIps: tailnet?.ips }), peers: readPeers() };
+        return { token: o.token!.current, addresses: webAddresses({ port: o.config.port, bind: o.config.bind, tailnetName: tailnet?.dnsName, tailnetIps: tailnet?.ips }), peers: readPeers() };
+      case "machine.rotateToken": return rotateToken(o, { loopback, admin, callerThread, signal: closed.signal });
       case "ask.relay": return relayRpc(engine, p, callerThread);
       case "machine.update": return o.updater.start({ restart: p.restart });
       case "machine.buildApp": return o.builder.start();
@@ -674,6 +685,30 @@ function extensionPut(engine: Engine, p: { bundle?: unknown; rev?: unknown; owne
 function actionRpc(engine: Engine, p: { threadId?: unknown; action?: unknown }, callerThread: string) {
   if (callerThread) throw new EngineError("forbidden", "an action runs when the reader clicks its link in a client; a thread cannot run one");
   return engine.runActionLink(String(p.threadId ?? ""), String(p.action ?? ""));
+}
+
+/**
+ * Give this machine a new token (#319), and answer it.
+ *
+ * Three gates. The call answers a connection from this machine only, as
+ * `secrets.env` does: a holder of a leaked token must not be able to take the
+ * machine from its owner by rotating it. A connection that names a thread is
+ * refused, unless it is the covey chat, and the chat asks the reader first,
+ * as a delete does: a rotation cuts off every phone and page that holds the
+ * old token. A connection that names no thread is the reader's own
+ * (`covey token rotate`) and is not asked. The new token goes back to the
+ * caller, because `covey token rotate` must put it into the peer list of every
+ * other machine; the command never prints it.
+ */
+async function rotateToken(o: ServerOptions, c: { loopback: boolean; admin: boolean; callerThread: string; signal: AbortSignal }): Promise<{ token: string }> {
+  if (!c.loopback) throw new EngineError("forbidden", "machine.rotateToken answers a connection from this machine only");
+  if (c.callerThread && !c.admin) throw new EngineError("forbidden", "a thread cannot rotate the token of this machine. The reader runs `covey token rotate` in a terminal, or asks the covey chat");
+  const name = o.engine.machine.name;
+  if (c.admin) await o.engine.adminAsk(c.callerThread, `Rotate the token of ${name}. A phone, a page or a machine that reaches ${name} with the old token cannot connect until it gets the new one. A connection over the tailnet needs no token.`, { type: "machine.rotateToken" }, c.signal);
+  const token = o.token!.rotate();
+  o.engine.forgetRedactors();
+  o.log(`rotated the token of ${name}`);
+  return { token };
 }
 
 /**

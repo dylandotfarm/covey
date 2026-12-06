@@ -279,8 +279,10 @@ test("a moved thread keeps its branch when the remote has it, and starts fresh w
   assert.ok(note, "the move left a note");
   assert.match(note.text, new RegExp(`The thread works in a worktree on ${branch}, fetched from origin`));
   await a.rpc("thread.markMoved", { threadId: pushed, machineId: (await b.rpc("hello", { protocolVersion: 1, client: "test" })).machineId, newThreadId: imported.threadId });
-  await new Promise((r) => setTimeout(r, 200));
+  // The worktree goes after the answer, so wait for it. A fixed 200 ms was too
+  // short on a loaded CI runner.
   const source = (await a.rpc("thread.snapshot", { threadId: pushed })).thread;
+  for (let i = 0; i < 100 && existsSync(source.worktreePath!); i++) await new Promise((r) => setTimeout(r, 100));
   assert.ok(!existsSync(source.worktreePath!), "the source gives its worktree back once the move is marked");
   assert.equal(await git((await a.rpc("shell.snapshot", {})).projects[0]!.workspaceRoot, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).then(() => true, () => false), true, "and keeps the branch");
 

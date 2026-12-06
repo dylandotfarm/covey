@@ -754,7 +754,9 @@ export class Store {
         if (s === "connected") void this.drainPending(ms.key);
         // The machine needs the list as this client knows it now, and it may
         // have changed while it was away.
-        if (s === "connected") void this.syncPeers(ms.key);
+        // A token rotated on the machine is learned first (#319), so the
+        // list does not hand every machine the old one again.
+        if (s === "connected") void this.learnToken(ms.key).then(() => this.syncPeers(ms.key));
         if (s === "connected") this.settleFleet(ms);
         // A `!` command outlives the socket; its screen comes back with it (#253).
         if (s === "connected") this.reattachRun(ms.key);
@@ -1762,6 +1764,33 @@ export class Store {
     const machines = this.peersFor(machine);
     try { await client.command({ type: "machine.peers", machines }); return; } catch { /* older daemon: try the old name */ }
     try { await client.command({ type: "machine.fleet", machines }); } catch { /* older still: the page dials one machine */ }
+  }
+
+  /**
+   * Save the token a machine gives now, when this client saved another (#319).
+   *
+   * `covey token rotate` cannot reach this client's saved machines: it runs on
+   * the machine, and this client is very often on another one. A client that
+   * still connects — over the tailnet, which needs no token — asks the
+   * machine for its token and saves it. Then the peer list this client sends
+   * every machine carries the new token and not the old one, and a later dial
+   * outside the tailnet still gets in. A machine saved with no token reaches
+   * this client over the tailnet and is left with none.
+   */
+  private async learnToken(key: string): Promise<void> {
+    const ms = this.state.machines.get(key);
+    const client = this.clients.get(key);
+    if (!ms?.saved.token || !client) return;
+    let access: { token?: string } | undefined;
+    try { access = await client.rpc("machine.access", {}); } catch { return; }
+    if (!access?.token || access.token === ms.saved.token) return;
+    // The client dials with `ms.saved`, and the file is written from
+    // `config.machines`: two copies of one entry, so both learn it.
+    const entry = this.config.machines.find((m) => m.url === ms.saved.url);
+    ms.saved.token = access.token;
+    if (entry) entry.token = access.token;
+    this.persist();
+    await this.syncPeerLists();
   }
 
   /** The list changed: every connected machine gets the new one. */

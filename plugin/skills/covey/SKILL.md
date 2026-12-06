@@ -630,6 +630,8 @@ covey admin extension put <name> --on M --owner O
 covey admin extension owner <name> --to M
                                          move the machine that runs the sources; asks the reader first
 covey admin extensions                   every machine's extensions, and the machines that are behind
+covey admin token rotate                 give this machine a new token, and put it into the peer list of
+                                         every other machine; asks the reader first, prints no token
 covey threads --fleet [--all]            what every thread of every project is doing
 covey threads --fleet read <id>          what one of them said
 covey setup                              this machine's setup checklist
@@ -927,6 +929,14 @@ covey env exec -- <cmd>    run one command with those secrets in its environment
 - A name you need that is not there is a person's job, not yours. Say which name
   you need and stop; the reader presses `e` on the project in the covey TUI.
 - Never write a credential into a file in the repository, and never commit one.
+- **The machine's token is a secret too.** It opens the daemon to anyone who
+  holds it. Do not read the `token` file or `peers.json` in covey's data
+  directory. `covey info` prints `hidden` in its place inside a thread, and
+  covey replaces the token with `[secret]` in what it stores, but the model
+  reads what a tool prints before covey can replace anything. When the reader
+  asks for the phone's address, give them the addresses `covey info` prints; a
+  tailnet address needs no token. For an address that needs the token, tell
+  them to run `covey info` in a terminal of their own.
 
 ## What not to do
 

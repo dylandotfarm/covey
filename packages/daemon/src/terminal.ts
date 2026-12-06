@@ -118,6 +118,9 @@ export function shellEnv(o: { cols: number; rows: number; base?: NodeJS.ProcessE
   delete env.COVEY_THREAD_ID;
   delete env.COVEY_PROJECT_ID;
   delete env.COVEY_ADMIN_KEY;
+  // `covey info` reads it and prints no token (#319): the output of a `!`
+  // command goes to the agent, and a shell's output is redacted anyway.
+  env.COVEY_SHELL = "1";
   // The reader's panel paints colour, so ask for it. `TERM` is what a tool
   // reads to decide a pipe might still be worth colouring.
   env.TERM = base.TERM && base.TERM !== "dumb" ? base.TERM : "xterm-256color";

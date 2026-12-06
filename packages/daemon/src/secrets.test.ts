@@ -29,6 +29,7 @@ import { startServer } from "./server.js";
 import { Updater } from "./update.js";
 import { ClaudeUpdater } from "./claudeUpdate.js";
 import { AppBuilder } from "./appBuild.js";
+import { DaemonToken } from "./daemonToken.js";
 
 /** A port the OS says is free: `startServer` listens on what it is given. */
 function freePort(): Promise<number> {
@@ -109,7 +110,7 @@ function thread(id: string, projectId = "p1"): Thread {
   };
 }
 
-function setup() {
+function setup(opts: { machineTokens?: () => string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "covey-secrets-"));
   const db = new Db(dir);
   db.putProject({
@@ -118,6 +119,7 @@ function setup() {
   } as Project);
   const clis: FakeCli[] = [];
   const engine = new Engine(db, { ...MACHINE }, {
+    ...opts,
     spawn: ({ prompt, options }) => { const cli = makeCli(prompt, options); clis.push(cli); return cli.query; },
   });
   const send = (cmd: any) => engine.dispatch({ ...cmd, commandId: randomUUID() });
@@ -256,6 +258,26 @@ test("a value a session says is taken out of the timeline and out of the transcr
   assert.match(JSON.stringify(s.db.loadTranscript("t1", "sess-t1", "")), /\[secret\]/);
 });
 
+test("the machine's token and a peer's are taken out, in a thread with no secret of its own (#319)", async (t) => {
+  const tokens = ["b552aa0123456789abcdef0123456789abcdef0123456789", "c0ffee0123456789abcdef0123456789abcdef0123456789"];
+  const s = setup({ machineTokens: () => tokens });
+  t.after(s.cleanup);
+  s.newThread("t1");
+  await s.turn("t1", `open http://box:3790/?token=${tokens[0]}`);
+  s.clis[0]!.reply(`token : ${tokens[0]}\nmac: ws://mac:3790?token=${tokens[1]}`);
+  await settle();
+  const said = s.items("t1").filter((i) => i.kind === "assistant").map((i) => (i as { text: string }).text);
+  assert.deepEqual(said, ["token : [secret]\nmac: ws://mac:3790?token=[secret]"]);
+  const stored = s.everythingStored();
+  for (const tok of tokens) assert.equal(stored.includes(tok), false, "not in an item, an event or the transcript");
+  // A token rotated, so the redactor is built again with the new one.
+  tokens[0] = "d00d000123456789abcdef0123456789abcdef0123456789";
+  s.engine.forgetRedactors();
+  s.clis[0]!.reply(`new: ${tokens[0]}`);
+  await settle();
+  assert.equal(s.everythingStored().includes(tokens[0]), false);
+});
+
 test("a message the reader typed is redacted too", async (t) => {
   const s = setup();
   t.after(s.cleanup);
@@ -383,4 +405,40 @@ test("a loopback client reads the names, and the environment behind them", async
   assert.deepEqual((await rpc("secrets.list", { threadId: "t1" })).secrets.map((x: any) => [x.key, x.scope]), [["STRIPE_KEY", "project"]]);
   assert.deepEqual(await rpc("secrets.env", { threadId: "t1" }), { env: { STRIPE_KEY: TOKEN } });
   await assert.rejects(rpc("secrets.list", {}), /needs a threadId or a projectId/);
+  // A thread's agent cannot rotate the machine's token (#319).
+  await assert.rejects(rpc("machine.rotateToken", {}), /a thread cannot rotate the token/);
+});
+
+test("the reader's own connection rotates the token, and machine.access answers the new one (#319)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const port = await freePort();
+  const written: string[] = [];
+  const token = new DaemonToken("old-token", (v) => written.push(v));
+  const server = await startServer({
+    config: { machineId: "m1", name: "test", token: "old-token", port, bind: "loopback", createdAt: "2026-01-01T00:00:00Z", defaultModel: null, defaultPermissionMode: null, defaultStreaming: null, sessionIdleMinutes: null, maxLiveSessions: null },
+    engine: s.engine, updater: new Updater("m1", () => {}), builder: new AppBuilder("m1", () => {}), claude: new ClaudeUpdater("m1", () => {}), host: "127.0.0.1", log: () => {}, token,
+  });
+  t.after(() => server.close());
+  const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+  await new Promise<void>((res, rej) => { ws.once("open", () => res()); ws.once("error", rej); });
+  t.after(() => ws.close());
+  let id = 0;
+  const rpc = (method: string, params: unknown) => new Promise<{ token: string }>((res, rej) => {
+    const reqId = ++id;
+    const onMessage = (d: Buffer) => {
+      const m = JSON.parse(d.toString());
+      if (m.id !== reqId) return;
+      ws.off("message", onMessage);
+      m.ok ? res(m.result) : rej(new Error(m.error?.message ?? "rpc failed"));
+    };
+    ws.on("message", onMessage);
+    ws.send(JSON.stringify({ id: reqId, method, params }));
+  });
+  await rpc("hello", { protocolVersion: 1, client: "covey token" });
+  assert.equal((await rpc("machine.access", {})).token, "old-token");
+  const { token: next } = await rpc("machine.rotateToken", {});
+  assert.notEqual(next, "old-token");
+  assert.deepEqual(written, [next], "written before it is used");
+  assert.equal((await rpc("machine.access", {})).token, next);
 });

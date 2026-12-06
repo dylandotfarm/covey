@@ -39,8 +39,8 @@ test("a daemon.json written before fleets took the word keeps its peer list and 
   assert.deepEqual(readPeers(), [{ name: "pi", url: "ws://pi:3790" }], "the old key is read once more, so a phone keeps dialling");
   assert.equal(machineSettings(JSON.parse(readFileSync(file(), "utf8"))).fleet, null, "and a list is no fleet name");
 
-  // The next write moves it to the key it belongs under.
+  // The next write goes to a file of its own, out of daemon.json (#319).
   savePeers([{ name: "mac", url: "ws://mac:3790" }]);
   assert.deepEqual(readPeers(), [{ name: "mac", url: "ws://mac:3790" }]);
-  assert.deepEqual(JSON.parse(readFileSync(file(), "utf8")).peers, [{ name: "mac", url: "ws://mac:3790" }]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dataDir(), "peers.json"), "utf8")), [{ name: "mac", url: "ws://mac:3790" }]);
 });

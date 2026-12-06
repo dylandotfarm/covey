@@ -45,6 +45,7 @@ import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
 import { PEER_BUDGET_MS, withToken } from "./threads.js";
 import { copyProject, moveThread, type MoveSide } from "./adminMove.js";
 import { runChatMove, type ChatWait } from "./adminChat.js";
+import { rotateToken } from "./token.js";
 
 /** The name this command gives at `hello`. The daemon records it on what the chat makes. */
 export const ADMIN_CLIENT = "covey chat";
@@ -76,7 +77,8 @@ export type AdminVerb =
   | { kind: "chat.move"; to: string; finish?: boolean; token?: string }
   | { kind: "model"; model: string | null; scope: AdminScope }
   | { kind: "secret"; key: string; value: string | null; scope: AdminScope }
-  | { kind: "decisions"; set: DecisionPatch | null };
+  | { kind: "decisions"; set: DecisionPatch | null }
+  | { kind: "token.rotate" };
 
 export const ADMIN_USAGE = `From the covey chat only: the thread that the covey title row opens. Each acts on this
 machine, or with --on <machine> on another machine of the fleet. A project or a thread is
@@ -118,6 +120,8 @@ named by as much of its id as names one, or a project by its title.
                                   manifest names it, and no session's environment ever does
                              the value comes from a variable or from stdin, and never from
                              the command line, which the transcript keeps
+  covey admin token rotate   give this machine a new token, and put it into the peer list of
+                             every other machine. Asks the reader first. Prints no token
 
 ${EXTENSION_USAGE}
 
@@ -188,6 +192,7 @@ export function parseAdminArgs(
   if (on === undefined) return verb;
   if (verb.request.kind === "chat.move") return { error: "the covey chat moves from the machine it runs on, so covey admin chat move takes --to and no --on" };
   if (verb.request.kind === "machines") return { error: "covey admin machines lists every machine of the fleet, so it takes no --on" };
+  if (verb.request.kind === "token.rotate") return { error: "a machine rotates its own token, from a connection on that machine, so covey admin token rotate takes no --on. Move the chat there, or ask the reader to run covey token rotate on it" };
   return { request: { ...verb.request, on } };
 }
 
@@ -206,6 +211,7 @@ function parseVerb(
   if (noun === "decisions") return parseDecisions(verb, flags);
   if (noun === "secret") return parseSecret(verb, a, flags, io);
   if (noun === "extension") return parseExtension(verb, a, flags);
+  if (noun === "token") return verb === "rotate" && words.length === 2 ? { request: { kind: "token.rotate" } } : { error: "covey admin token takes rotate, and nothing after it" };
   if (noun === "extensions" && words.length === 1) return { request: { kind: "extension", action: "fleet" } };
   return { error: noun ? `covey admin does not know ${noun}` : "covey admin needs a command" };
 }
@@ -395,7 +401,7 @@ export interface AdminStep {
  * The commands one request sends, in order, or why it cannot. Pure: `newId`
  * makes the ids a new thread and its first turn need.
  */
-export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
+export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" | "token.rotate" }>, snap: AdminSnapshot, newId: () => string): AdminStep[] | { error: string } {
   const project = (w: string) => findProject(snap, w);
   const thread = (w: string) => findThread(snap, w);
   switch (req.kind) {
@@ -430,7 +436,7 @@ export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "mach
 
 /** The rest of `adminCommands`: a thread, a model or a secret. */
 function threadCommands(
-  req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
+  req: Exclude<AdminVerb, { kind: "projects" | "machines" | "thread.move" | "project.copy" | "chat.move" | "token.rotate" | "project.create" | "project.archive" | "project.rename" | "project.delete" | "thread.create" }>,
   _snap: AdminSnapshot, newId: () => string,
   project: (w: string) => Project | { error: string }, thread: (w: string) => Thread | { error: string },
 ): AdminStep[] | { error: string } {
@@ -510,6 +516,7 @@ export async function runAdmin(
     // the tier is the chat's, whatever the verb and wherever it goes.
     await rpc.call("admin.check", {});
     if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened)) };
+    if (request.kind === "token.rotate") return await rotateToken(rpc, info, { connect, budgetMs });
     if (request.kind === "chat.move") return await runChatMove(request, rpc, info, env, connect, budgetMs, opened, chatWait);
     if (request.kind === "extension") return await runExtension(request, rpc, extensionFleet(rpc, info, connect, budgetMs, opened), request.on);
     const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
@@ -577,7 +584,7 @@ async function act(request: AdminVerb, here: Rpc, there: Reached | null, parent?
   if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
   if (request.kind === "machines") return { ok: false, lines: ["covey admin machines takes no --on"] };
   if (request.kind === "thread.move" || request.kind === "project.copy") return { ok: false, lines: [`covey admin ${request.kind.replace(".", " ")} names two machines`] };
-  if (request.kind === "chat.move") return { ok: false, lines: ["covey admin chat move is not run this way"] };
+  if (request.kind === "chat.move" || request.kind === "token.rotate") return { ok: false, lines: [`covey admin ${request.kind.replace(".", " ")} is not run this way`] };
   const steps = adminCommands(request, snap, () => crypto.randomUUID());
   if ("error" in steps) return { ok: false, lines: [steps.error] };
   const done: string[] = [];

@@ -13,11 +13,13 @@ import { DECIDE_USAGE, parseDecideArgs, runDecide } from "./decide.js";
 import { FORGE_USAGE, parseForgeArgs, runForge } from "./forge.js";
 import { EVENTS_USAGE, parseEventsArgs, runEvents } from "./events.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
-import { parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
+import { PEER_BUDGET_MS, parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
 import { parseTimerArgs, runTimer, TIMER_USAGE } from "./timer.js";
 import { ANSWER_USAGE, parseAnswerArgs, runAnswer } from "./answer.js";
 import { parseSetupArgs, runSetup, SETUP_USAGE } from "./setup.js";
 import { parseAdminArgs, runAdmin, ADMIN_USAGE } from "./admin.js";
+import { runTokenRotate, tokenHidden } from "./token.js";
+import { openRpc } from "./loop.js";
 import { childEnv, releaseNodeEnv } from "./nodeEnv.js";
 
 const argv = process.argv.slice(2);
@@ -97,8 +99,8 @@ async function main() {
       if (cfg.machines.length === 0) console.log("no remote machines. add one: covey machines add ws://host:3790 --name host");
       return;
     }
-    case "info":
-      return printInfo();
+    case "info": return printInfo();
+    case "token": return runToken();
     case "issue":
     case "pr":
     case "review":
@@ -135,20 +137,6 @@ async function main() {
 }
 
 /** `covey info`: this machine's daemon, and the addresses another machine or a phone uses. */
-async function printInfo() {
-  // `--port` and `--bind` name the daemon the way `covey daemon` does, so
-  // the hint matches a daemon started with the same flags.
-  const c = loadDaemonConfig({ port: flag("--port") ? portFlag() : process.env.COVEY_PORT ? localPort() : undefined, bind: flag("--bind") });
-  console.log(`machine id : ${c.machineId}\nname       : ${c.name}\nport       : ${c.port}\nbind       : ${c.bind}\ntoken      : ${c.token}\ndata dir   : ${dataDir()}`);
-  const ts = await tailscaleSelf();
-  const host = ts?.dnsName || "<this-machine>.<tailnet>.ts.net";
-  console.log(`\nFrom another machine on your tailnet (auto-authenticated, same tailscale user):\n  covey machines add ws://${host}:${c.port} --name ${c.name}\nOutside tailscale, add --token ${c.token}`);
-  const addresses = webAddresses({ port: c.port, bind: c.bind, tailnetName: ts?.dnsName, tailnetIps: ts?.ips });
-  const lines = addresses.map((a) => `  ${withToken(a, c.token).padEnd(60)} ${a.kind}${a.reachable ? "" : `  (not with --bind ${c.bind}; use --bind all)`}`);
-  console.log(`\nOn a phone (a tailnet address needs no token; the others carry it one time and the page keeps it):\n${lines.join("\n") || "  no address: tailscale is not running and the machine has no LAN interface"}`);
-  if (!(c.webEnabled ?? process.env.COVEY_WEB === "1")) console.log(`  The web client is off, so these addresses answer 404. To start it, press enter on this machine in the TUI and choose "Web server: off".`);
-}
-
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
 function runAgentCommand(name: "threads" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide"): Promise<never> {
   switch (name) {
@@ -215,6 +203,48 @@ async function agentCommand<R>(parsed: { request: R } | { error: string }, help:
   process.exit(out.ok ? 0 : 1);
 }
 
+/** `covey info`: this machine's daemon, and the addresses a phone dials. */
+async function printInfo(): Promise<void> {
+  // `--port` and `--bind` name the daemon the way `covey daemon` does, so
+  // the hint matches a daemon started with the same flags.
+  const c = loadDaemonConfig({ port: flag("--port") ? portFlag() : process.env.COVEY_PORT ? localPort() : undefined, bind: flag("--bind") });
+  // The token is for a person at a terminal of their own, and for nothing
+  // else (#319): what an agent prints goes to the model and the transcript.
+  const hidden = tokenHidden(process.env, process.stdout.isTTY === true);
+  console.log(`machine id : ${c.machineId}\nname       : ${c.name}\nport       : ${c.port}\nbind       : ${c.bind}\ntoken      : ${hidden ?? c.token}\ndata dir   : ${dataDir()}`);
+  const ts = await tailscaleSelf();
+  const host = ts?.dnsName || "<this-machine>.<tailnet>.ts.net";
+  console.log(`\nFrom another machine on your tailnet (auto-authenticated, same tailscale user):\n  covey machines add ws://${host}:${c.port} --name ${c.name}\nOutside tailscale, add --token ${hidden ? "<the token>" : c.token}`);
+  const addresses = webAddresses({ port: c.port, bind: c.bind, tailnetName: ts?.dnsName, tailnetIps: ts?.ips });
+  const lines = addresses.map((a) => `  ${(hidden ? a.url : withToken(a, c.token)).padEnd(60)} ${a.kind}${a.reachable ? "" : `  (not with --bind ${c.bind}; use --bind all)`}`);
+  const head = hidden
+    ? "On a phone (a tailnet address needs no token. The others need it, and covey does not print it here: run `covey info` in a terminal of your own on this machine)"
+    : "On a phone (a tailnet address needs no token; the others carry it one time and the page keeps it)";
+  console.log(`\n${head}:\n${lines.join("\n") || "  no address: tailscale is not running and the machine has no LAN interface"}`);
+  if (!(c.webEnabled ?? process.env.COVEY_WEB === "1")) console.log(`  The web client is off, so these addresses answer 404. To start it, press enter on this machine in the TUI and choose "Web server: off".`);
+}
+
+/** `covey token rotate`. */
+async function runToken(): Promise<never> {
+  // A new token for this machine, put into the peer list of the fleet (#319).
+  const words = argv.filter((w, i) => w !== "--port" && argv[i - 1] !== "--port");
+  const out = await runTokenRotate(words, flag("--port") ? portFlag() : localPort(), process.env.COVEY_THREAD_ID, { connect: openRpc, budgetMs: PEER_BUDGET_MS, saveLocal: saveLocalToken });
+  (out.ok ? console.log : console.error)(out.lines.join("\n"));
+  process.exit(out.ok ? 0 : 1);
+}
+
+/**
+ * Put a rotated token where the covey TUI on this machine saved the old one
+ * (#319), and answer how many saved machines changed.
+ */
+function saveLocalToken(old: string, next: string): number {
+  const cfg = loadConfig();
+  let n = 0;
+  for (const m of cfg.machines) if (m.token === old) { m.token = next; n++; }
+  if (n) saveConfig(cfg);
+  return n;
+}
+
 function usage(code = 0) {
   console.log(`covey — multi-agent TUI for Claude Code
 
@@ -232,7 +262,9 @@ function usage(code = 0) {
                              pattern, which matches every daemon on the machine
   covey update               pull, rebuild and restart the local daemon. Inside the
                              TUI, ctrl+k → "Update covey" does this and relaunches
-  covey info                 show this machine's daemon id, port, token, and pairing hint
+  covey info                 show this machine's daemon id, port, token, and pairing hint.
+                             The token shows only in a terminal of your own, never to an agent
+  covey token rotate         give this machine a new token, and tell the other machines
 
 Inside a covey thread (the /covey skill runs these):
 ${LOOP_USAGE}

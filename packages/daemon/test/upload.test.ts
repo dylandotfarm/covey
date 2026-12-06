@@ -74,7 +74,7 @@ test("the route is gated by authenticate, and by nothing else", async () => {
   const d = await startDaemon({ name: "upload-gate" });
   const lan = lanAddress();
   if (!lan) return void console.log("no address but loopback on this machine; the off-machine half is unproven here");
-  const token = (JSON.parse(readFileSync(join(d.home, "daemon.json"), "utf8")) as { token: string }).token;
+  const token = readFileSync(join(d.home, "token"), "utf8").trim();
   const opened = await rpc(d.port, "command", { commandId: randomUUID(), type: "machine.settings", bind: "all" });
   assert.equal(opened.ok, true, JSON.stringify(opened));
   try {

@@ -118,7 +118,7 @@ test("showing a file is refused off this machine, as a secret's value is (#160)"
   // test opens the machine up, dials its own LAN address, and shuts it again.
   const lan = lanAddress();
   if (!lan) return void console.log("no address but loopback on this machine; the off-machine half is unproven here");
-  const token = (JSON.parse(readFileSync(join(d.home, "daemon.json"), "utf8")) as { token: string }).token;
+  const token = readFileSync(join(d.home, "token"), "utf8").trim();
   const opened = await rpc(d.port, "command", { commandId: randomUUID(), type: "machine.settings", bind: "all" });
   assert.equal(opened.ok, true, JSON.stringify(opened));
   try {
