@@ -17,6 +17,7 @@ import {
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
+import { SENDING_LINE, afterSend, sendableAttachments, unsentLine } from "@covey/client";
 import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
@@ -110,6 +111,19 @@ export interface State {
    * composer that looks idle meanwhile is a composer the reader taps again.
    */
   attaching: string | null;
+  /**
+   * The message each composer has on its way out, per `machine:thread`
+   * (#335). The draft stays in the composer until the daemon confirms it,
+   * and this says whether it is going or failed. No entry is a composer with
+   * nothing in flight.
+   */
+  outbox: Map<string, Outgoing>;
+  /**
+   * Goes up by one each time covey itself rewrites a draft: a confirmed send
+   * takes the sent text out. A composer that holds its own copy of the text
+   * reads the draft again when this moves.
+   */
+  draftRev: number;
   /** The token and the other addresses of the primary daemon, once asked for. */
   access: MachineAccess | null;
   /** The settings panel is open over the list. */
@@ -152,7 +166,7 @@ export interface State {
 }
 
 export function emptyState(): State {
-  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set() };
+  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, outbox: new Map(), draftRev: 0, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set() };
 }
 
 export function addMachine(s: State, key: string, name: string, primary = false, token?: string): MachineSlot {
@@ -965,6 +979,82 @@ export function syncAttachments(s: State, machine: string, threadId: string, tex
  * the one door `mobile/` has into the state.
  */
 export { sendableAttachments } from "@covey/client";
+
+/** A message on its way out of one composer (#335). */
+export type Outgoing = { phase: "sending" } | { phase: "failed"; line: string };
+
+/** The one line a composer shows about its message in flight, or null. */
+export function outgoingLine(s: State, machine: string, threadId: string): string | null {
+  const o = s.outbox.get(composerKey(machine, threadId));
+  if (!o) return null;
+  return o.phase === "sending" ? SENDING_LINE : o.line;
+}
+
+/** Whether a composer waits for the daemon to confirm a send. */
+export function isSending(s: State, machine: string, threadId: string): boolean {
+  return s.outbox.get(composerKey(machine, threadId))?.phase === "sending";
+}
+
+/**
+ * Send a draft, and keep it until the daemon confirms it (#335).
+ *
+ * `go` sends the command with the attachments it is given, and throws when
+ * there is no connection. The draft and its chips stay where they are until
+ * `go` resolves; then the sent part goes out of the draft, and whatever the
+ * reader typed meanwhile stays (`afterSend`). A failure keeps the draft and
+ * the chips whole and leaves one line in the outbox. A second send while one
+ * is in flight does nothing.
+ *
+ * @returns true when the daemon has the message.
+ */
+export async function sendDraft(
+  s: State, machine: string, threadId: string, text: string,
+  go: (attachments: Attachment[]) => Promise<unknown>, schedule: () => void,
+): Promise<boolean> {
+  const key = composerKey(machine, threadId);
+  if (s.outbox.get(key)?.phase === "sending") return false;
+  // The draft as it stands, untrimmed, so the confirmed send can take it out.
+  const sent = s.drafts.get(key) ?? text;
+  // The tag in the text is the file. Whatever lost its tag does not go.
+  const attachments = sendableAttachments(syncAttachments(s, machine, threadId, text));
+  s.outbox.set(key, { phase: "sending" });
+  schedule();
+  try {
+    await go(attachments);
+  } catch (e) {
+    s.outbox.set(key, { phase: "failed", line: unsentLine(e instanceof Error ? e.message : String(e)) });
+    schedule();
+    return false;
+  }
+  s.outbox.delete(key);
+  const rest = afterSend(s.drafts.get(key) ?? "", sent);
+  if (rest) s.drafts.set(key, rest); else s.drafts.delete(key);
+  if (rest) syncAttachments(s, machine, threadId, rest); else setPendingAttachments(s, machine, threadId, []);
+  s.draftRev++;
+  schedule();
+  return true;
+}
+
+/**
+ * Say why a send did not go, and keep the draft: the composer refused it
+ * before anything went over the wire, for example while a file uploads.
+ */
+export function refuseSend(s: State, machine: string, threadId: string, reason: string): void {
+  s.outbox.set(composerKey(machine, threadId), { phase: "failed", line: unsentLine(reason) });
+}
+
+/**
+ * The reader changed the draft. A failed line goes when the draft is empty,
+ * because then there is no message left for it to talk about.
+ *
+ * @returns true when the line went, so the caller paints.
+ */
+export function draftEdited(s: State, machine: string, threadId: string, text: string): boolean {
+  const key = composerKey(machine, threadId);
+  if (text.trim() || s.outbox.get(key)?.phase !== "failed") return false;
+  s.outbox.delete(key);
+  return true;
+}
 
 /** How many bytes a list of attachments would send, base64 counted back to bytes. */
 export function pendingBytes(atts: Attachment[]): number {

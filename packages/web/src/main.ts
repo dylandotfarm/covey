@@ -8,7 +8,7 @@
 import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, routeOf, sendableAttachments, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, sendDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -303,19 +303,18 @@ const actions: Actions = {
       clients.get(machine)?.rpc("shell.run", { threadId, command, ...size }).then((r) => runPanel.started(r.terminalId, size)).catch((e: Error) => fail(new Error(`!${command}: ${e.message}`)));
       return;
     }
-    // The tag in the text is the file. Whatever lost its tag does not go.
-    const attachments = sendableAttachments(syncAttachments(state, machine, threadId, text));
-    state.drafts.delete(composerKey(machine, threadId));
-    setPendingAttachments(state, machine, threadId, []);
-    const bytes = pendingBytes(attachments);
-    // A phone on a mobile link takes seconds over a photograph, and the socket
-    // says nothing meanwhile, so the composer holds the line until the daemon
-    // acknowledges the command.
-    if (bytes > 0) state.attaching = sendingLabel(bytes);
-    schedule();
-    clients.get(machine)?.command({ type: "turn.send", threadId, turnId: uuid(), text, ...(attachments.length ? { attachments } : {}) })
-      .catch(fail)
-      .finally(() => { if (bytes > 0) { state.attaching = null; schedule(); } });
+    // The draft and its chips stay in the composer until the daemon has the
+    // message (#335): a send that fails must not cost the reader what they wrote.
+    void sendDraft(state, machine, threadId, text, (attachments) => {
+      const client = clients.get(machine);
+      if (!client) throw new Error("not connected");
+      const bytes = pendingBytes(attachments);
+      // A phone on a mobile link takes seconds over a photograph, and the
+      // socket says nothing meanwhile, so the composer says what it sends.
+      if (bytes > 0) { state.attaching = sendingLabel(bytes); schedule(); }
+      return client.command({ type: "turn.send", threadId, turnId: uuid(), text, ...(attachments.length ? { attachments } : {}) })
+        .finally(() => { if (bytes > 0) { state.attaching = null; schedule(); } });
+    }, schedule);
   },
   attachTags() {
     const v = state.view;
@@ -363,9 +362,11 @@ const actions: Actions = {
     for (const f of failed) fail(new Error(f.message));
     if (attachments.length === 0 && failed.length === 0) return null;
     // The caret belongs to the renderer, so the tags are worked out here and
-    // put into the draft there. `draft` is only what they must be unique
-    // against — the text of it at the moment the reader picked.
-    const drop = applyDrop(draft, draft.length, attachments, held, failed);
+    // put into the draft there. The draft is only what they must be unique
+    // against, and it is read now and not at the pick: the reader types
+    // through an upload (#336).
+    const now = state.drafts.get(composerKey(machine, threadId)) ?? draft;
+    const drop = applyDrop(now, now.length, attachments, held, failed);
     setPendingAttachments(state, machine, threadId, drop.attachments);
     schedule();
     const before = new Set(held.map((a) => a.tag));
@@ -414,8 +415,10 @@ const actions: Actions = {
     // Deleting the chip drops the file. Only a change in the count repaints:
     // a paint per keystroke is what the frame budget cannot afford.
     const before = pendingAttachments(state, machine, threadId).length;
-    if (syncAttachments(state, machine, threadId, text).length !== before) schedule();
+    const went = draftEdited(state, machine, threadId, text);
+    if (syncAttachments(state, machine, threadId, text).length !== before || went) schedule();
   },
+  refuseSend(machine, threadId, reason) { refuseSend(state, machine, threadId, reason); schedule(); },
   toggleAddresses() { state.showAddresses = !state.showAddresses; state.sheet = null; schedule(); },
   updateMachine(machine) {
     const slot = state.machines.get(machine);

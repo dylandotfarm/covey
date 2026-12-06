@@ -33,7 +33,7 @@ import {
 } from "@covey/protocol";
 import {
   CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, composerKey, emptyState,
-  machineHttpBase, openView, pendingAttachments, pendingBytes, primaryMachine, sendableAttachments,
+  draftEdited, isSending, machineHttpBase, openView, outgoingLine, pendingAttachments, pendingBytes, primaryMachine, refuseSend, sendDraft,
   setPendingAttachments, syncAttachments, type MachineSlot, type SheetTarget, type State, type View,
 } from "@covey/web";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel, type PickedFile } from "@covey/web/attach";
@@ -629,7 +629,8 @@ class Store {
   setDraft = (machine: string, threadId: string, text: string): void => {
     this.state.drafts.set(composerKey(machine, threadId), text);
     const before = pendingAttachments(this.state, machine, threadId).length;
-    if (syncAttachments(this.state, machine, threadId, text).length !== before) this.schedule();
+    const went = draftEdited(this.state, machine, threadId, text);
+    if (syncAttachments(this.state, machine, threadId, text).length !== before || went) this.schedule();
   };
 
   attachments = (machine: string, threadId: string): TaggedAttachment[] =>
@@ -638,6 +639,7 @@ class Store {
   private runShell(machine: string, threadId: string, client: MachineClient, command: string): void {
     if (!command) { this.fail(new Error("write a command after the !")); return; }
     this.state.drafts.delete(composerKey(machine, threadId));
+    this.state.draftRev++;
     this.schedule();
     const size = { ...this.run.size };
     this.whenMade(machine, threadId, () => client.rpc("shell.run", { threadId, command, ...size }))
@@ -652,7 +654,7 @@ class Store {
     // Taken once, and nothing goes without it: a draft dropped into a machine
     // this app cannot reach is a message the reader would have to write again.
     const client = this.clients.get(machine);
-    if (!client) return;
+    if (!client) { this.refuseSend(machine, threadId, "not connected"); return; }
     // A covey command is the app's own work and never reaches the agent (#16).
     // There is no `/` menu on this screen yet, so the command is typed whole.
     // A `!` command runs on the daemon's machine, in a pty (#253). What it
@@ -668,26 +670,36 @@ class Store {
       this.whenMade(machine, threadId, () => client.command({ type: "thread.clear", threadId })).then(() => {
         this.state.drafts.delete(composerKey(machine, threadId));
         setPendingAttachments(this.state, machine, threadId, []);
+        this.state.draftRev++;
         this.schedule();
       }).catch(this.fail);
       return;
     }
-    // The tag in the text is the file. Whatever lost its tag does not go.
-    const attachments = sendableAttachments(syncAttachments(this.state, machine, threadId, text));
-    this.state.drafts.delete(composerKey(machine, threadId));
-    setPendingAttachments(this.state, machine, threadId, []);
-    const bytes = pendingBytes(attachments);
-    // A phone on a mobile link takes seconds over a photograph, and the socket
-    // says nothing meanwhile, so the composer holds the line until the daemon
-    // acknowledges the command.
-    if (bytes > 0) this.state.attaching = sendingLabel(bytes);
+    // The draft and its chips stay in the composer until the daemon has the
+    // message (#335). The reader typed a long message on a link that had gone,
+    // and the send that cleared the box first lost it.
+    void sendDraft(this.state, machine, threadId, text, (attachments) => this.whenMade(machine, threadId, () => {
+      const bytes = pendingBytes(attachments);
+      // A phone on a mobile link takes seconds over a photograph, and the
+      // socket says nothing meanwhile, so the composer says what it sends.
+      if (bytes > 0) { this.state.attaching = sendingLabel(bytes); this.schedule(); }
+      return client.command({
+        type: "turn.send", threadId, turnId: uuid(), text,
+        ...(attachments.length ? { attachments } : {}),
+      }).finally(() => { if (bytes > 0) { this.state.attaching = null; this.schedule(); } });
+    }), this.schedule);
+  };
+
+  /** The one line about the open composer's message in flight, or null (#335). */
+  sendLine = (machine: string, threadId: string): string | null => outgoingLine(this.state, machine, threadId);
+
+  /** Whether the open composer waits for the daemon to confirm a send. */
+  sending = (machine: string, threadId: string): boolean => isSending(this.state, machine, threadId);
+
+  /** Keep the draft and say why it did not go (#336). */
+  refuseSend = (machine: string, threadId: string, reason: string): void => {
+    refuseSend(this.state, machine, threadId, reason);
     this.schedule();
-    this.whenMade(machine, threadId, () => client.command({
-      type: "turn.send", threadId, turnId: uuid(), text,
-      ...(attachments.length ? { attachments } : {}),
-    }))
-      .catch(this.fail)
-      .finally(() => { if (bytes > 0) { this.state.attaching = null; this.schedule(); } });
   };
 
   /**
@@ -737,7 +749,10 @@ class Store {
     for (const w of read.warnings) this.fail(new Error(w));
     for (const f of failed) this.fail(new Error(f.message));
     if (attachments.length === 0 && failed.length === 0) return null;
-    const drop = applyDrop(draft, draft.length, attachments, held, failed);
+    // The draft is read now and not at the pick: the reader types through an
+    // upload, and the tags must be unique against what they typed (#336).
+    const now = this.state.drafts.get(composerKey(machine, threadId)) ?? draft;
+    const drop = applyDrop(now, now.length, attachments, pendingAttachments(this.state, machine, threadId), failed);
     setPendingAttachments(this.state, machine, threadId, drop.attachments);
     this.schedule();
     const before = new Set(held.map((a) => a.tag));

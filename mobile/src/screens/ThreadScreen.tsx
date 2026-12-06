@@ -56,6 +56,23 @@ import type { Routes } from "../nav";
 
 type Props = NativeStackScreenProps<Routes, "Thread">;
 
+/**
+ * The composer's half of the store: the draft, and the message on its way
+ * out (#335). One send at a time per thread, and the draft stays until the
+ * daemon has it.
+ */
+function draftProps(machine: string, threadId: string) {
+  return {
+    sendLine: store.sendLine(machine, threadId),
+    sending: store.sending(machine, threadId),
+    draftRev: store.state.draftRev,
+    chips: () => store.attachments(machine, threadId),
+    onDraft: (t: string) => store.setDraft(machine, threadId, t),
+    onSend: store.send,
+    onRefuse: (reason: string) => store.refuseSend(machine, threadId, reason),
+  };
+}
+
 export function ThreadScreen({ route, navigation }: Props) {
   const { machine, threadId } = route.params;
   useStore();
@@ -198,9 +215,8 @@ export function ThreadScreen({ route, navigation }: Props) {
         tags={tags}
         attaching={s.attaching}
         busy={busy}
+        {...draftProps(machine, threadId)}
         talk={store.talk}
-        onDraft={(t) => store.setDraft(machine, threadId, t)}
-        onSend={store.send}
         onInterrupt={store.interrupt}
         onAttach={store.attachFiles}
         bottomInset={keyboardUp ? 0 : insets.bottom}

@@ -7,7 +7,10 @@ import { DEFAULT_FLEET, MachineClient, chatOpenError, moveChat, planChatMove, ty
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
-import { expandPastes, sendableAttachments, type PastedText } from "@covey/client";
+import { expandPastes, sendableAttachments, SENDING_LINE, unsentLine, type PastedText } from "@covey/client";
+
+/** How long a send waits before the title bar says it is still going (#335). */
+const SENDING_NOTICE_MS = 400;
 import { modelApplyNotice, type ModelScope, type ScopeFacts } from "@covey/client";
 import { threadModel } from "@covey/protocol";
 import { ViewCache } from "./viewCache.js";
@@ -1917,16 +1920,30 @@ export class Store {
     }
   }
 
-  /** `size` is the pane a `!` command's screen would take; see `runPaneSize`. */
-  async sendTurn(text: string, size?: { cols: number; rows: number }) {
+  /** The threads whose last send still waits for the daemon (#335). */
+  private sendingTo = new Set<string>();
+
+  /**
+   * Send the draft. `size` is the pane a `!` command's screen would take; see
+   * `runPaneSize`.
+   *
+   * The caller keeps the draft until this answers true (#335): a send that
+   * fails says why in one line, and the reader still has what they wrote.
+   *
+   * @returns true when the daemon has the message or the command.
+   */
+  async sendTurn(text: string, size?: { cols: number; rows: number }): Promise<boolean> {
     const v = this.state.view;
     const client = v && this.clients.get(v.machine);
-    if (!v || !client) return;
+    if (!v) return false;
+    if (!client) { this.notify(unsentLine("not connected"), "error"); return false; }
     // A covey command is the client's own work and never reaches the agent.
     const own = coveyCommand(text);
     if (own) return this.runCoveyCommand(own.name);
     const shell = shellCommand(text);
     if (shell !== null) return this.runShell(shell, size);
+    // A second enter while the first send waits would send the draft twice.
+    if (this.sendingTo.has(v.threadId)) { this.notify(SENDING_LINE); return false; }
     // The tag in the text is the file. Whatever lost its tag does not go.
     const kept = this.syncAttachments(v.threadId, text);
     // A chip for a file that did not attach is text in the draft and nothing
@@ -1936,12 +1953,24 @@ export class Store {
     // lines it stood for. Measured against the draft the reader sees, before
     // the lines go in, so a chip inside a pasted block is never read as one.
     const full = expandPastes(text, this.syncPastes(v.threadId, text));
+    this.sendingTo.add(v.threadId);
+    // An answer on a local link is a few milliseconds, and a line that
+    // flashes for that long is noise. Only a slow answer is said.
+    const slow = setTimeout(() => this.notify(SENDING_LINE), SENDING_NOTICE_MS);
     try {
       await client.command({ type: "turn.send", threadId: v.threadId, turnId: randomUUID(), text: full, ...(attachments.length ? { attachments } : {}) });
       this.clearAttachments(v.threadId);
       this.clearPastes(v.threadId);
+      if (this.state.notice?.text === SENDING_LINE) this.set({ notice: null });
       this.set({ scrollFromBottom: 0, scrollAnchor: null });
-    } catch (e: any) { this.notify(e.message, "error"); }
+      return true;
+    } catch (e: any) {
+      this.notify(unsentLine(e?.message ?? String(e)), "error");
+      return false;
+    } finally {
+      clearTimeout(slow);
+      this.sendingTo.delete(v.threadId);
+    }
   }
 
   /**
@@ -1951,10 +1980,10 @@ export class Store {
    * offered in the menu and not answered here is a row that does nothing: add
    * a case whenever you add an entry there.
    */
-  private async runCoveyCommand(name: string) {
+  private async runCoveyCommand(name: string): Promise<boolean> {
     const v = this.state.view;
     const client = v && this.clients.get(v.machine);
-    if (!v || !client) return;
+    if (!v || !client) return false;
     switch (name) {
       case "clear":
         try {
@@ -1967,10 +1996,11 @@ export class Store {
           // depends on whose title it is, and this side cannot say without a
           // second copy of the daemon's rule.
           this.notify("cleared", "success");
-        } catch (e: any) { this.notify(e.message, "error"); }
-        return;
+          return true;
+        } catch (e: any) { this.notify(e.message, "error"); return false; }
       default:
         this.notify(`/${name} is not a command covey answers`, "error");
+        return false;
     }
   }
 
@@ -2224,11 +2254,11 @@ export class Store {
    * screen is sized to the pane it would take, so a program that draws one
    * fits it from its first frame.
    */
-  private async runShell(command: string, size?: { cols: number; rows: number }) {
+  private async runShell(command: string, size?: { cols: number; rows: number }): Promise<boolean> {
     const v = this.state.view;
     const client = v && this.clients.get(v.machine);
-    if (!v || !client) return;
-    if (!command) { this.notify("write a command after the !", "warning"); return; }
+    if (!v || !client) return false;
+    if (!command) { this.notify("write a command after the !", "warning"); return false; }
     if (size) { this.runCols = size.cols; this.runRows = size.rows; }
     try {
       // A copy: a layout while the request is on the wire moves `runCols`,
@@ -2245,7 +2275,8 @@ export class Store {
       });
       // The pane may have moved while the request was on the wire.
       this.sendRunSize(r.terminalId, this.runSizing.layout(r.terminalId, { cols: this.runCols, rows: this.runRows }));
-    } catch (e) { this.notify(`!${command}: ${(e as Error).message}`, "error"); }
+      return true;
+    } catch (e) { this.notify(`!${command}: ${(e as Error).message}`, "error"); return false; }
   }
 
   /** Which `!` commands this client sets the size of (`RunSizing`): the ones it started, or typed into last. */

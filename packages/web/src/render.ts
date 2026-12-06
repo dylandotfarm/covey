@@ -8,13 +8,13 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { approvalFold, askRouteLabel, askTurnLead, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
+import { UPLOADING_REASON, approvalFold, askRouteLabel, askTurnLead, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, isSending, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
 import type { ChainRow, LinkForm, LiveAction, TimelineRow } from "@covey/client";
 
 export interface Actions {
@@ -35,6 +35,8 @@ export interface Actions {
   toggleFold(rowKey: string): void;
   retry(): void;
   setDraft(machine: string, threadId: string, text: string): void;
+  /** Keep the draft and say why it did not go (#336). */
+  refuseSend(machine: string, threadId: string, reason: string): void;
   /**
    * Read the files the reader picked and answer the tag of each (#135), or
    * null when nothing attached and nothing failed.
@@ -116,6 +118,10 @@ export class Renderer {
   readonly timeline: HTMLElement;
   private composer: HTMLTextAreaElement;
   private sendBtn: HTMLButtonElement;
+  /** The one line about the message in flight: going, or failed (#335). */
+  private sendLine: HTMLElement;
+  /** The `draftRev` the composer last read its text at. */
+  private shownRev = 0;
   private stopBtn: HTMLButtonElement;
   /** The file picker, never shown: the `+` beside the composer opens it (#135). */
   private fileInput: HTMLInputElement;
@@ -198,7 +204,7 @@ export class Renderer {
     const attachBtn = h("button", { class: "attach", type: "button", "aria-label": "Attach a file", onclick: () => this.fileInput.click() }, "+");
     this.attachStrip = h("div", { class: "attach-strip hidden" });
     this.threadScreen = h("main", { class: "thread hidden" }, this.header, this.timeline, this.runSlot = h("section", { class: "run-panel hidden" }),
-      h("div", { class: "composer-bar" }, this.menuEl, this.attachStrip,
+      h("div", { class: "composer-bar" }, this.menuEl, this.attachStrip, this.sendLine = h("div", { class: "send-line hidden", role: "status" }),
         h("div", { class: "composer-row" }, attachBtn, this.composer, this.stopBtn, this.sendBtn), this.fileInput));
     this.itemHeader = h("header", { class: "thread-header" });
     this.itemBody = h("div", { class: "item-body" });
@@ -302,15 +308,24 @@ export class Renderer {
   }
 
   private submit() {
-    // Set by the paint: the page is still reading the files, or still sending.
-    if (this.sendBtn.disabled) return;
     const text = this.composer.value.trim();
     if (!text) return;
+    // The page is still reading a file, or still pushing one up the link: the
+    // message is not whole until its files are. Say so, and keep the draft (#336).
+    if (this.reading) {
+      if (this.shownThread) { const [machine, threadId] = splitKey(this.shownThread); this.a.refuseSend(machine, threadId, UPLOADING_REASON); }
+      return;
+    }
+    // A send already on its way: the second press waits for the first.
+    if (this.sendBtn.disabled) return;
+    // The draft stays until the daemon has the message (#335). The state
+    // takes the sent text out then, and the paint reads it back.
     this.a.send(text);
-    this.composer.value = "";
-    this.draftChanged();
     this.atBottom = true;
   }
+
+  /** Whether the page is still reading or uploading a file for this draft. */
+  private reading = false;
 
   /**
    * Read the files the reader handed over and put a chip for each in the draft.
@@ -371,6 +386,29 @@ export class Renderer {
         h("button", { type: "button", class: "x", "aria-label": `Remove ${first.name}`, onclick: () => this.cutChip(tag) }, "×"),
       ));
     }
+  }
+
+  /**
+   * The draft and the message on its way out (#335, #336).
+   *
+   * The send waits while the page reads a photograph or pushes one up the
+   * link, because the message is not whole until its files are, and while the
+   * last send waits for the daemon. When covey took the sent text out of the
+   * draft, the composer reads what is left.
+   */
+  private paintOutbox(s: State, v: View, key: string) {
+    if (this.shownRev !== s.draftRev) {
+      const now = s.drafts.get(key) ?? "";
+      if (this.composer.value !== now) { this.composer.value = now; this.grow(); this.paintMenu(); }
+    }
+    this.shownRev = s.draftRev;
+    const sending = isSending(s, v.machine, v.threadId);
+    this.reading = !!s.attaching && !sending;
+    this.sendBtn.disabled = !!s.attaching || sending;
+    const line = outgoingLine(s, v.machine, v.threadId);
+    this.sendLine.textContent = line ?? "";
+    this.sendLine.classList.toggle("hidden", !line);
+    this.sendLine.classList.toggle("failed", !!line && !sending);
   }
 
   /** The draft is different: size the box, keep the text, and refilter the popover. */
@@ -907,13 +945,12 @@ export class Renderer {
       clear(this.timeline);
       this.atBottom = true;
       this.composer.value = s.drafts.get(key) ?? "";
+      this.shownRev = s.draftRev;
       this.menuClosedFor = null;
       this.shownAttach = null;
       this.grow();
     }
-    // The send waits while the page is reading a photograph or pushing one up
-    // the link: the message is not whole until its files are.
-    this.sendBtn.disabled = !!s.attaching;
+    this.paintOutbox(s, v, key);
     this.paintAttachStrip(s, v.machine, v.threadId);
     this.fileSrc = (threadId, path) => threadFileSrc(s.machines.get(v.machine), threadId, path);
     // A draft kept from before may be a command name, and the list may have changed.
