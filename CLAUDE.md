@@ -1163,6 +1163,11 @@
   command's own secrets before they are written. A failure throws; the bus leaves covey's decision
   standing and writes the note naming the rule and the command. A restart marks a `started` run
   `interrupted`, writes a note to the thread (`interruptEventActions`), and never runs it again.
+  **A `run` action is never waited for** (#300, `BusOptions.background`): `emit` writes it
+  `started` and goes on, and the result replaces that row when the command ends. A command may
+  run for ten minutes, and `covey pr open`, `covey review approve` and an archive must not wait
+  that long. The runs of one batch go one after another, in the plan's order, after the batch's
+  other actions; `EventBus.idle()` waits for them, and a test that reads their result calls it.
   `covey rule test <event.json>` (`rule.test`, `packages/cli/src/rule.ts`) plans and runs nothing.
   A held merge writes one `pr.ready` row when the hold starts and none while the turn runs
   (`WatchCursor.mergeHeld`); the merge's row is the one after it ends. Change `rule.ts`,

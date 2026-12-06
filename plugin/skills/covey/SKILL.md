@@ -704,7 +704,9 @@ The rules:
   ["./mail.sh"], "timeout": "30s"}]}`. A project's own extension takes the project's rules; a
   rule with the id of a default rule replaces it for that scope, and `{"id": "merged.archive",
   "off": true}` switches that one off and no other. The `run` command gets the event as JSON on
-  stdin, only the secrets the manifest names, and a time limit; it never gets a shell. A rule the
+  stdin, only the secrets the manifest names, and a time limit; it never gets a shell. It runs
+  after the event is written, and the act that made the event does not wait for it: `covey events`
+  shows `started` until the command ends, then its result. A rule the
   review gate needs (for example `reviewer.pushed.turn`) cannot be switched off, and the save is
   refused by name. Prove a rule with `covey rule test event.json` before you ask the reader to
   approve it; nothing runs until a person approves the hash, and a changed file suspends it.

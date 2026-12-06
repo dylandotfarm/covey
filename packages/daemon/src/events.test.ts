@@ -13,7 +13,7 @@ import { EventBus, JOURNAL_CAP, JOURNAL_KEEP_MS, MAX_CHAIN_DEPTH, draft, type Ac
 import { DEFAULT_RULES, type Rule } from "./rules.js";
 import { eventOf, pullLink } from "./eventsOf.js";
 
-function setup(over: { handlers?: BusOptions<undefined>["handlers"]; rules?: Rule[] } = {}) {
+function setup(over: { handlers?: BusOptions<undefined>["handlers"]; rules?: Rule[]; background?: BusOptions<undefined>["background"] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "covey-events-"));
   const db = new Db(dir);
   let clock = Date.parse("2026-12-05T10:00:00Z");
@@ -21,7 +21,7 @@ function setup(over: { handlers?: BusOptions<undefined>["handlers"]; rules?: Rul
   const bus = new EventBus<undefined>({
     db, now: () => clock, rules: () => over.rules ?? DEFAULT_RULES, handlers: over.handlers ?? {},
     machine: () => ({ id: "m1", fleet: "work" }), project: () => "github.com/o/r",
-    warn: (_t, text) => warnings.push(text), redact: (_id, v) => v,
+    warn: (_t, text) => warnings.push(text), redact: (_id, v) => v, background: over.background,
   });
   return { db, bus, warnings, advance: (ms: number) => { clock += ms; }, cleanup: () => { db.sql.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
@@ -197,4 +197,33 @@ test("the journal reads by thread (a prefix will do), kind, batch and time, newe
   assert.equal(s.db.listEvents({ batch: batch[0]!.batch }).length, 2);
   assert.equal(s.db.listEvents({ since: "2026-12-05T10:00:30.000Z" }).length, 2);
   assert.equal(s.db.listEvents({ limit: 1 }).length, 1);
+});
+
+test("a background action does not hold emit; it starts after the batch and its result replaces its own row (#300)", async (t) => {
+  let free = () => {};
+  const order: string[] = [];
+  const s = setup({
+    rules: [{ id: "slow", on: "timer.fired", do: [{ run: ["./a"] }, "note", { run: ["./b"] }] }] as unknown as Rule[],
+    background: ["run"],
+    handlers: {
+      run: async ({ planned }) => {
+        order.push(`start ${planned.label}`);
+        if (planned.label.endsWith("a")) await new Promise<void>((r) => { free = r; });
+        order.push(`end ${planned.label}`);
+        return { state: "done", detail: planned.label };
+      },
+      note: () => { order.push("note"); },
+    },
+  });
+  t.after(s.cleanup);
+  const [e] = await s.bus.emit([timer()]);
+  assert.deepEqual(order, ["note"], "emit ended before any background action started");
+  const rows = () => s.db.getEvent(e!.id)!.actions.map((a) => `${a.action}:${a.state}`);
+  assert.deepEqual(rows(), ["run ./a:started", "note:done", "run ./b:started"]);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ["note", "start run ./a"], "the second waits for the first");
+  free();
+  await s.bus.idle();
+  assert.deepEqual(order, ["note", "start run ./a", "end run ./a", "start run ./b", "end run ./b"]);
+  assert.deepEqual(rows(), ["run ./a:done", "note:done", "run ./b:done"], "each result replaced its own row, not the last one");
 });
