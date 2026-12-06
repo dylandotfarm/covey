@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { ApprovalItem, MachineInfo, Project, QuestionItem, Thread } from "@covey/protocol";
+import type { ApprovalItem, AskRelay, MachineInfo, Project, QuestionItem, Thread } from "@covey/protocol";
 import { threadNeedsPerson, threadShownStatus } from "@covey/protocol";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
@@ -368,12 +368,29 @@ test("ask.relay makes one turn for one request, however often it is sent", async
   try {
     const item = { id: "req:r1", kind: "question", requestId: "r1", ...QUESTION, status: "pending", threadId: "mem" } as unknown as QuestionItem;
     const p = { kind: "ask" as const, to: "sup", from: { machineId: "m2", machineName: "box", threadId: "mem", title: "t" }, item };
-    assert.deepEqual(h.sup.relayIn(p), { delivered: true });
-    assert.deepEqual(h.sup.relayIn(p), { delivered: true });
+    assert.deepEqual(await h.sup.relayIn(p), { delivered: true });
+    assert.deepEqual(await h.sup.relayIn(p), { delivered: true });
     await h.settle();
     assert.equal(h.supTurns().length, 1);
-    assert.deepEqual(h.sup.relayIn({ ...p, to: "nobody" }), { gone: "its supervisor was deleted" });
-    assert.throws(() => h.sup.relayIn({ ...p, kind: "other" } as never), /ask.relay needs/);
+    assert.deepEqual(await h.sup.relayIn({ ...p, to: "nobody" }), { gone: "its supervisor was deleted" });
+    await assert.rejects(h.sup.relayIn({ ...p, kind: "other" } as never), /ask.relay needs/);
+    await assert.rejects(h.sup.relayIn({ ...p, from: { ...p.from, machineId: undefined } } as never), /ask.relay needs/, "the machine id is part of the key");
+  } finally { await h.cleanup(); }
+});
+
+test("a value of the member's secrets never leaves its machine in a relay", async () => {
+  const secret = "hunter2-hunter2-hunter2";
+  const h = setupRemote({ question: `May I push with the token ${secret}?` });
+  try {
+    await h.member.dispatch({ commandId: randomUUID(), type: "thread.setSecrets", threadId: "mem", secrets: [{ key: "TOKEN", value: secret }] });
+    await h.askFromMember();
+    await h.settle();
+    assert.ok(h.relayed.length >= 1);
+    for (const p of h.relayed) assert.doesNotMatch(JSON.stringify(p), new RegExp(secret), "the wire holds no value");
+    assert.match(JSON.stringify(h.relayed[0]!.item), /\[secret\]/);
+    const turns = h.supTurns();
+    assert.equal(turns.length, 1);
+    assert.doesNotMatch(turns[0]!, new RegExp(secret), "nor the supervisor's transcript");
   } finally { await h.cleanup(); }
 });
 
@@ -430,7 +447,9 @@ function setup(o: { memberParent?: string | undefined; supArchived?: boolean } =
  * `remoteParent` names `sup`. The relay calls the supervisor's engine in
  * place of a socket; `up: false` is a laptop that sleeps.
  */
-function setupRemote(o: { up?: boolean; supArchived?: boolean } = {}) {
+function setupRemote(o: { up?: boolean; supArchived?: boolean; question?: string } = {}) {
+  const ask = o.question ? { questions: [{ question: o.question, options: [{ label: "yes" }, { label: "no" }] }] } : QUESTION;
+  const relayed: AskRelay[] = [];
   let up = o.up ?? true;
   let peers = [{ name: "dylan", url: "ws://dylan:3790", machineId: "m1" }];
   const supDir = mkdtempSync(join(tmpdir(), "covey-route-sup-"));
@@ -448,15 +467,15 @@ function setupRemote(o: { up?: boolean; supArchived?: boolean } = {}) {
   const supEngine = new Engine(supDb, { ...MACHINE(), machineId: "m1", name: "dylan" }, { spawn: ({ prompt, options }) => fakeCli(prompt, options, async () => {}) });
   const member = new Engine(memberDb, { ...MACHINE(), machineId: "m2", name: "box" }, {
     peers: () => peers,
-    relay: async (_id, p) => { if (!up) throw new Error("no answer in 10s"); return supEngine.relayIn(p); },
+    relay: async (_id, p) => { if (!up) throw new Error("no answer in 10s"); relayed.push(p); return supEngine.relayIn(p); },
     spawn: ({ prompt, options }) => fakeCli(prompt, options, async (opts) => {
-      const r = (await opts.canUseTool!("AskUserQuestion", QUESTION as never, { signal: new AbortController().signal, toolUseID: "tu1" } as never)) as { behavior: string; updatedInput?: { answers?: Record<string, string> } };
+      const r = (await opts.canUseTool!("AskUserQuestion", ask as never, { signal: new AbortController().signal, toolUseID: "tu1" } as never)) as { behavior: string; updatedInput?: { answers?: Record<string, string> } };
       result = r.behavior === "allow" ? (r.updatedInput?.answers ?? {}) : {};
     }),
   });
   const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5)); };
   return {
-    sup: supEngine, member, memberDb, settle,
+    sup: supEngine, member, memberDb, settle, relayed,
     wake() { up = true; },
     forget() { peers = []; },
     async askFromMember() {

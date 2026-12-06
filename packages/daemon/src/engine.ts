@@ -106,6 +106,8 @@ const SWEEP_INTERVAL_MS = 30_000;
 
 /** How often the daemon looks for a pull request watch that is due a poll. */
 const WATCH_TICK_MS = 15_000;
+/** How many relayed requests the supervisor's daemon remembers, to make one turn of a relay sent twice (#306). */
+const RELAYED_MAX = 1000;
 
 /**
  * The last of a token's life, in which covey treats it as gone.
@@ -5332,8 +5334,15 @@ export class Engine {
     return () => this.note(threadId, "info", "The thread that spawned this one answered the request.");
   }
 
-  /** Send the request to the supervisor as a turn. A failure escalates it. */
-  private sendAsk(item: AskItem, to: string) {
+  /**
+   * Send the request to the supervisor as a turn. A failure escalates it.
+   *
+   * The item comes raw from the session, so it is redacted here with the
+   * member's own secrets before it goes anywhere. The supervisor's redactor
+   * does not know them, and on another machine (#306) nothing does.
+   */
+  private sendAsk(raw: AskItem, to: string) {
+    const item = this.redact(raw.threadId, raw);
     if (item.route?.machineId) { this.relayOut(item, "ask"); return; }
     const member = this.db.getThread(item.threadId);
     if (!member) return;
@@ -5447,7 +5456,9 @@ export class Engine {
     const key = `${item.id}:${kind}`;
     this.relaying.add(key);
     const params: AskRelay = {
-      kind, to: route.to, item: { ...item, route: undefined } as AskItem,
+      // Redacted again here: every caller hands a stored copy or a redacted
+      // one, and a value of the member's secrets must never leave this machine.
+      kind, to: route.to, item: this.redact(item.threadId, { ...item, route: undefined } as AskItem),
       from: { machineId: this.machine.machineId, machineName: this.machine.name, threadId: member.id, title: member.title },
       ...(reason ? { reason } : {}),
     };
@@ -5480,9 +5491,9 @@ export class Engine {
    * fields, never taken from the sender. A supervisor that is gone says so,
    * and the sender moves the request to the reader.
    */
-  relayIn(p: AskRelay): AskRelayAnswer {
+  async relayIn(p: AskRelay): Promise<AskRelayAnswer> {
     const kinds = ["ask", "remind", "escalated"];
-    if (!p || !kinds.includes(p.kind) || typeof p.to !== "string" || !p.from || typeof p.from.threadId !== "string" || typeof p.from.machineName !== "string"
+    if (!p || !kinds.includes(p.kind) || typeof p.to !== "string" || !p.from || typeof p.from.machineId !== "string" || typeof p.from.threadId !== "string" || typeof p.from.machineName !== "string"
       || !p.item || (p.item.kind !== "question" && p.item.kind !== "approval") || typeof p.item.requestId !== "string") {
       throw new EngineError("bad_body", "ask.relay needs a kind, a supervisor thread, the thread that asked and its request");
     }
@@ -5499,9 +5510,20 @@ export class Engine {
     const text = p.kind === "ask" ? askTurnText(asker, item)
       : p.kind === "remind" ? reminderTurnText(asker, item)
       : escalatedTurnText(asker, item, String(p.reason ?? "the reader holds it now"));
+    // Kept before the turn goes, so a second relay that arrives meanwhile (a
+    // sender whose try ran out of time) makes no second turn. Taken back when
+    // the turn fails, and the failure goes back to the sender, which keeps the
+    // request and tries again on its next tick. The oldest keys go first past
+    // `RELAYED_MAX`.
     this.relayed.add(key);
-    void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: sup.id, turnId: randomUUID(), text, system: true })
-      .catch((e) => this.opts.log?.(`ask.relay turn failed thread=${sup.id.slice(0, 8)}: ${e?.message ?? e}`));
+    if (this.relayed.size > RELAYED_MAX) this.relayed.delete(this.relayed.values().next().value!);
+    try {
+      await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: sup.id, turnId: randomUUID(), text, system: true });
+    } catch (e) {
+      this.relayed.delete(key);
+      this.opts.log?.(`ask.relay turn failed thread=${sup.id.slice(0, 8)}: ${e instanceof Error ? e.message : String(e)}`);
+      throw new EngineError("relay", `the supervisor's turn could not start: ${e instanceof Error ? e.message : String(e)}`);
+    }
     return { delivered: true };
   }
 
