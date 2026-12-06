@@ -126,7 +126,9 @@ test("the key and the thread go to the daemon at hello, and its refusal comes ba
  * A fleet of fakes: this machine (`here`, the chat's) and the peers it knows of.
  * Each records what it was asked, so a test reads which machine did what.
  */
-function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean }[], o: { deny?: boolean } = {}) {
+function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean }[], o: { deny?: boolean; record?: boolean } = {}) {
+  // The real daemon puts its whole MachineInfo record in the snapshot (#292).
+  const snapOf = (name: string, snap: AdminSnapshot) => (o.record ? { ...snap, machine: { name, machineId: `m-${name}` } } : snap);
   const calls: [string, string, unknown][] = [];
   const rpcFor = (who: string, answer: (m: string, p: unknown) => unknown): Rpc => ({
     call: async (m: string, p: unknown) => { calls.push([who, m, p]); return answer(m, p); },
@@ -135,7 +137,7 @@ function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null;
   const here = rpcFor("here", (m) => {
     if (m === "hello") return { name: "desk", machineId: "m-desk", settings: { fleet: null } };
     if (m === "machine.access") return { peers: peers.map((p) => ({ name: p.name, url: `ws://${p.name}:3790`, token: "tok", ...(p.machineId ? { machineId: p.machineId } : {}) })) };
-    if (m === "shell.snapshot") return SNAP;
+    if (m === "shell.snapshot") return snapOf("desk", SNAP);
     if (m === "admin.ask" && o.deny) throw new Error("the reader said no");
     return { ok: true };
   });
@@ -146,7 +148,7 @@ function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null;
     if (peer.asleep) return new Promise(() => {});
     return rpcFor(peer.name, (m) => {
       if (m === "hello") return { name: peer.calls ?? peer.name, machineId: peer.machineId ?? `m-${peer.name}`, settings: { fleet: peer.fleet ?? null } };
-      if (m === "shell.snapshot") return peer.snap ?? SNAP;
+      if (m === "shell.snapshot") return snapOf(peer.name, peer.snap ?? SNAP);
       return { ok: true };
     });
   };
@@ -154,6 +156,28 @@ function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null;
 }
 
 const CHAT_ENV = { threadId: "c", port: 3790, adminKey: "k" };
+
+test("a line names the machine once, by its name (#292)", async () => {
+  const f = fakeFleet([{ name: "pi" }], { record: true });
+  const say = async (line: string) => {
+    const out = await runAdmin(request(line) as AdminVerb, CHAT_ENV, f.connect);
+    assert.equal(out.ok, true, out.lines.join("\n"));
+    return out.lines.join("\n");
+  };
+  assert.equal(await say("admin model opus --machine"), "put opus on this machine");
+  assert.equal(await say("admin model opus --machine --on pi"), "put opus on pi");
+  assert.equal(await say("admin decisions off"), "cleared the decision model on this machine");
+  assert.equal(await say("admin decisions off --on pi"), "cleared the decision model on pi");
+  assert.equal(await say("admin model opus --project notes --on pi"), "put opus on Notes on pi");
+  assert.equal(await say("admin model opus --thread 4f21 --on pi"), "put opus on the thread 4f21aaaa on pi");
+  for (const line of ["admin project archive nothing-here", "admin --on pi project archive nothing-here", "admin thread archive ffff"]) {
+    const out = await runAdmin(request(line) as AdminVerb, CHAT_ENV, f.connect);
+    assert.equal(out.ok, false);
+    assert.doesNotMatch(out.lines.join("\n"), /object Object/, line);
+  }
+  const missing = await runAdmin(request("admin --on pi project archive nothing-here") as AdminVerb, CHAT_ENV, f.connect);
+  assert.match(missing.lines[0]!, /no project on pi is called nothing-here\. Run `covey admin --on pi projects`/);
+});
 
 test("--on is read off any verb but the machine list", () => {
   assert.deepEqual(request("admin --on box projects"), { kind: "projects", on: "box" });
