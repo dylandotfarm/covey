@@ -44,16 +44,12 @@ const TAB_WIDTH = 2;
 
 /** Make a pasted chunk safe to put in the draft.
  *
- *  Line endings become LF, and tabs become spaces. The tab matters because
- *  `width()` counts it as one column but a terminal paints it out to the next
- *  tab stop, which is up to eight. The wrap in `wrapEditorLines` then makes a
- *  row that is too wide, the row overflows the main pane, and the overflow
- *  paints over the sidebar.
- *
- *  `width()` cannot correct this itself. The width of a tab depends on the
- *  column it starts at, and `width()` gets a string with no column. So the tab
- *  is removed at the door instead. After this, one character of a pasted line
- *  is one column, and the caret arithmetic below stays correct. */
+ *  Line endings become LF, and tabs become spaces. The tab matters because a
+ *  terminal paints it out to the next tab stop, and the width of a tab
+ *  depends on the column it starts at, which `width()` does not get. A row
+ *  with a tab in it can then overflow the main pane and paint over the
+ *  sidebar. So the tab is removed at the door, as the transcript expands its
+ *  own tabs before it paints them (#24). */
 export function normalisePaste(s: string): string {
   return s.replace(/\r\n?/g, "\n").replace(/\t/g, " ".repeat(TAB_WIDTH));
 }
