@@ -468,7 +468,7 @@
   never one of those steps: a bundle lands in every installed app of that
   runtime version unasked, and an APK is installed by a person who chose to.
   `docs/DEVICE.md` holds the reasoning and the rules.
-- A Rust desktop client was tried in #142 and removed in #PRNUM, because it fell behind the
+- A Rust desktop client was tried in #142 and removed in #341, because it fell behind the
   protocol. Do not start another client without a decision from the reader.
 - ctrl+` opens a shell in the thread's working directory (#10), in place of the
   transcript as the diff panel is. The shell runs on the *daemon's* machine, because
