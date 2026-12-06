@@ -933,6 +933,29 @@ test("a no from the model sends the turn as before, and says so in a note", asyn
   assert.match(s.notes("t1").at(-1)!, /sends the turn instead: the decision model asked for a turn/);
 });
 
+test("a wake that never asked the model does not say it asked", async (t) => {
+  let asked = false;
+  const spy = (async () => { asked = true; return answer("do")("" as unknown as URL); }) as unknown as typeof fetch;
+  const s = setup(spy);
+  t.after(s.cleanup);
+  const { work } = movedBase(s.dir);
+  writeFileSync(join(work, "b.txt"), "uncommitted\n");
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  s.engine.machine.settings.decisions = { provider: "openai", baseUrl: "http://model.test", model: "small-1", secret: "DECISION_API_KEY", behind: true };
+  s.db.putSecret("machine", "", "DECISION_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const before = s.turns("t1").length;
+  await s.poll();
+  assert.equal(s.turns("t1").length - before, 1);
+  assert.equal(asked, false);
+  assert.match(s.notes("t1").at(-1)!, /did not ask small-1\. It sends the turn instead: the worktree has changes that are not committed/);
+  assert.doesNotMatch(s.notes("t1").at(-1)!, /Covey asked/);
+});
+
 test("with the switch off the turn goes and nothing is written", async (t) => {
   const { s, sent } = await behindCase(t, "do", false);
   assert.equal(sent, 1);

@@ -3127,9 +3127,10 @@ export class Engine {
     if (!key || !fresh.worktreePath || !branch || threadIsBusy(fresh)) return;
     let out: Awaited<ReturnType<typeof attemptBehind>>;
     try {
-      out = await attemptBehind({ cwd: fresh.worktreePath, base, branch, cfg, key, ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
+      const idle = () => { const now = this.db.getThread(fresh.id); return !!now && !threadIsBusy(now); };
+      out = await attemptBehind({ cwd: fresh.worktreePath, base, branch, cfg, key, idle, ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
     } catch (e: unknown) {
-      out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed" };
+      out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed", asked: false };
     }
     const model = `${cfg.model}`;
     if (out.kind === "merged") {
@@ -3137,7 +3138,11 @@ export class Engine {
       this.note(fresh.id, "info", redactKey(`Covey merged ${base} into ${branch} and pushed ${branch} (${out.commits} commit${out.commits === 1 ? "" : "s"} from the base, now at ${out.head}), after ${model} said to. No turn was needed. The checks run again against the new base.`, key));
       this.opts.log?.(`decision behind merged thread=${fresh.id.slice(0, 8)} head=${out.head}`);
     } else {
-      this.note(fresh.id, "info", redactKey(`Covey asked ${model} whether to merge ${base} into ${branch} itself, and sends the turn instead: ${out.why}.`, key));
+      // Only an outcome that asked the model may say it did.
+      const text = out.asked
+        ? `Covey asked ${model} whether to merge ${base} into ${branch} itself, and sends the turn instead: ${out.why}.`
+        : `Covey did not merge ${base} into ${branch} itself, and did not ask ${model}. It sends the turn instead: ${out.why}.`;
+      this.note(fresh.id, "info", redactKey(text, key));
       this.opts.log?.(`decision behind woke thread=${fresh.id.slice(0, 8)}: ${out.why}`);
     }
   }
