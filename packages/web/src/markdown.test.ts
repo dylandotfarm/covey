@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { inline, markdownToHtml } from "./markdown.js";
+import { forgeForms } from "@covey/client";
 
 test("markup in a reply is text, not markup", () => {
   assert.equal(markdownToHtml("<img src=x onerror=alert(1)>"), "<p>&lt;img src=x onerror=alert(1)&gt;</p>");
@@ -30,12 +31,23 @@ test("lines inside a paragraph keep their breaks", () => {
   assert.equal(markdownToHtml("one\ntwo"), "<p>one<br>two</p>");
 });
 
+/** The forms of a project on GitHub, as the daemon sends its links (#282). */
+const github = { references: forgeForms({ issue: "https://github.com/o/r/issues/{n}" }) };
+
 test("a #N in prose is a link into the page, and a hex colour or a heading is not (#108)", () => {
-  assert.equal(inline("see #12 and (#345)."), 'see <a class="ref" href="#" data-number="12">#12</a> and (<a class="ref" href="#" data-number="345">#345</a>).');
-  assert.equal(inline("colour #123456 and item#7"), "colour #123456 and item#7");
-  assert.equal(inline("https://github.com/o/r/pull/12#issuecomment-1"), '<a href="https://github.com/o/r/pull/12#issuecomment-1" target="_blank" rel="noreferrer">https://github.com/o/r/pull/12#issuecomment-1</a>');
-  assert.equal(inline("`#12` in code"), "<code>#12</code> in code");
-  assert.equal(markdownToHtml("# Title\n\nCloses #108"), '<h1>Title</h1><p>Closes <a class="ref" href="#" data-number="108">#108</a></p>');
+  assert.equal(inline("see #12 and (#345).", github), 'see <a class="ref" href="#" data-number="12">#12</a> and (<a class="ref" href="#" data-number="345">#345</a>).');
+  assert.equal(inline("colour #123456 and item#7", github), "colour #123456 and item#7");
+  assert.equal(inline("https://github.com/o/r/pull/12#issuecomment-1", github), '<a href="https://github.com/o/r/pull/12#issuecomment-1" target="_blank" rel="noreferrer">https://github.com/o/r/pull/12#issuecomment-1</a>');
+  assert.equal(inline("`#12` in code", github), "<code>#12</code> in code");
+  assert.equal(inline("it's #4 or \"#5\"", github), 'it&#39;s <a class="ref" href="#" data-number="4">#4</a> or &quot;<a class="ref" href="#" data-number="5">#5</a>&quot;', "an entity is not a reference");
+  assert.equal(markdownToHtml("# Title\n\nCloses #108", github), '<h1>Title</h1><p>Closes <a class="ref" href="#" data-number="108">#108</a></p>');
+});
+
+test("#N and !N follow the forge: text with no links, and !N an address where the forge gives one (#282)", () => {
+  assert.equal(inline("see #12 and !3."), "see #12 and !3.", "the local forge gives no link");
+  assert.equal(inline("see !3.", github), "see !3.", "GitHub gives no change address");
+  const lab = { references: forgeForms({ issue: "https://gitlab.com/g/r/-/issues/{n}", change: "https://gitlab.com/g/r/-/merge_requests/{n}" }) };
+  assert.equal(inline("see #12 and !3.", lab), 'see <a class="ref" href="#" data-number="12">#12</a> and <a class="reference" href="https://gitlab.com/g/r/-/merge_requests/3" target="_blank" rel="noreferrer">!3</a>.');
 });
 
 test("an image and a video are inline, through the mapper the renderer hands in (#110)", () => {
@@ -73,7 +85,7 @@ test("a pipe table is a table, with the alignment the rule row gives", () => {
 });
 
 test("a cell is inline markdown, and a row is padded or cut to the header", () => {
-  const html = markdownToHtml("| what | note |\n| --- | --- |\n| `code` | **bold** and #12 |\n| short |\n| a | b | dropped |");
+  const html = markdownToHtml("| what | note |\n| --- | --- |\n| `code` | **bold** and #12 |\n| short |\n| a | b | dropped |", github);
   assert.equal(html,
     '<div class="table-wrap"><table>' +
     "<thead><tr><th>what</th><th>note</th></tr></thead>" +

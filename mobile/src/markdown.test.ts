@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 // The web package names this subpath for this client — see its `//exports`
 // note. The comparison is the whole point of the file, so the import is not an
 // accident of the layout.
+import { forgeForms } from "@covey/client";
 import { markdownToHtml } from "@covey/web/markdown";
 import { flatSpans, inlineSpans, markdownBlocks, spansText, type Span } from "./markdown";
 
@@ -134,14 +135,27 @@ test("a bare URL becomes a link, and one in a word does not", () => {
   assert.deepEqual(kinds(inlineSpans("mailto:x@httpsnot")), ["text"]);
 });
 
-test("a #N is a ref, and the character before it stays text", () => {
-  const spans = inlineSpans("fixes #42.");
+test("a #N of the forge is a ref, and the character before it stays text (#282)", () => {
+  const forms = forgeForms({ issue: "https://github.com/o/r/issues/{n}" });
+  const spans = inlineSpans("fixes #42.", forms);
   assert.deepEqual(kinds(spans), ["text", "ref", "text"]);
   assert.equal((spans[0] as { text: string }).text, "fixes ");
   assert.equal((spans[1] as { number: number }).number, 42);
   assert.equal(spansText(spans), "fixes #42.");
-  // Inside a word it is not a reference, which is `REF`'s own rule.
-  assert.deepEqual(kinds(inlineSpans("abc#42")), ["text"]);
+  // Inside a word it is not a reference.
+  assert.deepEqual(kinds(inlineSpans("abc#42", forms)), ["text"]);
+  // A forge that gives no link, such as the local forge: `#N` is text.
+  assert.deepEqual(kinds(inlineSpans("fixes #42.")), ["text"]);
+});
+
+test("a !N of the forge is a link to its change address, as on the page (#282)", () => {
+  const forms = forgeForms({ issue: "https://gitlab.com/g/r/-/issues/{n}", change: "https://gitlab.com/g/r/-/merge_requests/{n}" });
+  const spans = inlineSpans("see !12 and #3", forms);
+  assert.deepEqual(kinds(spans), ["text", "link", "text", "ref"]);
+  assert.equal((spans[1] as { url: string }).url, "https://gitlab.com/g/r/-/merge_requests/12");
+  const html = markdownToHtml("see !12 and #3", { references: forms });
+  assert.match(html, /<a class="reference" href="https:\/\/gitlab.com\/g\/r\/-\/merge_requests\/12"[^>]*>!12<\/a>/);
+  assert.match(html, /<a class="ref" href="#" data-number="3">#3<\/a>/);
 });
 
 test("an img tag keeps only its src and alt, and a bad src stays text", () => {

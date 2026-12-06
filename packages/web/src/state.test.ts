@@ -9,7 +9,7 @@ import {
   attachmentRows, composerKey, httpBase, pendingAttachments, pendingBytes, sendableAttachments, setPendingAttachments, syncAttachments, threadFileSrc,
   threadMedia, chatFleet, chatMachines, chatThread,
 } from "./state.js";
-import { chatTarget } from "@covey/client";
+import { chatTarget, forgeForms } from "@covey/client";
 
 // The model rows as a daemon sends them: its own Claude Code's list, aliases
 // and all, with `resolved` naming the wire id each alias stands for.
@@ -406,9 +406,12 @@ test("a thread id that ends in the layer's own name is still a thread id", () =>
 });
 
 test("the #N references in a piece of text, with their offsets (#108)", () => {
-  assert.deepEqual(findRefs("Took #94 (#95). Not item#3, not #123456."), [{ start: 5, end: 8, number: 94 }, { start: 10, end: 13, number: 95 }]);
-  assert.deepEqual(findRefs("#1"), [{ start: 0, end: 2, number: 1 }]);
-  assert.deepEqual(findRefs("no refs"), []);
+  const forms = [...forgeForms({ issue: "https://github.com/o/r/issues/{n}" }), { prefix: "ABC-", then: "digits" as const, url: "https://x.example/{n}" }];
+  const at = (text: string) => findRefs(text, forms).map((r) => ({ start: r.start, end: r.end, number: r.number }));
+  assert.deepEqual(at("Took #94 (#95). Not item#3, not #123456."), [{ start: 5, end: 8, number: 94 }, { start: 10, end: 13, number: 95 }]);
+  assert.deepEqual(at("#1"), [{ start: 0, end: 2, number: 1 }]);
+  assert.deepEqual(at("no refs, and ABC-1 is an extension's form, which plain text does not read"), []);
+  assert.deepEqual(findRefs("#1", []), [], "a forge that gives no link (#282)");
 });
 
 test("a thread's chips, an item's state word, its checks in one line, and the acts it offers (#108)", () => {
