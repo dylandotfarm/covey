@@ -86,17 +86,26 @@ interface ChatShape {
   choices?: { message?: { content?: unknown } }[];
 }
 
+/**
+ * The reply budget of a chat model: a base for the wrapper, and room for each
+ * answer. One answer costs about 25 tokens, so a fixed 300 cut a reply of
+ * fifteen questions short, and the cut reply read as a wrong answer.
+ */
+export function chatBudget(d: Pick<Decision, "questions">): number {
+  return 200 + 60 * Object.keys(d.questions).length;
+}
+
 function chatRequest(cfg: DecisionSettings, key: string, d: Decision): { headers: Record<string, string>; body: unknown } {
   const user = JSON.stringify({ state: d.state, questions: d.questions });
   if (cfg.provider === "anthropic") {
     return {
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
-      body: { model: cfg.model, max_tokens: 300, temperature: 0, system: CHAT_SYSTEM, messages: [{ role: "user", content: user }] },
+      body: { model: cfg.model, max_tokens: chatBudget(d), temperature: 0, system: CHAT_SYSTEM, messages: [{ role: "user", content: user }] },
     };
   }
   return {
     headers: { authorization: `Bearer ${key}` },
-    body: { model: cfg.model, max_tokens: 300, temperature: 0, messages: [{ role: "system", content: CHAT_SYSTEM }, { role: "user", content: user }] },
+    body: { model: cfg.model, max_tokens: chatBudget(d), temperature: 0, messages: [{ role: "system", content: CHAT_SYSTEM }, { role: "user", content: user }] },
   };
 }
 
@@ -130,7 +139,7 @@ export function readAnswers(questions: Record<string, Question>, raw: unknown): 
     const a = (raw as Record<string, unknown>)[name] as Record<string, unknown> | undefined;
     if (!a || typeof a !== "object") return null;
     const probabilities = a.probabilities && typeof a.probabilities === "object" ? (a.probabilities as Record<string, number>) : undefined;
-    const extra = { ...(num(a.confidence) ? { confidence: a.confidence } : {}), ...(probabilities ? { probabilities } : {}) };
+    const extra = { ...(num(a.confidence) && a.confidence >= 0 && a.confidence <= 1 ? { confidence: a.confidence } : {}), ...(probabilities ? { probabilities } : {}) };
     if (q.type === "noul") {
       if (!num(a.noul) || a.noul < 0 || a.noul > 1) return null;
       out[name] = { type: "noul", noul: a.noul };
@@ -197,7 +206,7 @@ export interface ReadChoice {
 export function readChoice(a: Answer | undefined, threshold: number): ReadChoice | null {
   if (!a || a.type !== "choice") return null;
   const fromTable = a.probabilities?.[a.choice];
-  const p = typeof fromTable === "number" && Number.isFinite(fromTable) ? fromTable : a.confidence ?? null;
+  const p = typeof fromTable === "number" && Number.isFinite(fromTable) && fromTable >= 0 && fromTable <= 1 ? fromTable : a.confidence ?? null;
   return { choice: a.choice, p, sure: p === null || p >= threshold };
 }
 

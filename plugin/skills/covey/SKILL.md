@@ -423,7 +423,7 @@ The request is one JSON object:
 - `choice`: one key of `criteria`, two keys or more.
 - `score`: a place on the ordered list `criteria`, from the first item (0) to the last (1).
 
-The answer is one JSON line. Each answer has `p`, the probability of the answer covey read, and `sure`, which is true when `p` meets the machine's threshold. Act only on an answer that is `sure`:
+The answer is one JSON line. Each answer has `p`, the probability of the answer covey read, and `sure`, which is true when `p` meets the machine's threshold. Act only on an answer that is `sure`. An answer with `p: null` is `sure` only because the host gave no number; a command that must not act on a guess checks `p` too:
 
 ```json
 {"model": "jev-latest", "threshold": 0.7, "answers": {

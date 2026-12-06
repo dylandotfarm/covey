@@ -3824,16 +3824,16 @@ export interface RpcMethods {
   "panel.list": { params: Record<string, never>; result: { panels: PanelView[] } };
   "events.list": { params: EventsQuery; result: { events: JournalEntry[] } };
   /**
-   * `covey rule test` (#251, step 4): which rules match one event and which
-   * actions would run. It runs nothing.
-   */
-  /**
    * `covey decide` (#313): ask the machine's decision model typed questions
    * about a state. The daemon holds the key and calls the host; the caller
    * gets the answers and never the key. The socket is the gate, as for
    * `events.list`. `threadId` names the project whose secret may hold the key.
    */
   "decision.ask": { params: { threadId?: string; state: unknown; questions: Record<string, DecisionQuestion> }; result: DecisionReport };
+  /**
+   * `covey rule test` (#251, step 4): which rules match one event and which
+   * actions would run. It runs nothing.
+   */
   "rule.test": { params: { threadId: string; event: { kind: string; data?: Record<string, unknown> } }; result: RuleTestReport };
   "forge.test": { params: { threadId: string; verb?: string; args?: Record<string, unknown>; pr?: number; issue?: number; branch?: string }; result: ForgeTestReport };
   /**
