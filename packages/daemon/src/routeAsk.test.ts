@@ -9,7 +9,8 @@ import type { ApprovalItem, AskRelay, MachineInfo, Project, QuestionItem, Thread
 import { threadNeedsPerson, threadShownStatus } from "@covey/protocol";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
-import { ASK_INPUT_CHARS, ROUTE_REMIND_MS, askTurnText, reminderTurnText, routeNeedsReminder, supervisorOf } from "./routeAsk.js";
+import { ASK_INPUT_CHARS, ROUTE_REMIND_MS, askTurnText, escalatedTurnText, reminderTurnText, routeNeedsReminder, supervisorOf } from "./routeAsk.js";
+import { askTurnLead } from "@covey/client";
 
 /**
  * A question of a spawned thread goes to the thread that spawned it (#54).
@@ -544,3 +545,16 @@ function fakeCli(prompt: AsyncIterable<SDKUserMessage>, options: Options, ask: (
     setModel: async () => {},
   } as unknown as Query;
 }
+
+test("every covey ask: turn folds to one line that names the thread and what it wants (#331)", () => {
+  const member = { id: "a5ac2538-0000", title: "redesign" };
+  const at = "2026-12-06T00:00:00Z";
+  const base = { threadId: "m1", turnId: "t1", seq: 1, createdAt: at, updatedAt: at };
+  const question: QuestionItem = { ...base, id: "req:q", kind: "question", requestId: "q1234567", questions: [{ question: "Approve merge-base?", header: "", options: [{ label: "yes", description: "" }], multiSelect: false }], answers: [], status: "pending" } as unknown as QuestionItem;
+  const approval: ApprovalItem = { ...base, id: "req:a", kind: "approval", requestId: "a1234567", toolUseId: null, toolName: "Bash", input: { command: "covey admin extension approve merge-base" }, summary: "Approve merge-base", suggestions: [], status: "pending", decidedAt: null };
+  const lead = (text: string) => askTurnLead({ ...base, id: "u:x", kind: "user", text, attachments: [], system: true });
+  assert.equal(lead(askTurnText(member, question)), 'thread a5ac2538 "redesign" asks a question: Approve merge-base?');
+  assert.equal(lead(askTurnText(member, approval)), 'thread a5ac2538 "redesign" asks permission: Approve merge-base');
+  assert.equal(lead(reminderTurnText(member, approval)), 'thread a5ac2538 "redesign" still waits for your answer to the request a1234567');
+  assert.match(lead(escalatedTurnText(member, approval, "its supervisor is archived"))!, /^the request a1234567 of thread a5ac2538 "redesign" now waits on the reader/);
+});

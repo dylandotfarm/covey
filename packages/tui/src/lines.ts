@@ -1,5 +1,5 @@
 import { questionAnswers, questionAsks, type ApprovalItem, type QuestionItem, type ShellRunItem, type TimelineItem, type ToolCallItem } from "@covey/protocol";
-import { actionTarget, askRouteLabel, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
+import { actionTarget, approvalFold, askRouteLabel, askTurnLead, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
 import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
 import { clusterWidth, cutTo, expandTabs, graphemes, padTo, width } from "./width.js";
@@ -361,7 +361,7 @@ function agentOnlyActions(item: TimelineItem, o: RenderOpts): RenderOpts {
 
 /** Render one item to lines, including its trailing blank line. */
 export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
-  const w = Math.max(20, o.width); o = agentOnlyActions(item, o);
+  const w = Math.max(20, o.width); o = agentOnlyActions(item, o); const own = coveyOwn(item, w, o); if (own) return own;
   switch (item.kind) {
     case "user": {
       const system = isSystemMessage(item);
@@ -478,7 +478,7 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
       if (pending) {
         const detail = item.toolName === "Bash" ? String((item.input as any)?.command ?? "") : JSON.stringify(item.input);
         for (const l of detail.split("\n").slice(0, 12)) lines.push(...wrapSpans([{ text: "    " + l, color: T.code }], w, o.links));
-        lines.push([{ text: "    y", color: T.accent, bold: true }, { text: " allow  ", color: T.muted }, { text: "a", color: T.accent, bold: true }, { text: " always allow  ", color: T.muted }, { text: "n", color: T.accent, bold: true }, { text: " deny", color: T.muted }]);
+        lines.push([{ text: "    y", color: T.accent, bold: true }, { text: " allow  ", color: T.muted }, ...(item.suggestions.length ? [{ text: "a", color: T.accent, bold: true }, { text: " always allow  ", color: T.muted }] : []), { text: "n", color: T.accent, bold: true }, { text: " deny", color: T.muted }]);
       }
       return lines;
     }
@@ -572,6 +572,43 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
     case "error": return [...wrapSpans([{ text: "  ✗ " + item.text, color: T.danger }], w, o.links), []];
     case "shell": return renderShell(item, w);
   }
+}
+
+/** What covey paints its own way (#331): a shut `covey ask:` turn, and a question covey asks itself. */
+function coveyOwn(item: TimelineItem, w: number, o: RenderOpts): Line[] | null {
+  if (item.kind === "approval" && item.toolName === "covey admin") return renderCoveyAsk(item, w, o);
+  return shutAskTurn(item, w, o);
+}
+
+/**
+ * A `covey ask:` turn while it is shut (#331): one line that says who asks and
+ * what. It is the supervisor's input and not a question for the reader, so its
+ * list of choices never shows until the reader opens it. Null for any other item.
+ */
+function shutAskTurn(item: TimelineItem, w: number, o: RenderOpts): Line[] | null {
+  const ask = askTurnLead(item);
+  if (ask === null || o.expanded.has(item.id)) return null;
+  return [...wrapSpans([{ text: "  ▸ ", color: T.subtle }, { text: "covey ask", color: T.system, bold: true }, { text: ` · ${ask}`, color: T.muted }], w, undefined, 4), []];
+}
+
+/**
+ * A question covey asks itself (#331): one plain line, then y and n. The
+ * reader heard why in the conversation before it, so the full effect and the
+ * raw command fold under the line, and a click on the item opens them.
+ */
+function renderCoveyAsk(item: ApprovalItem, w: number, o: RenderOpts): Line[] {
+  const fold = approvalFold(item)!;
+  const pending = item.status === "pending";
+  const color = pending ? T.warning : item.status === "allowed" ? T.success : T.subtle;
+  const open = o.expanded.has(item.id);
+  const lines: Line[] = [
+    ...wrapSpans([{ text: "  " }, { text: "⚠", color }, { text: ` ${fold.line}`, color: T.text, bold: pending }, ...(pending ? [] : [{ text: `  ${item.status}`, color }])], w, undefined, 4),
+    ...routeLines(item, w),
+  ];
+  if (pending) lines.push([{ text: "    y", color: T.accent, bold: true }, { text: " yes  ", color: T.muted }, { text: "n", color: T.accent, bold: true }, { text: " no  ", color: T.muted }, { text: open ? "▾ details" : "▸ details", color: T.faint }]);
+  if (open) for (const l of fold.details.split("\n").slice(0, 30)) lines.push(...wrapSpans([{ text: "      " + l, color: T.code }], w, o.links, 6));
+  lines.push([]);
+  return lines;
 }
 
 /** The most lines of a `!` command's output the transcript shows. The agent has the rest. */

@@ -20,6 +20,7 @@
  * A project is *copied*, never moved: the destination gains a member of the
  * project's pool and the source loses nothing. See `project.copy` in CLAUDE.md.
  */
+import { oneLine } from "./adminChat.js";
 import { cleanRemote, projectPool } from "@covey/client";
 import { threadIsBusy, type Command, type MachineInfo, type Project, type Thread, type ThreadExport } from "@covey/protocol";
 import { findProject, findThread, type AdminSnapshot } from "./admin.js";
@@ -80,7 +81,7 @@ export async function moveThread(here: Rpc, from: MoveSide, to: MoveSide, req: {
   if (from.info.machineId === to.info.machineId) throw new Error(`the thread is already on ${to.name}`);
   const plan = planMove(req, from, to);
   if ("error" in plan) throw new Error(plan.error);
-  await here.call("admin.ask", { summary: plan.summary, command: { type: "thread.archive", threadId: plan.thread.id, archived: true } satisfies Command });
+  await here.call("admin.ask", { ...oneLine(plan.summary), command: { type: "thread.archive", threadId: plan.thread.id, archived: true } satisfies Command });
   if (plan.unarchive) await to.rpc.call("command", { type: "project.archive", projectId: plan.project!.id, archived: false, commandId: crypto.randomUUID() });
   // What a failure after this point has already changed, in the words of its line.
   let left = plan.unarchive ? ` ${to.name} brought the project ${plan.project!.title} back from the archive, and it stays out of it.` : "";

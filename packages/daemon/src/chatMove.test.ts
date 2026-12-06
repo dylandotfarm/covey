@@ -185,6 +185,15 @@ test("planChatMove refuses another fleet, the same machine and a missing chat by
   assert.ok("error" in none && /holds no covey chat/.test(none.error));
 });
 
+/** The reader's own message opens the chat's turn (#331), as when they answer "is that ok?". */
+function readerSaid(db: Db, threadId: string, text = "yes, go ahead"): void {
+  const t = db.getThread(threadId)!;
+  const turnId = randomUUID();
+  const now = new Date().toISOString();
+  db.putThread({ ...t, latestTurn: { turnId, state: "running", startedAt: now, completedAt: null } });
+  db.putItem({ id: `u:${turnId}`, threadId, turnId, seq: db.nextThreadSeq(threadId), createdAt: now, updatedAt: now, kind: "user", text, attachments: [] });
+}
+
 /** A machine whose clock the test sets, with a chat the reader has said yes to moving. */
 async function approved(t: { after(fn: () => void): void }, to = "m-box") {
   const dir = mkdtempSync(join(tmpdir(), "covey-token-"));
@@ -195,6 +204,7 @@ async function approved(t: { after(fn: () => void): void }, to = "m-box") {
   });
   t.after(() => { engine.shutdown(); rmSync(dir, { recursive: true, force: true }); });
   const chat = await engine.openChat();
+  readerSaid(db, chat.threadId);
   // The reader's yes: the approval appears in the chat, and the test answers it.
   const asked = engine.adminAsk(chat.threadId, "Move the covey chat to box", { type: "project.delete", projectId: chat.projectId }, undefined, { to });
   let item;

@@ -86,7 +86,9 @@ test("a chat that is working asks the reader, then starts the background step an
   assert.match(out.lines.join(" "), /End your turn now/);
   // The reader was asked, in words that say what is deleted, and nothing was copied.
   const ask = f.calls.find((c) => c[1] === "admin.ask")!;
-  assert.match((ask[2] as { summary: string }).summary, /Move the covey chat from dylan to box.*dylan's copy of the chat is deleted/);
+  // One plain line, and what is deleted folds under it (#331).
+  assert.equal((ask[2] as { summary: string }).summary, "Move the covey chat from dylan to box");
+  assert.match((ask[2] as { details: string }).details, /dylan's copy of the chat is deleted/);
   assert.ok(!f.calls.some((c) => ["thread.export", "thread.import"].includes(c[1])), "nothing is exported before the turn ends");
 });
 

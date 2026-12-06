@@ -89,7 +89,9 @@ test("approve --on names a machine whose files differ, never asks about it, and 
   const out = await runExtension({ kind: "extension", action: "approve", name: "t" }, here.rpc, fleetOf(same, other), "a,b");
   assert.equal(out.ok, false);
   assert.match(out.lines.join("\n"), /b: refused: its files hash to different, not to h/);
-  assert.match((here.calls.find(([m]) => m === "admin.ask")![1] as { summary: string }).summary, /on a \(/);
+  const asked = here.calls.find(([m]) => m === "admin.ask")![1] as { summary: string; details: string };
+  assert.equal(asked.summary, "Approve the extension t on a", "one plain line, naming only the machine that can take it");
+  assert.match(asked.details, /for all of covey on a, at rev/);
   assert.equal(other.calls.some(([m]) => m === "extension.approve"), false);
   // Nothing is asked when nobody can take it.
   const alone = machine("home", [info()]);
@@ -145,7 +147,7 @@ test("extensions lists every machine and says which one is behind", async () => 
 
 test("the question names what will run and where", () => {
   const q = approvalQuestion(info({ hash: "abcdef1234567890", secrets: ["JIRA_TOKEN"], unsupported: ["rules"] }), ["a", "b"]);
-  assert.match(q, /Approve the extension t for all of covey on a, b \(hash abcdef123456\)/);
+  assert.match(q, /Approve the extension t for all of covey on a, b, at rev \d+/);
   assert.match(q, /JIRA_TOKEN/);
   assert.match(q, /declares rules/);
 });

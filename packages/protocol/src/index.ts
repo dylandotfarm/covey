@@ -2308,6 +2308,13 @@ export interface ApprovalItem extends ItemBase {
   decidedAt: string | null;
   /** Where the daemon sent this request first. Absent: it asks the reader. */
   route?: AskRoute;
+  /**
+   * The rest of what the act does, for a question covey asks itself (#331).
+   * `summary` is then one plain line, and a client folds this under it with
+   * the raw `input`: the reader heard why in the conversation before the
+   * prompt, so the prompt says what and nothing more.
+   */
+  details?: string;
 }
 
 /**
@@ -3843,7 +3850,7 @@ export interface RpcMethods {
      * (#270). When the reader says yes, the answer carries a one-time `token`
      * for that move, which `chat.moveToken` checks and uses.
      */
-    params: { summary: string; command: Command; grantMove?: { to: MachineId } };
+    params: { summary: string; command: Command; grantMove?: { to: MachineId }; details?: string };
     result: { ok: true; token?: string };
   };
   /**

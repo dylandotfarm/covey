@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import { Box, Text } from "ink";
 import { DEFAULT_LOD, type Lod, type TimelineItem } from "@covey/protocol";
-import { noteFold, timelineRows } from "@covey/client";
+import { askTurnLead, noteFold, timelineRows } from "@covey/client";
 import { selectionBounds, type Selection, type ThreadView } from "../store.js";
 import { ItemLines, renderItem, renderChainHead, renderSaidHead, highlightLine, colToIndex, lineText, type Line, type QuestionUi } from "../lines.js";
 import { hyperlinksEnabled, osc8, type LinkContext } from "../links.js";
@@ -93,7 +93,11 @@ export function layoutTranscript(view: ThreadView | null, width: number, toggled
     }
     // A note with words it hides folds too (#160), and one without must not
     // take the click: a row that answers a tap with nothing reads as broken.
-    if (row.item.kind === "tool" || row.item.kind === "thinking" || (row.item.kind === "note" && noteFold(row.item.text).rest)) toggles.set(start, row.item.id);
+    if (row.item.kind === "tool" || row.item.kind === "thinking" || (row.item.kind === "note" && noteFold(row.item.text).rest)
+      || askTurnLead(row.item) !== null) toggles.set(start, row.item.id);
+    // A question covey asks (#331) folds its details, and the fold's mark is on a later row,
+    // so every row of it takes the click, not only the head.
+    if (row.item.kind === "approval" && row.item.toolName === "covey admin") for (let i = start; i < lines.length - 1; i++) toggles.set(i, row.item.id);
   }
   return { lines, itemStarts, toggles, media };
 }
