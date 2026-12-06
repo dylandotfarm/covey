@@ -13,17 +13,18 @@ import { EventBus, JOURNAL_CAP, JOURNAL_KEEP_MS, MAX_CHAIN_DEPTH, draft, type Ac
 import { DEFAULT_RULES, type Rule } from "./rules.js";
 import { eventOf, pullLink } from "./eventsOf.js";
 
-function setup(over: { handlers?: BusOptions<undefined>["handlers"]; rules?: Rule[]; background?: BusOptions<undefined>["background"] } = {}) {
+function setup(over: { handlers?: BusOptions<undefined>["handlers"]; rules?: Rule[]; background?: BusOptions<undefined>["background"]; warn?: () => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "covey-events-"));
   const db = new Db(dir);
   let clock = Date.parse("2026-12-05T10:00:00Z");
   const warnings: string[] = [];
+  const logs: string[] = [];
   const bus = new EventBus<undefined>({
     db, now: () => clock, rules: () => over.rules ?? DEFAULT_RULES, handlers: over.handlers ?? {},
     machine: () => ({ id: "m1", fleet: "work" }), project: () => "github.com/o/r",
-    warn: (_t, text) => warnings.push(text), redact: (_id, v) => v, background: over.background,
+    warn: (_t, text) => { over.warn?.(); warnings.push(text); }, redact: (_id, v) => v, background: over.background, log: (m) => logs.push(m),
   });
-  return { db, bus, warnings, advance: (ms: number) => { clock += ms; }, cleanup: () => { db.sql.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { db, bus, warnings, logs, advance: (ms: number) => { clock += ms; }, cleanup: () => { db.sql.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 const timer = (thread = "t1") => draft("timer.fired", thread, { round: 1, note: "n" });
@@ -226,4 +227,19 @@ test("a background action does not hold emit; it starts after the batch and its 
   await s.bus.idle();
   assert.deepEqual(order, ["note", "start run ./a", "end run ./a", "start run ./b", "end run ./b"]);
   assert.deepEqual(rows(), ["run ./a:done", "note:done", "run ./b:done"], "each result replaced its own row, not the last one");
+});
+
+test("a background action whose failure cannot be recorded goes to the log and never rejects", async (t) => {
+  const s = setup({
+    rules: [{ id: "slow", on: "timer.fired", do: [{ run: ["./a"] }] }] as unknown as Rule[],
+    background: ["run"],
+    handlers: { run: async () => { throw new Error("boom"); } },
+    // As at shutdown: the note about the failure cannot be written either.
+    warn: () => { throw new Error("the database is closed"); },
+  });
+  t.after(s.cleanup);
+  await s.bus.emit([timer()]);
+  await s.bus.idle();
+  assert.equal(s.logs.length, 1);
+  assert.match(s.logs[0]!, /could not record its result: the database is closed/);
 });

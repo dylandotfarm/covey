@@ -323,7 +323,12 @@ export class EventBus<S = undefined> {
    * background handler emits any.
    */
   private later(c: Run<S>, go: () => Promise<void>): void {
-    const tail = (c.tail ?? new Promise<void>((r) => setImmediate(r))).then(go);
+    // Nothing waits for this promise, so it must never reject: an unhandled
+    // rejection stops the daemon. A journal write that fails, as at shutdown
+    // with the database closed, goes to the log.
+    const tail = (c.tail ?? new Promise<void>((r) => setImmediate(r))).then(go).catch((e: unknown) => {
+      this.o.log?.(`events: a background action of batch ${c.batchId} could not record its result: ${e instanceof Error ? e.message : String(e)}`);
+    });
     c.tail = tail;
     this.pending.add(tail);
     void tail.finally(() => this.pending.delete(tail));
