@@ -285,6 +285,36 @@ export interface DecisionSettings {
   threshold?: number;
 }
 
+/**
+ * One question for the decision model (#313). The three kinds are the ones the
+ * decision APIs take: `noul` is a chance from 0 to 1 that the answer is yes,
+ * `choice` is one key of `criteria`, and `score` is a place on the ordered
+ * list `criteria`, as a number from 0 (the first) to 1 (the last).
+ */
+export type DecisionQuestion =
+  | { type: "noul"; instructions: string; criteria?: { true: string; false: string } }
+  | { type: "choice"; instructions: string; criteria: Record<string, string> }
+  | { type: "score"; instructions: string; criteria: string[] };
+
+/**
+ * One answer, as covey read it against the threshold. `p` is the probability
+ * of the answer covey reads, and `null` when the host gave none; `sure` is
+ * `p >= threshold`, and true when `p` is `null`, because a host that says
+ * nothing is taken at its word.
+ */
+export type DecisionAnswer =
+  | { type: "noul"; noul: number; p: number; sure: boolean }
+  | { type: "choice"; choice: string; p: number | null; sure: boolean; probabilities?: Record<string, number> }
+  | { type: "score"; score: number; level: string; p: number | null; sure: boolean; probabilities?: Record<string, number> };
+
+/** What `decision.ask` (`covey decide`) gives back. */
+export interface DecisionReport {
+  /** The model the machine named. */
+  model: string;
+  threshold: number;
+  answers: Record<string, DecisionAnswer>;
+}
+
 /** A change to the decision model. `threshold: null` clears the field, so the default applies. */
 export type DecisionPatch = Partial<Omit<DecisionSettings, "threshold">> & { threshold?: number | null };
 
@@ -3797,6 +3827,13 @@ export interface RpcMethods {
    * `covey rule test` (#251, step 4): which rules match one event and which
    * actions would run. It runs nothing.
    */
+  /**
+   * `covey decide` (#313): ask the machine's decision model typed questions
+   * about a state. The daemon holds the key and calls the host; the caller
+   * gets the answers and never the key. The socket is the gate, as for
+   * `events.list`. `threadId` names the project whose secret may hold the key.
+   */
+  "decision.ask": { params: { threadId?: string; state: unknown; questions: Record<string, DecisionQuestion> }; result: DecisionReport };
   "rule.test": { params: { threadId: string; event: { kind: string; data?: Record<string, unknown> } }; result: RuleTestReport };
   "forge.test": { params: { threadId: string; verb?: string; args?: Record<string, unknown>; pr?: number; issue?: number; branch?: string }; result: ForgeTestReport };
   /**
