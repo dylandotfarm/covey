@@ -204,3 +204,9 @@ test("moving the caret up or down keeps the screen column over wide characters (
   const down = moveVisualRow({ value, caret: 2 }, lines, 1);
   assert.equal(down, lines[1]!.start + 4, "after two wide characters is column 4");
 });
+
+test("a column inside a cluster moves back to the start of that cluster (#24)", () => {
+  const lines = wrapEditorLines(`a${E_ACUTE}b`, 20);
+  assert.equal(visualToCaret(lines, 0, 2), 1, "the offset between e and its accent goes to the start of the é");
+  assert.equal(visualToCaret(lines, 0, 3), 3);
+});

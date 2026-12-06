@@ -195,7 +195,12 @@ export function visualToCaret(lines: VisualLine[], row: number, col: number): nu
   if (lines.length === 0) return 0;
   const line = lines[Math.max(0, Math.min(row, lines.length - 1))]!;
   const at = Math.max(0, Math.min(col, line.text.length));
-  return line.start + cutTo(line.text, width(line.text.slice(0, at))).length;
+  let start = 0;
+  for (const g of graphemes(line.text)) {
+    if (start + g.length > at) break;
+    start += g.length;
+  }
+  return line.start + start;
 }
 
 // ---------------------------------------------------------------------------

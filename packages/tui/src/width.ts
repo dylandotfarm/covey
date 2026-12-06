@@ -86,12 +86,17 @@ const RUN = /[\x20-\x7e]?[^\x20-\x7e]+/g;
  *  is the slowest part of a measure. Bounded like `cache`. */
 const runs = new Map<string, number>();
 
+/** A run longer than this is not kept. A line of CJK text is one run, and
+ *  8192 of those would hold megabytes for a key that seldom repeats. */
+const RUN_CACHE_MAX_LENGTH = 64;
+
 function runWidth(r: string): number {
   let w = runs.get(r);
   if (w !== undefined) return w;
   w = 0;
   if (!JOINS.test(r)) for (const ch of r) w += clusterWidth(ch);
   else for (const { segment } of segmenter.segment(r)) w += clusterWidth(segment);
+  if (r.length > RUN_CACHE_MAX_LENGTH) return w;
   if (runs.size >= CACHE_MAX) runs.clear();
   runs.set(r, w);
   return w;

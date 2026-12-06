@@ -2,6 +2,7 @@ import { questionAnswers, questionAsks, type ApprovalItem, type QuestionItem, ty
 import { actionTarget, askRouteLabel, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
 import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
+import { clusterWidth, cutTo, expandTabs, graphemes, padTo, width } from "./width.js";
 
 /**
  * Pure rendering of timeline items into styled lines. Doing this outside React
@@ -75,7 +76,6 @@ export function withWrap(line: Line, src: Line): Line {
   return line;
 }
 
-import { clusterWidth, cutTo, expandTabs, graphemes, padTo, width } from "./width.js";
 export { width, clusterWidth, graphemes, cutTo, padTo, padStartTo, expandTabs, TAB_STOP } from "./width.js";
 
 /**
