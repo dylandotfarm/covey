@@ -19,6 +19,10 @@
   hold no DOM and node tests them; `render.ts` and `main.ts` are DOM and are checked by `tsc` only,
   so try a change against a real daemon in a browser. `packages/daemon/test/web.test.ts`
   fetches every module the page names.
+  The page has two layouts (#342). Below `WIDE_MIN_PX` (900 px) it is the phone layout,
+  one screen at a time. From 900 px the list is a sidebar and the main pane is beside it.
+  `layoutOf` in `state.ts` decides which screens show, and `main.ts` sets `State.wide` from
+  `matchMedia`. A change to one layout must leave the other as it was, so try both widths.
 - `pnpm run setup` (`scripts/setup.mjs`) is the one-machine install: it installs, builds, and
   links `bin/covey` into a directory on the PATH. The launcher follows its own symlink back
   to the checkout, so a linked `covey` always runs that checkout — keep it that way.

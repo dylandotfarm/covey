@@ -14,8 +14,8 @@ import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, isSending, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
-import type { ChainRow, LinkForm, LiveAction, TimelineRow } from "@covey/client";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, isSending, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, layoutOf, type Layout, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import type { ChainRow, LinkForm, LiveAction, PanelBox, TimelineRow } from "@covey/client";
 
 export interface Actions {
   openThread(machine: string, threadId: string): void;
@@ -25,6 +25,10 @@ export interface Actions {
    */
   openChat(machine?: string): void;
   back(): void;
+  /** Close the thread in the main pane of the wide layout (#342). The list stays. */
+  closeThread(): void;
+  /** Open the thread above (`-1`) or below (`1`) the open one in the list (#342). */
+  stepThread(step: -1 | 1): void;
   send(text: string): void;
   interrupt(): void;
   respondApproval(item: ApprovalItem, behavior: "allow" | "deny", always: boolean): void;
@@ -178,6 +182,16 @@ export class Renderer {
   private sheetPanel: HTMLElement;
   /** What the panel was built from, so a paint mid-turn leaves the sheet alone. */
   private shownSheet: string | null = null;
+  /**
+   * The main pane of the wide layout when it holds no thread and no item
+   * (#342): the settings page, or the summary panels. The renderer builds it
+   * again on each paint, as it does the list, because it holds no input.
+   */
+  private aside: HTMLElement;
+  /** The HTML of the list the page holds, so a paint that changed nothing leaves it alone. */
+  private shownList: string | null = null;
+  /** The state of the last paint, for the keys the window listens to. */
+  private last: State | null = null;
 
   /**
    * `token` is the one the page holds for a LAN address, so the media route
@@ -217,17 +231,14 @@ export class Renderer {
     this.sheetPanel = h("div", { class: "sheet-panel", role: "dialog", "aria-modal": "true" });
     // A tap on the scrim, and only on the scrim, shuts the sheet.
     this.sheet = h("div", { class: "sheet hidden", onclick: (ev) => { if (ev.target === this.sheet) this.a.closeSheet(); } }, this.sheetPanel);
-    root.append(this.banner, this.list, this.threadScreen, this.itemScreen, this.lightbox, this.sheet);
+    this.aside = h("main", { class: "aside hidden" });
+    root.append(this.banner, this.list, this.threadScreen, this.itemScreen, this.aside, this.lightbox, this.sheet);
     // A `#N` anywhere in the transcript, or in an item's own text, opens that
     // item, and an inline image opens full size. One listener per surface;
     // the anchor carries only the number, the image its own source.
     this.timeline.addEventListener("click", (ev) => this.refClick(ev));
     this.itemBody.addEventListener("click", (ev) => this.refClick(ev));
-    addEventListener("keydown", (ev) => {
-      if (ev.key !== "Escape") return;
-      if (!this.lightbox.classList.contains("hidden")) { this.a.closeMedia(); return; }
-      if (!this.sheet.classList.contains("hidden")) this.a.closeSheet();
-    });
+    addEventListener("keydown", (ev) => this.windowKey(ev));
 
     this.timeline.addEventListener("scroll", () => {
       const t = this.timeline;
@@ -473,7 +484,32 @@ export class Renderer {
     c.style.height = `${Math.min(c.scrollHeight, window.innerHeight * 0.4)}px`;
   }
 
+  /**
+   * The keys of the whole window. Escape closes the top layer: the picture,
+   * then the sheet. In the wide layout it then closes the settings page or the
+   * open thread, but only when the composer is empty, so the key never takes
+   * away text that the reader typed. Alt+up and alt+down go to the thread
+   * above and below in the list (#342).
+   */
+  private windowKey(ev: KeyboardEvent) {
+    const s = this.last;
+    if (ev.key === "Escape") {
+      if (!this.lightbox.classList.contains("hidden")) { this.a.closeMedia(); return; }
+      if (!this.sheet.classList.contains("hidden")) { this.a.closeSheet(); return; }
+      // The composer's own escape (the `/` popover) already took this key.
+      if (ev.defaultPrevented || !s?.wide || s.item) return;
+      if (s.showAddresses) { this.a.toggleAddresses(); return; }
+      if (s.view && this.composer.value === "") this.a.closeThread();
+      return;
+    }
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown") && s?.wide) {
+      ev.preventDefault();
+      this.a.stepThread(ev.key === "ArrowUp" ? -1 : 1);
+    }
+  }
+
   paint(s: State) {
+    this.last = s;
     this.paintBanner(s);
     // The sheet sits over every screen, so it is painted before the one under
     // it is chosen and it survives a move between them.
@@ -483,12 +519,41 @@ export class Renderer {
     // arrived. A thread that is no longer on screen loses its skeleton, so a
     // return to it starts clean.
     this.paintLightbox(s.media);
-    this.itemScreen.classList.toggle("hidden", !s.item);
+    // `layoutOf` decides which screens are on the page, and node tests it:
+    // narrow is one screen, wide is the list beside the main pane (#342).
+    const layout = layoutOf(s);
+    this.root.classList.toggle("wide", s.wide);
+    this.list.classList.toggle("hidden", !layout.list);
+    this.itemScreen.classList.toggle("hidden", layout.main !== "item");
+    this.threadScreen.classList.toggle("hidden", layout.main !== "thread");
+    this.aside.classList.toggle("hidden", layout.main !== "settings" && layout.main !== "summary");
     if (!s.view) { this.shownThread = null; this.commands = null; }
-    if (s.item) { this.list.classList.add("hidden"); this.threadScreen.classList.add("hidden"); this.paintItem(s, s.item); return; }
+    if (layout.list) this.paintList(s, layout);
+    if (layout.main === "item") { this.paintItem(s, s.item!); return; }
     this.shownItem = null;
-    if (s.view) { this.list.classList.add("hidden"); this.threadScreen.classList.remove("hidden"); this.paintThread(s, s.view); }
-    else { this.threadScreen.classList.add("hidden"); this.list.classList.remove("hidden"); this.paintList(s); }
+    if (layout.main === "thread") this.paintThread(s, s.view!);
+    else if (layout.main === "settings" || layout.main === "summary") this.paintAside(s, layout.main);
+  }
+
+  /**
+   * The main pane of the wide layout with no thread in it (#342): the settings
+   * page, or the panels with `place: "summary"` and one line of help. The page
+   * has no summary pane of its own, so this pane is it.
+   */
+  private paintAside(s: State, kind: "settings" | "summary") {
+    clear(this.aside);
+    if (kind === "settings") {
+      this.aside.append(
+        h("header", { class: "thread-header" },
+          h("div", { class: "text" }, h("div", { class: "title" }, "Settings")),
+          h("button", { class: "close-pane", type: "button", "aria-label": "Close the settings", onclick: () => this.a.toggleAddresses() }, "✕")),
+        h("div", { class: "aside-body" }, this.settingsPanel(s, false)));
+      return;
+    }
+    const body = h("div", { class: "aside-body" });
+    for (const b of panelBoxes(panelsOf(s), "summary")) body.append(panelNode(b));
+    body.append(h("p", { class: "aside-help" }, "Choose a thread, or press the covey title to talk to covey."));
+    this.aside.append(body);
   }
 
   /**
@@ -549,27 +614,56 @@ export class Renderer {
     b.textContent = c.text;
   }
 
-  private paintList(s: State) {
+  /**
+   * Paint the list, but only when what it shows changed.
+   *
+   * The wide layout shows the list beside an open thread, and a streaming
+   * turn paints every frame. A list rebuilt on each frame replaces the row
+   * under the pointer between `pointerdown` and `pointerup`, so the click goes
+   * nowhere, and a sidebar panel loses its scroll (#342). So the list is built
+   * off the page, and the page takes it only when its HTML differs from the
+   * last one built. Each handler reads only what its element's attributes
+   * show (a row's `data-key`, a button's `data-homes`), so equal HTML is an
+   * equal list. The build costs what the phone's list always cost per paint.
+   */
+  private paintList(s: State, layout: Layout) {
+    const next = h("div", {});
+    this.buildList(next, s, layout);
+    const html = next.innerHTML;
+    if (html === this.shownList) return;
+    this.shownList = html;
+    const panels = this.list.querySelector(".side-panels");
+    const panelTop = panels?.scrollTop ?? 0;
     clear(this.list);
+    this.list.append(...next.childNodes);
+    const after = this.list.querySelector(".side-panels");
+    if (after) after.scrollTop = panelTop;
+  }
+
+  private buildList(list: HTMLElement, s: State, layout: Layout) {
     const primary = primaryMachine(s);
     const name = primary?.info?.name ?? location.hostname;
     const others = s.machines.size - 1;
-    this.list.append(h("header", { class: "list-header" },
+    list.append(h("header", { class: "list-header" },
       this.chatTitle(s),
       h("span", { class: "machine" }, name, others > 0 ? ` +${others}` : ""),
       h("button", { class: "settings-btn", type: "button", "aria-label": "Settings", onclick: () => this.a.toggleAddresses() }, "⚙"),
     ));
-    // The panels of extensions (#249), under the header: the page has no summary pane, so both places paint here.
-    for (const b of panelBoxes(panelsOf(s))) this.list.append(panelNode(b));
-    if (s.choosing === CHAT_CHOOSING) this.list.append(this.chatChooser(s));
-    if (s.showAddresses) { this.list.append(this.settingsPanel(s)); return; }
+    // The panels of extensions (#249), under the header. The narrow layout has
+    // no summary pane, so both places paint here; the wide layout puts only
+    // the sidebar's here, in a box of its own height, and the rest in the main pane.
+    const boxes = panelBoxes(panelsOf(s), layout.listPanels);
+    if (s.wide && boxes.length > 0) list.append(h("div", { class: "side-panels" }, ...boxes.map((b) => this.sidePanel(s, b))));
+    else for (const b of boxes) list.append(panelNode(b));
+    if (s.choosing === CHAT_CHOOSING) list.append(this.chatChooser(s));
+    if (layout.listSettings) { list.append(this.settingsPanel(s, true)); return; }
     const rows = projectRows(s);
     if (rows.length === 0) {
       // Which of the two it is — nothing to show, or a machine that did not
       // answer — is `emptyProjects`, shared with the app so both clients say
       // one thing about one state.
       const note = emptyProjects(s);
-      this.list.append(h("p", { class: "empty" }, note.title, note.hint ? h("small", {}, ` ${note.hint}`) : null));
+      list.append(h("p", { class: "empty" }, note.title, note.hint ? h("small", {}, ` ${note.hint}`) : null));
       return;
     }
     const showMachine = s.machines.size > 1;
@@ -582,8 +676,8 @@ export class Renderer {
       const folded = s.folded.has(row.key);
       const count = row.waiting > 0 ? h("span", { class: "count waiting" }, String(row.waiting)) : row.active > 0 ? h("span", { class: "count busy" }, String(row.active)) : null;
       const homes = openHomes(row);
-      this.list.append(h("div", { class: "project" },
-        h("div", { class: "project-row", onclick: () => this.a.toggleFold(row.key) },
+      list.append(h("div", { class: "project" },
+        h("div", { class: "project-row", "data-key": row.key, onclick: () => this.a.toggleFold(row.key) },
           h("span", { class: "chevron" }, folded ? "›" : "⌄"),
           // A row that works from a named branch says which. Two rows of one
           // repository differ only in the base, and the reader has to see
@@ -593,7 +687,7 @@ export class Renderer {
             row.base ? h("small", { class: "base" }, ` · ${row.base}`) : null,
             showMachine && row.homes.length ? h("small", { class: "homes" }, ` ${row.homes.map((x) => x.machineName).join(" · ")}`) : null),
           count,
-          homes.length === 0 ? null : h("button", { class: "new", type: "button", "aria-label": "New thread", onclick: (ev) => {
+          homes.length === 0 ? null : h("button", { class: "new", type: "button", "aria-label": "New thread", "data-homes": homes.map((x) => `${x.machine} ${x.project.id}`).join(" "), onclick: (ev) => {
             ev.stopPropagation();
             if (homes.length === 1) this.a.newThread(homes[0]!.machine, homes[0]!.project.id); else this.a.chooseMachine(row.key);
           } }, "+"),
@@ -604,6 +698,36 @@ export class Renderer {
         ),
       ));
     }
+    if (s.wide) list.append(this.machinesRow(s));
+  }
+
+  /**
+   * A panel in the sidebar of the wide layout. A click on its title folds it
+   * to that title, so the threads get more rows. The list keeps the fold in
+   * its own set, under a key that no project can have.
+   */
+  private sidePanel(s: State, b: PanelBox): HTMLElement {
+    const key = `panel:${b.key}`;
+    const el = panelNode(b);
+    const title = el.querySelector(".panel-title");
+    title?.classList.add("fold");
+    title?.addEventListener("click", () => this.a.toggleFold(key));
+    if (s.folded.has(key)) el.classList.add("folded");
+    return el;
+  }
+
+  /**
+   * The machines, on one row at the foot of the sidebar (#342), each with the
+   * dot of its connection. A click opens that machine's settings sheet.
+   */
+  private machinesRow(s: State): HTMLElement {
+    return h("div", { class: "machines-row" },
+      h("span", { class: "label" }, "machines"),
+      ...[...s.machines.values()].map((m) => h("button", {
+        type: "button", class: `machine conn-${m.conn}`, title: m.conn, "data-machine": m.key,
+        disabled: m.conn !== "connected",
+        onclick: () => this.a.openSheet({ kind: "machine", machine: m.key }),
+      }, h("span", { class: "dot" }), m.name)));
   }
 
   /**
@@ -626,7 +750,7 @@ export class Renderer {
     const keys = target.kind === "choose" ? target.keys : [];
     return h("div", { class: "chooser" },
       h("span", { class: "label" }, "Start the covey chat on"),
-      ...keys.map((key) => h("button", { type: "button", onclick: () => this.a.openChat(key) }, s.machines.get(key)?.name ?? key)),
+      ...keys.map((key) => h("button", { type: "button", "data-machine": key, onclick: () => this.a.openChat(key) }, s.machines.get(key)?.name ?? key)),
     );
   }
 
@@ -634,7 +758,7 @@ export class Renderer {
   private chooser(row: ProjectRow): HTMLElement {
     return h("div", { class: "chooser" },
       h("span", { class: "label" }, "New thread on"),
-      ...openHomes(row).map((x) => h("button", { type: "button", onclick: () => this.a.newThread(x.machine, x.project.id) }, x.machineName)),
+      ...openHomes(row).map((x) => h("button", { type: "button", "data-home": `${x.machine} ${x.project.id}`, onclick: () => this.a.newThread(x.machine, x.project.id) }, x.machineName)),
     );
   }
 
@@ -644,8 +768,8 @@ export class Renderer {
    * another: the browser keeps it per address. One tap on the LAN address
    * from the tailnet page, and the LAN address keeps the token from then on.
    */
-  private settingsPanel(s: State): HTMLElement {
-    const panel = h("div", { class: "settings" }, h("h2", {}, "Settings"));
+  private settingsPanel(s: State, titled: boolean): HTMLElement {
+    const panel = h("div", { class: "settings" }, titled ? h("h2", {}, "Settings") : null);
     panel.append(h("h3", {}, "Detail"), this.lodPanel(s), this.hiddenRow(s));
     panel.append(h("h3", {}, "Machines"));
     for (const m of s.machines.values()) panel.append(this.machineCard(s, m));
@@ -716,7 +840,7 @@ export class Renderer {
     const bind = m.info?.settings?.bind;
     const web = m.info?.settings?.webEnabled ? "web server on" : "web server off";
     const progress = updateLabel(m.update);
-    return h("div", { class: `machine-card conn-${m.conn}` },
+    return h("div", { class: `machine-card conn-${m.conn}`, "data-machine": m.key },
       h("div", { class: "head" },
         h("span", { class: "name" }, m.name),
         // "peer" and not "fleet": this says the primary named the machine,
@@ -755,7 +879,8 @@ export class Renderer {
     const t = ref.thread;
     const key = `${ref.machine}:${t.id}`;
     const tone = threadTone(t);
-    const front = h("div", { class: `thread-row tone-${tone}`, onclick: () => {
+    const open = isOpenThread(this.last, ref.machine, t.id);
+    const front = h("div", { class: `thread-row tone-${tone}${open ? " open" : ""}`, "data-key": key, onclick: () => {
       if (this.suppressClick) { this.suppressClick = false; return; }
       if (this.swiped) { this.closeSwipe(); return; }
       this.a.openThread(ref.machine, t.id);
@@ -868,6 +993,9 @@ export class Renderer {
         held = true;
         // The drag is over: a finger that now moves must not slide the row.
         pointer = null;
+        // A row that a paint took off the page never saw its `pointerup`, so
+        // this timer outlived the press. It is not a hold (#342).
+        if (!front.isConnected) return;
         navigator.vibrate?.(8);
         hold();
       }, HOLD_MS);
@@ -928,6 +1056,9 @@ export class Renderer {
       // The settings of this conversation (#117): the model it runs, the mode
       // it runs in, and the two things a reader does to a conversation itself.
       h("button", { class: "opts", type: "button", "aria-label": "Conversation settings", disabled: !t, onclick: () => this.a.openSheet({ kind: "thread", machine: v.machine, threadId: v.threadId }) }, "⋮"),
+      // The wide layout keeps the list on the screen, so it closes the thread
+      // rather than go back to the list (#342). `app.css` shows one of the two.
+      h("button", { class: "close-pane", type: "button", "aria-label": "Close the thread", onclick: () => this.a.closeThread() }, "✕"),
     );
     this.refScope = () => (t ? { machine: v.machine, projectId: t.projectId } : null);
     this.markdown.references = viewReferences(s, v);
@@ -1171,6 +1302,11 @@ export class Renderer {
     }
     return out;
   }
+}
+
+/** The thread is the one in the main pane of the wide layout. */
+function isOpenThread(s: State | null, machine: string, threadId: string): boolean {
+  return !!s?.wide && s.view?.machine === machine && s.view.threadId === threadId;
 }
 
 /** Plain text with each `#N` as an anchor the surface's click listener takes (#108), and each `!N` as an address (#282). */
