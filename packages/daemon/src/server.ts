@@ -416,10 +416,10 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         // Every connection here passed `authenticate`, so it may hold the
         // token: a tailnet peer is the owner, and the others already have it.
         return { token: o.config.token, addresses: webAddresses({ port: o.config.port, bind: o.config.bind, tailnetName: tailnet?.dnsName, tailnetIps: tailnet?.ips }), peers: readPeers() };
-      case "machine.update":
-        return o.updater.start({ restart: p.restart });
-      case "machine.buildApp":
-        return o.builder.start();
+      // The one command a daemon sends a daemon (#306), gated by `authenticate` alone. `relayIn` writes the turn's text.
+      case "ask.relay": return engine.relayIn(p);
+      case "machine.update": return o.updater.start({ restart: p.restart });
+      case "machine.buildApp": return o.builder.start();
       case "machine.setClaude":
         return setClaude(engine, p.path);
       case "machine.updateClaude":

@@ -1229,6 +1229,16 @@ export interface ThreadOrigin {
    * inside a covey thread reads its own id from `COVEY_THREAD_ID`.
    */
   parentThreadId?: ThreadId;
+  /**
+   * The thread that started this one, on *another* machine of the fleet
+   * (#306). The covey chat sets it when it makes a thread with `covey admin
+   * --on`. The daemon keeps it only when `machineId` is a peer it knows and
+   * not itself, so a pointer it cannot use never exists. The sidebar does not
+   * read it: it nests only by `parentThreadId`. A request of this thread goes
+   * to that supervisor through `ask.relay`, which the daemon of this thread
+   * sends to the daemon of the supervisor.
+   */
+  remoteParent?: { machineId: MachineId; threadId: ThreadId };
 }
 
 export type TitleSource = "user" | "auto" | "creator";
@@ -2295,7 +2305,54 @@ export interface AskRoute {
   reason?: string;
   /** When covey sent the supervisor its one reminder, ISO 8601. */
   remindedAt?: string;
+  /**
+   * The supervisor's machine, when it is not this one (#306). Absent for a
+   * supervisor on this daemon. `machineName` is that machine's name, for the
+   * route line.
+   */
+  machineId?: MachineId;
+  machineName?: string;
+  /**
+   * When the supervisor's daemon took the request, ISO 8601. Only a remote
+   * route has it. Until it is set, the daemon of this thread tries again on
+   * each watch tick, and the reminder clock starts here and not at `at`.
+   */
+  deliveredAt?: string;
+  /**
+   * Why the last try to reach the supervisor's machine failed, while the
+   * request is not delivered. One sentence. A machine that is away is the
+   * ordinary case, so the request waits and is never moved to the reader for it.
+   */
+  away?: string;
 }
+
+/**
+ * `ask.relay` (#306): the daemon of a spawned thread puts its request in the
+ * supervisor's thread on another machine of the fleet. It is the one command
+ * that a daemon sends to a daemon. The receiving daemon writes the turn text
+ * itself from these fields, so the sender cannot write words of its own into
+ * a turn that covey marks as covey's.
+ *  - `ask`: the request, as the first `covey ask:` turn.
+ *  - `remind`: the one reminder. Refused with `busy` while the supervisor works.
+ *  - `escalated`: the request now waits on the reader.
+ */
+export interface AskRelay {
+  kind: "ask" | "remind" | "escalated";
+  /** The supervisor, a thread on the receiving machine. */
+  to: ThreadId;
+  /** The thread that asked, on the sending machine. */
+  from: { machineId: MachineId; machineName: string; threadId: ThreadId; title: string };
+  item: ApprovalItem | QuestionItem;
+  /** For `escalated`: why the reader holds it now. */
+  reason?: string;
+}
+
+/** What the supervisor's daemon answers to `ask.relay`. */
+export type AskRelayAnswer =
+  | { delivered: true }
+  | { busy: true }
+  /** The supervisor is archived, moved or deleted. One sentence. */
+  | { gone: string };
 
 /** One question inside an `AskUserQuestion` call. */
 export interface QuestionAsk {
@@ -3944,6 +4001,8 @@ export interface RpcMethods {
   "machine.source": { params: Record<string, never>; result: MachineSource };
   /** The token and the addresses of this daemon, for a client that has one address and wants the others. */
   "machine.access": { params: Record<string, never>; result: MachineAccess };
+  /** A daemon puts a spawned thread's request in its supervisor's thread on this machine (#306). */
+  "ask.relay": { params: AskRelay; result: AskRelayAnswer };
   /**
    * Pull, reinstall if the lockfile moved, rebuild, and (unless `restart` is
    * false) restart the daemon. Returns as soon as the run starts; progress

@@ -255,6 +255,139 @@ test("a routed request that no session holds after a restart expires, and is nev
   } finally { await h.cleanup(); }
 });
 
+// ---- a supervisor on another machine (#306) --------------------------------
+
+test("a question reaches a supervisor on another machine, and the turn says --on", async () => {
+  const h = setupRemote();
+  try {
+    await h.askFromMember();
+    await h.settle();
+    const item = h.pendingItem();
+    assert.equal(item.route?.state, "supervisor");
+    assert.equal(item.route?.machineId, "m1");
+    assert.equal(item.route?.machineName, "dylan");
+    assert.ok(item.route?.deliveredAt, "the supervisor's machine took it");
+    const m = h.memberDb.getThread("mem")!;
+    assert.equal(threadNeedsPerson(m), false, "the row of the member is quiet");
+    const said = h.supTurns();
+    assert.equal(said.length, 1);
+    assert.match(said[0]!, /^covey ask: thread mem "thread mem" on box, which you spawned/);
+    assert.match(said[0]!, /covey answer --on box mem /);
+  } finally { await h.cleanup(); }
+});
+
+test("the remote supervisor answers, and no other thread may", async () => {
+  const h = setupRemote();
+  try {
+    await h.askFromMember();
+    const requestId = h.pendingItem().requestId;
+    const cmd = { type: "question.respond" as const, threadId: "mem", requestId, answer: "branch", answers: ["branch"] };
+    await assert.rejects(h.member.dispatch({ commandId: randomUUID(), ...cmd }, "covey-loop", "stranger"), /only the thread that spawned/);
+    await h.member.dispatch({ commandId: randomUUID(), ...cmd }, "covey-loop", "sup");
+    await h.settle();
+    assert.deepEqual(h.given(), { "Which way should the fix land?": "branch" });
+  } finally { await h.cleanup(); }
+});
+
+test("a supervisor's machine that is asleep holds the request, and the next tick after it wakes delivers it", async () => {
+  const h = setupRemote({ up: false });
+  try {
+    await h.askFromMember();
+    await h.settle();
+    let item = h.pendingItem();
+    assert.equal(item.route?.state, "supervisor", "an away machine never moves the request to the reader");
+    assert.equal(item.route?.deliveredAt, undefined);
+    assert.equal(item.route?.away, "no answer in 10s");
+    assert.equal(h.memberDb.getThread("mem")!.pendingApprovals, 0, "and the row stays quiet");
+    h.member.fireRoutes();
+    await h.settle();
+    assert.equal(h.supTurns().length, 0);
+    assert.equal(h.pendingItem().route?.state, "supervisor");
+    h.wake();
+    h.member.fireRoutes();
+    await h.settle();
+    item = h.pendingItem();
+    assert.ok(item.route?.deliveredAt);
+    assert.equal(item.route?.away, undefined);
+    assert.equal(h.supTurns().length, 1);
+    h.member.fireRoutes();
+    await h.settle();
+    assert.equal(h.supTurns().length, 1, "a delivered request is not sent again");
+  } finally { await h.cleanup(); }
+});
+
+test("a remote supervisor that is archived sends the request to the reader", async () => {
+  const h = setupRemote({ supArchived: true });
+  try {
+    await h.askFromMember();
+    await h.settle();
+    const item = h.pendingItem();
+    assert.equal(item.route?.state, "escalated");
+    assert.match(item.route?.reason ?? "", /archived/);
+    assert.equal(h.memberDb.getThread("mem")!.pendingApprovals, 1, "the reader holds it now");
+    assert.equal(h.supTurns().length, 0);
+  } finally { await h.cleanup(); }
+});
+
+test("a supervisor's machine that leaves the peer list escalates the request", async () => {
+  const h = setupRemote({ up: false });
+  try {
+    await h.askFromMember();
+    await h.settle();
+    h.forget();
+    h.member.fireRoutes();
+    const item = h.pendingItem();
+    assert.equal(item.route?.state, "escalated");
+    assert.match(item.route?.reason ?? "", /no longer in this machine's list/);
+  } finally { await h.cleanup(); }
+});
+
+test("the remote reminder starts from the delivery and goes once", async () => {
+  const h = setupRemote();
+  try {
+    await h.askFromMember();
+    await h.settle();
+    const item = h.pendingItem();
+    assert.equal(routeNeedsReminder({ ...item.route!, deliveredAt: undefined, at: "2020-01-01T00:00:00Z" }, Date.now()), false, "not before the machine took it");
+    h.memberDb.putItem({ ...item, route: { ...item.route!, deliveredAt: new Date(Date.now() - ROUTE_REMIND_MS - 1000).toISOString() } } as QuestionItem);
+    h.member.fireRoutes();
+    await h.settle();
+    const turns = h.supTurns();
+    assert.equal(turns.length, 2);
+    assert.match(turns[1]!, /still waits for your answer/);
+    assert.match(turns[1]!, /covey answer --on box/);
+    assert.ok(h.pendingItem().route?.remindedAt);
+    h.member.fireRoutes();
+    await h.settle();
+    assert.equal(h.supTurns().length, 2, "one reminder only");
+  } finally { await h.cleanup(); }
+});
+
+test("ask.relay makes one turn for one request, however often it is sent", async () => {
+  const h = setupRemote();
+  try {
+    const item = { id: "req:r1", kind: "question", requestId: "r1", ...QUESTION, status: "pending", threadId: "mem" } as unknown as QuestionItem;
+    const p = { kind: "ask" as const, to: "sup", from: { machineId: "m2", machineName: "box", threadId: "mem", title: "t" }, item };
+    assert.deepEqual(h.sup.relayIn(p), { delivered: true });
+    assert.deepEqual(h.sup.relayIn(p), { delivered: true });
+    await h.settle();
+    assert.equal(h.supTurns().length, 1);
+    assert.deepEqual(h.sup.relayIn({ ...p, to: "nobody" }), { gone: "its supervisor was deleted" });
+    assert.throws(() => h.sup.relayIn({ ...p, kind: "other" } as never), /ask.relay needs/);
+  } finally { await h.cleanup(); }
+});
+
+test("a remote parent is kept only for a peer this daemon knows, and never for itself", async () => {
+  const h = setupRemote();
+  try {
+    const known = (r: unknown) => (h.member as unknown as { knownPeerParent(r: unknown): unknown }).knownPeerParent(r);
+    assert.deepEqual(known({ machineId: "m1", threadId: "sup" }), { machineId: "m1", threadId: "sup" });
+    assert.equal(known({ machineId: "m9", threadId: "sup" }), undefined, "a machine not in the peer list");
+    assert.equal(known({ machineId: "m2", threadId: "sup" }), undefined, "this machine itself");
+    assert.equal(known({ machineId: "m1", threadId: "" }), undefined);
+  } finally { await h.cleanup(); }
+});
+
 // ---------------------------------------------------------------------------
 
 function setup(o: { memberParent?: string | undefined; supArchived?: boolean } = {}) {
@@ -289,6 +422,59 @@ function setup(o: { memberParent?: string | undefined; supArchived?: boolean } =
     given: () => result,
     async settle() { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5)); },
     async cleanup() { engine.shutdown(); rmSync(dir, { recursive: true, force: true }); },
+  };
+}
+
+/**
+ * Two daemons: `sup` on dylan (m1), and the member `mem` on box (m2), whose
+ * `remoteParent` names `sup`. The relay calls the supervisor's engine in
+ * place of a socket; `up: false` is a laptop that sleeps.
+ */
+function setupRemote(o: { up?: boolean; supArchived?: boolean } = {}) {
+  let up = o.up ?? true;
+  let peers = [{ name: "dylan", url: "ws://dylan:3790", machineId: "m1" }];
+  const supDir = mkdtempSync(join(tmpdir(), "covey-route-sup-"));
+  const memDir = mkdtempSync(join(tmpdir(), "covey-route-mem-"));
+  const supDb = new Db(supDir);
+  const memberDb = new Db(memDir);
+  for (const [db, dir] of [[supDb, supDir], [memberDb, memDir]] as const) {
+    db.putProject({ id: "p1", title: "p", workspaceRoot: dir, repositoryIdentity: null, defaultModel: null, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" } as Project);
+  }
+  const sup = thread("sup", supDir);
+  if (o.supArchived) sup.archivedAt = "2026-01-02T00:00:00Z";
+  supDb.putThread(sup);
+  memberDb.putThread({ ...thread("mem", memDir), origin: { by: "user", remoteParent: { machineId: "m1", threadId: "sup" } } });
+  let result: Record<string, string> | null = null;
+  const supEngine = new Engine(supDb, { ...MACHINE(), machineId: "m1", name: "dylan" }, { spawn: ({ prompt, options }) => fakeCli(prompt, options, async () => {}) });
+  const member = new Engine(memberDb, { ...MACHINE(), machineId: "m2", name: "box" }, {
+    peers: () => peers,
+    relay: async (_id, p) => { if (!up) throw new Error("no answer in 10s"); return supEngine.relayIn(p); },
+    spawn: ({ prompt, options }) => fakeCli(prompt, options, async (opts) => {
+      const r = (await opts.canUseTool!("AskUserQuestion", QUESTION as never, { signal: new AbortController().signal, toolUseID: "tu1" } as never)) as { behavior: string; updatedInput?: { answers?: Record<string, string> } };
+      result = r.behavior === "allow" ? (r.updatedInput?.answers ?? {}) : {};
+    }),
+  });
+  const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5)); };
+  return {
+    sup: supEngine, member, memberDb, settle,
+    wake() { up = true; },
+    forget() { peers = []; },
+    async askFromMember() {
+      void member.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: "mem", turnId: randomUUID(), text: "ASK" });
+      for (let i = 0; i < 200 && !memberDb.listItems("mem", 50).items.some((x) => x.kind === "question"); i++) await new Promise((r) => setTimeout(r, 5));
+      await new Promise((r) => setTimeout(r, 30));
+    },
+    pendingItem(): QuestionItem {
+      return memberDb.listItems("mem", 50).items.find((x) => x.kind === "question") as QuestionItem;
+    },
+    supTurns(): string[] {
+      return supDb.listItems("sup", 50).items.filter((i) => i.kind === "user" && i.system && /^covey ask:/.test(i.text)).map((i) => (i as { text: string }).text);
+    },
+    given: () => result,
+    async cleanup() {
+      member.shutdown(); supEngine.shutdown();
+      rmSync(supDir, { recursive: true, force: true }); rmSync(memDir, { recursive: true, force: true });
+    },
   };
 }
 
