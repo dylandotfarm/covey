@@ -100,7 +100,13 @@ test("a reader opens a shell in the thread's worktree, and it is the thread's ow
       // An interrupt stops the command and leaves the shell standing.
       await c.call("terminal.input", { terminalId, data: "echo going; sleep 30\n" });
       await c.until(() => c.output.includes("going"));
-      await c.call("terminal.signal", { terminalId, signal: "int" });
+      // "going" can arrive before `sleep` starts, and an interrupt between the
+      // two stops nothing: the shell's trap takes it and the sleep then runs.
+      // So send it again until the command ends.
+      for (let i = 0; i < 20 && c.ran.length < 3; i++) {
+        await c.call("terminal.signal", { terminalId, signal: "int" });
+        await c.until(() => c.ran.length === 3, 1_000).catch(() => {});
+      }
       await c.until(() => c.ran.length === 3);
       assert.equal(c.ran[2]!.exitCode, 130);
       await c.call("terminal.input", { terminalId, data: "echo alive\n" });
