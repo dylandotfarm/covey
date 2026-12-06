@@ -78,7 +78,7 @@ async function composer(draft: string, atts: TaggedAttachment[]) {
   });
   const read = () => state.drafts.get("t") ?? "";
   await until(() => read() === draft);
-  return { stdin, draft: read, unmount: () => ink.unmount() };
+  return { stdin, stdout, draft: read, unmount: () => ink.unmount() };
 }
 
 const att = (name: string, tag: string): TaggedAttachment =>
@@ -124,5 +124,21 @@ test("one chip of a directory drop takes every file of it", async () => {
     c.stdin.type(BACKSPACE);
     await until(() => c.draft() === "look at");
     assert.equal(c.draft(), "look at", "the two files shared one chip, so one key took both");
+  } finally { c.unmount(); }
+});
+
+const FAMILY = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+
+test("one backspace takes a whole emoji, and the caret paints it whole (#24)", async () => {
+  const c = await composer(`a${FAMILY}`, []);
+  try {
+    c.stdin.type("\x1b[D");              // left: the caret goes before the whole family
+    await settle();
+    assert.ok(c.stdout.lastFrame.includes(FAMILY), "the caret cell holds every code point of the family");
+    c.stdin.type("\x1b[C");              // right: and back after it, in one key
+    await settle();
+    c.stdin.type(BACKSPACE);
+    await until(() => c.draft() === "a");
+    assert.equal(c.draft(), "a", "no half of a surrogate pair and no lone joiner is left behind");
   } finally { c.unmount(); }
 });

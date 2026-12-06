@@ -2,6 +2,7 @@ import { questionAnswers, questionAsks, type ApprovalItem, type QuestionItem, ty
 import { actionTarget, askRouteLabel, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
 import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
+import { clusterWidth, cutTo, expandTabs, graphemes, padTo, width } from "./width.js";
 
 /**
  * Pure rendering of timeline items into styled lines. Doing this outside React
@@ -75,14 +76,23 @@ export function withWrap(line: Line, src: Line): Line {
   return line;
 }
 
-export function width(s: string): number {
-  // cheap approximation: count code points, wide CJK/emoji as 2
-  let w = 0;
-  for (const ch of s) {
-    const cp = ch.codePointAt(0)!;
-    w += cp > 0x1100 && (cp <= 0x115f || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff)) ? 2 : 1;
-  }
-  return w;
+export { width, clusterWidth, graphemes, cutTo, padTo, padStartTo, expandTabs, TAB_STOP } from "./width.js";
+
+/**
+ * Each span of one line of content with its tabs expanded, counted from the
+ * start of the line. A tab must not reach the terminal: its width depends on
+ * the column it starts at, which `width()` cannot know, and a terminal paints
+ * it out to a stop of eight (#24). Spans with no tab come back as they are.
+ */
+function expandSpanTabs(spans: Span[]): Span[] {
+  if (!spans.some((sp) => sp.text.includes("\t"))) return spans;
+  let col = 0;
+  return spans.map((sp) => {
+    const text = expandTabs(sp.text, col);
+    const nl = text.lastIndexOf("\n");
+    col = nl < 0 ? col + width(text) : width(text.slice(nl + 1));
+    return text === sp.text ? sp : { ...sp, text };
+  });
 }
 
 /**
@@ -101,11 +111,14 @@ export function width(s: string): number {
  * puts its body.
  */
 export function wrapSpans(spans: Span[], w: number, links?: LinkContext, hang = 0): Line[] {
+  spans = expandSpanTabs(spans);
   if (links) spans = linkSpans(spans, links);
   const lines: Line[] = [];
   let cur: Line = [];
   let curW = 0;
-  const push = (sp: Span) => { cur.push(sp); curW += width(sp.text); };
+  /** `sw` is the span's width when the caller measured it already: the wrap
+   *  measures every token, and a second measure of it was a third of the cost. */
+  const push = (sp: Span, sw = width(sp.text)) => { cur.push(sp); curW += sw; };
   /** The room this row has: the first keeps `w`, the rest pay for the indent. */
   const room = () => (hang && lines.length > 0 ? Math.max(1, w - hang) : w);
   /** `how` says why this row ends, so a copy can put back what the wrap took
@@ -116,22 +129,28 @@ export function wrapSpans(spans: Span[], w: number, links?: LinkContext, hang = 
     lines.push(cur); cur = []; curW = 0;
   };
   /** Cut a token that is wider than the room, filling this row and the next. */
+  /** It cuts between grapheme clusters, so an accent never leaves its
+   *  letter and an emoji is never cut in half (#24). A cluster wider than a
+   *  whole row still goes on a row of its own rather than stall the loop. */
   const hardBreak = (sp: Span, tok: string) => {
-    let rest = tok;
-    while (width(rest) > 0) {
-      if (room() - curW <= 0) flush("char");
-      let take = "";
-      for (const ch of rest) { if (width(take + ch) > (room() - curW)) break; take += ch; }
-      push({ ...sp, text: take });
-      rest = rest.slice(take.length);
-      if (width(rest) > 0) flush("char");
+    let take = "";
+    let takeW = 0;
+    for (const g of graphemes(tok)) {
+      const gw = clusterWidth(g);
+      if (takeW + gw > room() - curW && (take || curW > 0)) {
+        if (take) push({ ...sp, text: take }, takeW);
+        flush("char");
+        take = ""; takeW = 0;
+      }
+      take += g; takeW += gw;
     }
+    if (take) push({ ...sp, text: take }, takeW);
   };
   for (const sp of spans) {
     const tokens = sp.text.split(/(\s+)/).filter((t) => t.length > 0);
     for (const tok of tokens) {
       const tw = width(tok);
-      if (curW + tw <= room()) { push({ ...sp, text: tok }); continue; }
+      if (curW + tw <= room()) { push({ ...sp, text: tok }, tw); continue; }
       if (/^\s+$/.test(tok)) { flush("space"); continue; }
       if (tw > room()) { hardBreak(sp, tok); continue; }
       // It does not fit here, so it lands on the next row — and under `hang`
@@ -141,7 +160,7 @@ export function wrapSpans(spans: Span[], w: number, links?: LinkContext, hang = 
       // the terminal wraps and the layout counts as one (`resize.test.ts`).
       flush("space");
       if (tw > room()) { hardBreak(sp, tok); continue; }
-      push({ ...sp, text: tok });
+      push({ ...sp, text: tok }, tw);
     }
   }
   if (cur.length || lines.length === 0) lines.push(cur);
@@ -170,7 +189,9 @@ export function markdownToLines(text: string, w: number, base: Partial<Span> = {
   let inFence = false;
   let fenceLang = "";
   for (let i = 0; i < src.length; i++) {
-    const raw = src[i]!;
+    // A tab is expanded from the start of its own line of content, before
+    // a fence is padded or a list indent is read (#24).
+    const raw = expandTabs(src[i]!);
     const fence = raw.match(/^\s*```(\w*)/);
     if (fence) {
       if (!inFence) { inFence = true; fenceLang = fence[1] ?? ""; out.push([{ text: fenceLang ? ` ${fenceLang} ` : " ", color: T.subtle, bg: T.surfaceAlt }]); }
@@ -178,7 +199,7 @@ export function markdownToLines(text: string, w: number, base: Partial<Span> = {
       continue;
     }
     if (inFence) {
-      const padded = raw.length < w ? raw + " ".repeat(Math.max(0, w - width(raw))) : raw;
+      const padded = padTo(raw, w);
       for (const l of wrapSpans([{ text: padded, color: T.code, bg: T.surface }], w, links)) out.push(l);
       continue;
     }
@@ -666,11 +687,13 @@ function noteLead(mark: string, lead: string, cut: boolean, full: string, color:
   return [{ text: mark, color, italic: true }, ...body];
 }
 
+/** `s` in `n` columns, cut at the end with an ellipsis. The cut falls
+ *  between grapheme clusters, and a tab is expanded first, because the
+ *  result is painted as it is. */
 export function truncate(s: string, n: number): string {
+  s = expandTabs(s);
   if (width(s) <= n) return s;
-  let out = "";
-  for (const ch of s) { if (width(out + ch) > n - 1) break; out += ch; }
-  return out + "…";
+  return cutTo(s, n - 1) + "…";
 }
 
 /**
@@ -686,18 +709,20 @@ export function truncate(s: string, n: number): string {
  */
 export function elide(s: string, n: number): string {
   if (n <= 0) return "";
+  s = expandTabs(s);
   if (width(s) <= n) return s;
   if (n <= 3) return "…";
   const back = Math.floor((n - 1) * 0.6);
   const front = n - 1 - back;
-  let head = "";
-  for (const ch of s) { if (width(head + ch) > front) break; head += ch; }
-  const chars = [...s];
+  const head = cutTo(s, front);
+  const gs = graphemes(s);
   let tail = "";
-  for (let i = chars.length - 1; i >= 0; i--) {
-    const next = chars[i]! + tail;
-    if (width(next) > back) break;
-    tail = next;
+  let tailW = 0;
+  for (let i = gs.length - 1; i >= 0; i--) {
+    const gw = clusterWidth(gs[i]!);
+    if (tailW + gw > back) break;
+    tail = gs[i]! + tail;
+    tailW += gw;
   }
   return head + "…" + tail;
 }
@@ -742,15 +767,17 @@ export function lineText(line: Line): string {
   return s;
 }
 
-/** Display column (0-based) → character index, honouring double-width glyphs. */
+/** Display column (0-based) → character index, honouring double-width
+ *  glyphs. The index is always the start of a grapheme cluster, so a
+ *  selection never takes half of one. */
 export function colToIndex(line: Line, col: number): number {
   let w = 0;
   let i = 0;
   for (const sp of line) {
-    for (const ch of sp.text) {
+    for (const g of graphemes(sp.text)) {
       if (w >= col) return i;
-      w += width(ch);
-      i += ch.length;
+      w += clusterWidth(g);
+      i += g.length;
     }
   }
   return i;
@@ -788,10 +815,10 @@ export function indexToCol(line: Line, index: number): number {
   let w = 0;
   let i = 0;
   for (const sp of line) {
-    for (const ch of sp.text) {
+    for (const g of graphemes(sp.text)) {
       if (i >= index) return w;
-      w += width(ch);
-      i += ch.length;
+      w += clusterWidth(g);
+      i += g.length;
     }
   }
   return w;
@@ -914,7 +941,7 @@ export function diffToLines(patch: string, w: number): Line[] {
   const out: Line[] = [];
   if (!patch.trim()) return [[{ text: "  no changes", color: T.subtle, italic: true }]];
   for (const raw of patch.split("\n")) {
-    const line = raw.length > w ? raw.slice(0, w - 1) + "…" : raw;
+    const line = truncate(raw, w);
     if (raw.startsWith("diff --git")) {
       const m = raw.match(/ b\/(.+)$/);
       out.push([]);
@@ -924,9 +951,9 @@ export function diffToLines(patch: string, w: number): Line[] {
     } else if (raw.startsWith("@@")) {
       out.push([{ text: line, color: T.info }]);
     } else if (raw.startsWith("+")) {
-      out.push([{ text: line.padEnd(w), color: T.diffAdd, bg: T.diffAddBg }]);
+      out.push([{ text: padTo(line, w), color: T.diffAdd, bg: T.diffAddBg }]);
     } else if (raw.startsWith("-")) {
-      out.push([{ text: line.padEnd(w), color: T.diffDel, bg: T.diffDelBg }]);
+      out.push([{ text: padTo(line, w), color: T.diffDel, bg: T.diffDelBg }]);
     } else {
       out.push([{ text: line, color: T.muted }]);
     }

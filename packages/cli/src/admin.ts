@@ -37,8 +37,8 @@
 import { readFileSync } from "node:fs";
 import { describeDestructive, fleetKey, fleetOf } from "@covey/client";
 import {
-  ADMIN_DESTRUCTIVE, DECISION_PROVIDERS, PROTOCOL_VERSION, isChatProject, secretKeyError,
-  type Command, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread,
+  ADMIN_DESTRUCTIVE, DECISION_PROVIDERS, DECISION_THRESHOLD_DEFAULT, DECISION_THRESHOLD_MIN, decisionThresholdOf, PROTOCOL_VERSION, isChatProject, secretKeyError,
+  type Command, type DecisionPatch, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread,
 } from "@covey/protocol";
 import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionFleet, type ExtensionVerb } from "./adminExtension.js";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
@@ -76,7 +76,7 @@ export type AdminVerb =
   | { kind: "chat.move"; to: string; finish?: boolean; token?: string }
   | { kind: "model"; model: string | null; scope: AdminScope }
   | { kind: "secret"; key: string; value: string | null; scope: AdminScope }
-  | { kind: "decisions"; set: Partial<DecisionSettings> | null };
+  | { kind: "decisions"; set: DecisionPatch | null };
 
 export const ADMIN_USAGE = `From the covey chat only. Each acts on this machine, or with --on <machine> on another
 machine of the fleet. A project or a thread is named by as much of its id as names one,
@@ -109,7 +109,7 @@ or a project by its title.
   covey admin model <model>|default --project P | --thread T | --machine
                              default takes the choice back, so the next wider one decides
   covey admin decisions off|[--provider P] [--base-url U] [--model M] [--secret NAME]
-                         [--behind on|off] [--review-pass on|off]
+                         [--threshold 0.5-1] [--behind on|off] [--review-pass on|off]
                              the small decision model that spares a thread a turn. off clears it.
                              The key is a secret: covey admin secret set <NAME> --machine|--project P
   covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
@@ -125,7 +125,7 @@ Put --on <machine> on any of the others to act on that machine: covey admin --on
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--behind", "--review-pass"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--behind", "--review-pass", "--threshold"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey", "--finish"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -285,7 +285,7 @@ function parseModel(model: string | undefined, flags: Map<string, string | true>
 function parseDecisions(word: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
   if (word === "off") return { request: { kind: "decisions", set: null } };
   if (word) return { error: "covey admin decisions takes off, or flags" };
-  const set: Partial<DecisionSettings> = {};
+  const set: DecisionPatch = {};
   const provider = str(flags, "--provider");
   if (provider !== undefined) {
     if (!(DECISION_PROVIDERS as readonly string[]).includes(provider)) return { error: `the provider is one of ${DECISION_PROVIDERS.join(", ")}` };
@@ -305,7 +305,13 @@ function parseDecisions(word: string | undefined, flags: Map<string, string | tr
     if (v !== "on" && v !== "off") return { error: `${flag} takes on or off` };
     set[key] = v === "on";
   }
-  if (Object.keys(set).length === 0) return { error: "covey admin decisions needs off, or one of --provider, --base-url, --model, --secret, --behind, --review-pass" };
+  const threshold = str(flags, "--threshold");
+  if (threshold !== undefined) {
+    const t = threshold === "default" ? null : decisionThresholdOf(threshold.trim() === "" ? NaN : Number(threshold));
+    if (t === null && threshold !== "default") return { error: `--threshold takes a number from ${DECISION_THRESHOLD_MIN} to 1, the lowest probability of the model's answer that covey acts on, or default (${DECISION_THRESHOLD_DEFAULT})` };
+    set.threshold = t;
+  }
+  if (Object.keys(set).length === 0) return { error: "covey admin decisions needs off, or one of --provider, --base-url, --model, --secret, --threshold, --behind, --review-pass" };
   return { request: { kind: "decisions", set } };
 }
 
@@ -586,7 +592,9 @@ async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promis
  * One command to another machine of the fleet. A delete asks the reader here
  * first, in words that name the machine, and goes only once they say yes.
  * What the chat makes there is filed as the chat's, as `admin.command` files
- * it on this machine.
+ * it on this machine, but with no parent: a request of a thread goes to its
+ * supervisor on the same daemon only, so the chat cannot supervise a thread
+ * on another machine (#310). Such a thread asks the reader, as before.
  */
 async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command: Command): Promise<void> {
   if ((ADMIN_DESTRUCTIVE as readonly string[]).includes(command.type)) {

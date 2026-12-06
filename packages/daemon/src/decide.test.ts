@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DECISION_PROVIDERS, type DecisionSettings } from "@covey/protocol";
-import { ask, askDecision, decisionReady, endpointOf, readAnswers, sureChoice, type Decision, type Question } from "./decide.js";
+import { ask, askDecision, decisionReady, endpointOf, readAnswers, readChoice, type Decision, type Question } from "./decide.js";
 
 const QUESTION: Question = { type: "choice", instructions: "merge?", criteria: { do: "yes", wake: "no" } };
 const D: Decision = { state: { base: "main" }, questions: { action: QUESTION } };
@@ -102,11 +102,17 @@ test("an answer is read only against its question", () => {
   assert.deepEqual(readAnswers({ q: { type: "noul", instructions: "x" } }, { q: { noul: 0.2 } }), { q: { type: "noul", noul: 0.2 } });
 });
 
-test("a host that is not sure is read as no answer", () => {
-  assert.equal(sureChoice({ type: "choice", choice: "do", confidence: 0.99 }), "do");
-  assert.equal(sureChoice({ type: "choice", choice: "do", confidence: 0.4 }), null);
-  assert.equal(sureChoice({ type: "choice", choice: "do" }), "do", "a host that says nothing of confidence is taken at its word");
-  assert.equal(sureChoice(undefined), null);
+test("covey judges the probability of the chosen answer, not the margin", () => {
+  // What jev-latest answered for PR #304: do at 0.60, and a confidence that is the margin.
+  const jev = { type: "choice" as const, choice: "do", confidence: 0.2, probabilities: { do: 0.6, wake: 0.4 } };
+  assert.deepEqual(readChoice(jev, 0.7), { choice: "do", p: 0.6, sure: false });
+  assert.deepEqual(readChoice(jev, 0.55), { choice: "do", p: 0.6, sure: true }, "the threshold is the reader's");
+  // With the richer state: do at 0.74, margin 0.48. The margin would refuse it.
+  assert.equal(readChoice({ type: "choice", choice: "do", confidence: 0.48, probabilities: { do: 0.74, wake: 0.26 } }, 0.7)!.sure, true);
+  assert.deepEqual(readChoice({ type: "choice", choice: "do", confidence: 0.99 }, 0.7), { choice: "do", p: 0.99, sure: true }, "a chat adapter gives confidence alone");
+  assert.equal(readChoice({ type: "choice", choice: "do", confidence: 0.4 }, 0.7)!.sure, false);
+  assert.deepEqual(readChoice({ type: "choice", choice: "do" }, 0.7), { choice: "do", p: null, sure: true }, "a host that says nothing is taken at its word");
+  assert.equal(readChoice(undefined, 0.7), null);
 });
 
 test("a record with an empty field is not ready", () => {

@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { MAX_ATTACHMENT_BYTES } from "@covey/protocol";
 import { pngSize } from "./media.js";
+import { cutTo, width } from "./width.js";
 
 /**
  * The longest edge, in pixels, of a picture covey sends to the terminal.
@@ -276,5 +277,5 @@ function msg(e: unknown): string { return e instanceof Error ? e.message : Strin
 function mb(n: number): string { return (n / (1024 * 1024)).toFixed(1); }
 function short(s: string, n: number): string {
   const one = s.replace(/\s+/g, " ").trim();
-  return one.length <= n ? one : one.slice(0, n - 1) + "…";
+  return width(one) <= n ? one : cutTo(one, n - 1) + "…";
 }

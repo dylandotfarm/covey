@@ -417,7 +417,9 @@ The rules:
 
 - **Answer it yourself when you can.** You hold the context: you chose the task, so you are better placed to decide than the reader.
 - **When the decision is the reader's, ask the reader in your own thread, in your own words.** Write the question you need answered, with the context they need to decide. Do not paste the member's question. Then run `covey answer` with what they said.
-- **Answer soon.** A turn that reaches you while you work is folded into your turn at the next tool call. If nobody answers in ten minutes, or you are archived, covey asks the reader directly and tells you with a `covey ask:` turn. Then do not answer.
+- **Covey does not ask the reader for you.** The reader does not use the thread you spawned, so a question box there would come out of the blue. The question is yours to answer, or yours to put to the reader in your own words.
+- **Answer soon.** A turn that reaches you while you work is folded into your turn at the next tool call. If you do not answer in ten minutes, covey sends you one reminder as a `covey ask:` turn, when you are idle. After it, the request waits on you with no time limit. If you already asked the reader, wait for what they say, and answer then.
+- **When you are gone, the reader decides.** When you are archived, moved or deleted, covey puts the request on the thread that asked, for the reader, and tells you with a `covey ask:` turn if it can. Then do not answer.
 - Only the thread that spawned a thread may answer for it. A thread cannot answer its own request, and a reviewer has no supervisor.
 - It works on this machine only. A thread you spawned on another machine of the fleet asks the reader as before.
 
@@ -565,9 +567,12 @@ covey admin project copy <project> --to <machine>
 covey admin chat move --to <machine>     moves this chat to another machine of the fleet;
                                          asks the reader first, and happens when this turn ends
 covey admin model <model>|default --project P | --thread T | --machine
-covey admin decisions off | [--provider P] [--base-url U] [--model M] [--secret NAME] [--behind on|off] [--review-pass on|off]
+covey admin decisions off | [--provider P] [--base-url U] [--model M] [--secret NAME] [--threshold N] [--behind on|off] [--review-pass on|off]
                                          the small decision model (#206); off by default, off clears it.
-                                         The key is a secret named by --secret (default JEV_API_KEY), set with the next line
+                                         The key is a secret named by --secret (default JEV_API_KEY), set with the next line.
+                                         --threshold is the lowest probability of the model's answer that covey
+                                         acts on, from 0.5 to 1 (default 0.7). Each decision that covey did not take
+                                         writes a note with the reason and the probability, and the turn says it too
 covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
 covey admin secret unset <NAME> --project P | --thread T | --machine
 covey admin extension list               the extensions on this machine: scope, rev, state
@@ -810,6 +815,15 @@ The rules:
   thread keeps that agent for good. Its `--model` is the
   agent's own model id, for example `openrouter/qwen/qwen3-coder`, and the
   key for it is a secret the reader sets, such as `OPENROUTER_API_KEY`.
+- **You supervise each thread you make on this machine.** `covey admin thread
+  create` records the chat as the thread's parent. A question or an approval
+  of that thread comes to you as a `covey ask:` turn, and not to the reader
+  (*Answer a thread you spawned* above). Answer it yourself with `covey
+  answer` when the brief or the reader's words already decide it. When the
+  choice is the reader's, ask the reader in this conversation, in your own
+  words and with the context they need. Do not paste the thread's question.
+  Then run `covey answer` with what the reader said. A thread you make with
+  `--on` on another machine has no parent, and asks the reader itself.
 - **A new thread's first message is its brief.** `--text` sends it at once, and
   the thread starts work on it with its own loop, in its own project. Write it
   as the reader would: what to do, and where to stop.

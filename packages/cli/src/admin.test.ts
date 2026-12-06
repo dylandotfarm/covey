@@ -197,6 +197,7 @@ test("--on sends the command to that machine, after the tier is asked here", asy
   assert.ok(order.indexOf("here:admin.check") < order.indexOf("box:hello"), order.join(" "));
   const sent = f.calls.filter(([who, m]) => who === "box" && m === "command").map(([, , p]) => p as Command & { commandId: string });
   assert.deepEqual(sent.map((c) => c.type), ["thread.create", "turn.send"]);
+  // No parent on another machine: a request goes to a supervisor on the same daemon only (#310).
   assert.deepEqual((sent[0] as { origin?: unknown }).origin, { by: "user", client: "covey chat" });
   assert.ok(sent.every((c) => typeof c.commandId === "string"));
   assert.ok(!f.calls.some(([who, m]) => who === "here" && m === "admin.command"), "nothing ran on the chat's machine");
@@ -371,10 +372,12 @@ test("covey admin decisions sends machine.settings with the decisions field alon
     { type: "machine.settings", decisions: { provider: "typesafe", baseUrl: "https://api.typesafe.ai", model: "jev-latest", secret: "JEV_API_KEY", behind: true, reviewPass: false } },
   ]);
   assert.deepEqual(commands("admin decisions off"), [{ type: "machine.settings", decisions: null }]);
+  assert.deepEqual(commands("admin decisions --threshold 0.8"), [{ type: "machine.settings", decisions: { threshold: 0.8 } }]);
+  assert.deepEqual(commands("admin decisions --threshold default"), [{ type: "machine.settings", decisions: { threshold: null } }]);
 });
 
 test("covey admin decisions refuses a wrong word by name", () => {
-  for (const line of ["admin decisions", "admin decisions --provider nope", "admin decisions --behind maybe", "admin decisions --secret PATH"]) {
+  for (const line of ["admin decisions", "admin decisions --provider nope", "admin decisions --behind maybe", "admin decisions --secret PATH", "admin decisions --threshold 0.4", "admin decisions --threshold 1.2", "admin decisions --threshold high"]) {
     assert.ok(error(line).length > 0, line);
   }
 });

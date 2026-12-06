@@ -97,9 +97,10 @@ function fitParts(parts: BarPart[], room: number): (BarPainted | null)[] {
  *
  * What comes back fits: the widths of the parts, their gaps, `RIGHT_GAP` and
  * the right-hand side add up to `room` or less, measured with covey's own
- * `width`. Ink measures with `string-width`, which reads a handful of
- * characters differently, so the boxes keep their own shrink as a net — but
- * nothing is laid out *expecting* one of them to give way.
+ * `width`. That `width` gives each grapheme cluster the width `string-width`
+ * gives it, as Ink does (#24). The two differ only on a tab, which never
+ * reaches a painted row. The boxes keep their own shrink as a net all the
+ * same, but nothing is laid out *expecting* one of them to give way.
  */
 export function layoutTitleBar(parts: BarPart[], right: BarRight, room: number): BarLayout {
   if (right.kind === "notice") {

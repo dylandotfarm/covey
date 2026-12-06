@@ -38,7 +38,7 @@ import { ShellRun, shellTurnText } from "./shellRun.js";
 import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
-import { DECISION_PROVIDERS, type DecisionProvider } from "@covey/protocol";
+import { DECISION_PROVIDERS, DECISION_THRESHOLD_MIN, decisionThresholdOf, type DecisionPatch, type DecisionProvider } from "@covey/protocol";
 import type { DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
@@ -66,7 +66,7 @@ import { mergeRules } from "./ruleConfig.js";
 import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
-import { askTurnText, escalatedNote, escalatedTurnText, routeIsDue, supervisorOf, type AskItem } from "./routeAsk.js";
+import { askTurnText, escalatedNote, escalatedTurnText, reminderTurnText, routeNeedsReminder, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
 import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
@@ -1142,14 +1142,17 @@ export class Engine {
       });
       await this.adminAsk(caller, summary, cmd, signal);
     }
-    // What the chat makes is the reader's: they asked the chat for it. And it
-    // is not the chat's child, because it lives in another project, where a
-    // parent the sidebar cannot find would only be noise.
+    // What the chat makes is the reader's: they asked the chat for it. But the
+    // chat is its supervisor (#310), so a question of the new thread goes to
+    // the chat, which asks the reader in its own words. `caller` is the chat's
+    // thread, because only the chat holds the admin key. The sidebar does not
+    // nest the thread under the chat: the chat project is never painted, and
+    // a parent outside the thread's project leaves it a top-level row.
     //
     // And a message the chat sends is the chat's words: `system` is covey's
     // claim alone, and this route takes a raw command off the socket, so the
     // claim is refused here as the `command` route refuses it.
-    const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT } }
+    const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT, ...(caller ? { parentThreadId: caller } : {}) } }
       : cmd.type === "turn.send" ? { ...cmd, system: undefined } : cmd;
     return this.dispatch({ ...sent, commandId: randomUUID() }, CHAT_CLIENT, "");
   }
@@ -3152,37 +3155,60 @@ export class Engine {
    * git commands, so when the machine has a decision model and the switch is on
    * the daemon runs them itself and takes the event out of the batch. Every
    * other outcome leaves the batch alone, and the turn goes as it always did.
-   * The reader is told either way, in a note.
+   *
+   * Once the switch is on and the batch holds a `behind` verdict, every
+   * outcome leaves a trace: a note to the reader, a log line, and the return
+   * value, which `deliverPoll` puts at the head of the turn. The agent reads
+   * no note, so without that line it told the reader no decision ran (#304).
    */
-  private async decideBehind(fresh: Thread, role: WatchRole, base: string, events: WatchEvent[]): Promise<void> {
+  private async decideBehind(fresh: Thread, role: WatchRole, base: string, events: WatchEvent[]): Promise<string | null> {
     const cfg = this.machine.settings.decisions;
-    if (role !== "author" || !cfg?.behind || !decisionReady(cfg)) return;
+    if (role !== "author" || !cfg?.behind) return null;
     const at = events.findIndex((e) => e.kind === "checks" && e.block?.code === "behind");
-    if (at === -1) return;
-    const key = this.decisionKey(cfg.secret, fresh.projectId);
+    if (at === -1) return null;
+    const ev = events[at] as Extract<WatchEvent, { kind: "checks" }>;
+    const model = cfg.model || "the decision model";
     const branch = fresh.pullRequest?.branch ?? fresh.branch ?? "";
+    const into = `${base} into ${branch || "the branch"}`;
+    // A refusal before the model is asked. It says so, and never that it asked.
+    let key: string | undefined;
+    const skip = (cause: string): string => {
+      // The key, once found, is taken out of all three: a git error is the one
+      // outside text here.
+      const why = key ? redactKey(cause, key) : cause;
+      this.note(fresh.id, "info", `Covey did not merge ${into} itself, and did not ask ${model}: ${why}. It sends the turn instead.`);
+      this.opts.log?.(`decision behind skipped thread=${fresh.id.slice(0, 8)}: ${why}`);
+      return `Covey did not ask ${model} whether to merge ${base} itself: ${why}.`;
+    };
+    if (!decisionReady(cfg)) {
+      const d: DecisionSettings = cfg;
+      return skip(`the decision model is not set up (${!d.baseUrl ? "no base URL" : !d.model ? "no model" : "no key name"})`);
+    }
+    key = this.decisionKey(cfg.secret, fresh.projectId);
+    if (!key) return skip(`the key ${cfg.secret} is not set on this machine or on this project`);
+    if (!fresh.worktreePath) return skip("the thread has no worktree on this machine");
+    if (!branch) return skip("the thread's branch is not known");
     // A thread that works owns its worktree. The turn is sent as before.
-    if (!key || !fresh.worktreePath || !branch || threadIsBusy(fresh)) return;
+    if (threadIsBusy(fresh)) return skip("the thread is working, and its worktree is its own");
     let out: Awaited<ReturnType<typeof attemptBehind>>;
     try {
       const idle = () => { const now = this.db.getThread(fresh.id); return !!now && !threadIsBusy(now); };
-      out = await attemptBehind({ cwd: fresh.worktreePath, base, branch, cfg, key, idle, ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
+      out = await attemptBehind({ cwd: fresh.worktreePath, base, branch, cfg, key, idle, checksPass: ev.ci === "passing", ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
     } catch (e: unknown) {
       out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed", asked: false };
     }
-    const model = `${cfg.model}`;
     if (out.kind === "merged") {
       events.splice(at, 1);
-      this.note(fresh.id, "info", redactKey(`Covey merged ${base} into ${branch} and pushed ${branch} (${out.commits} commit${out.commits === 1 ? "" : "s"} from the base, now at ${out.head}), after ${model} said to. No turn was needed. The checks run again against the new base.`, key));
-      this.opts.log?.(`decision behind merged thread=${fresh.id.slice(0, 8)} head=${out.head}`);
-    } else {
-      // Only an outcome that asked the model may say it did.
-      const text = out.asked
-        ? `Covey asked ${model} whether to merge ${base} into ${branch} itself, and sends the turn instead: ${out.why}.`
-        : `Covey did not merge ${base} into ${branch} itself, and did not ask ${model}. It sends the turn instead: ${out.why}.`;
-      this.note(fresh.id, "info", redactKey(text, key));
-      this.opts.log?.(`decision behind woke thread=${fresh.id.slice(0, 8)}: ${out.why}`);
+      const sure = out.p === null ? "" : ` (p=${out.p.toFixed(2)})`;
+      this.note(fresh.id, "info", redactKey(`Covey merged ${into} and pushed ${branch} (${out.commits} commit${out.commits === 1 ? "" : "s"} from the base, now at ${out.head}), after ${model} said to${sure}. No turn was needed. The checks run again against the new base.`, key));
+      this.opts.log?.(`decision behind merged thread=${fresh.id.slice(0, 8)} head=${out.head}${sure}`);
+      return null;
     }
+    if (!out.asked) return skip(out.why);
+    // Only an outcome that asked the model may say it did.
+    this.note(fresh.id, "info", redactKey(`Covey asked ${model} whether to merge ${into} itself, and sends the turn instead: ${out.why}.`, key));
+    this.opts.log?.(redactKey(`decision behind woke thread=${fresh.id.slice(0, 8)}: ${out.why}`, key));
+    return redactKey(`Covey asked ${model} whether to merge ${base} itself; ${out.why}.`, key);
   }
 
   /**
@@ -3200,14 +3226,14 @@ export class Engine {
     const ev = events[at];
     if (!ev || ev.kind !== "head") return;
     const key = this.decisionKey(cfg.secret, fresh.projectId);
-    if (!key) return;
+    if (!key) { this.opts.log?.(`decision reviewPass skipped thread=${fresh.id.slice(0, 8)}: the key ${cfg.secret} is not set on this machine or on this project`); return; }
     let out: Awaited<ReturnType<typeof attemptReviewPass>>;
     try {
       out = await attemptReviewPass({ cwd: fresh.worktreePath, base: of.base, branch: of.branch, was: ev.was, head: ev.head, cfg, key, ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
     } catch (e: unknown) {
       out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed", asked: false };
     }
-    if (out.kind === "wake" && !out.asked) return;
+    if (out.kind === "wake" && !out.asked) { this.opts.log?.(`decision reviewPass woke thread=${fresh.id.slice(0, 8)} without asking: ${out.why}`); return; }
     const short = ev.head.slice(0, 7);
     const text = out.kind === "skip"
       ? `Covey did not wake the reviewer for the push ${short} on ${of.branch}: the diff of pull request #${of.number} is the same as before the push, after ${cfg.model} said so. No turn was sent and no round was spent.`
@@ -3228,7 +3254,7 @@ export class Engine {
    */
   private async deliverPoll(r: PollRun): Promise<void> {
     const { fresh, live, facts, role } = r;
-    await this.decideBehind(fresh, role, facts.baseRefName, r.events);
+    r.lead = await this.decideBehind(fresh, role, facts.baseRefName, r.events);
     await this.decideReviewPass(fresh, role, r.events);
     const links = [pullLink(facts)];
     const drafts: EventDraft[] = [];
@@ -3252,7 +3278,7 @@ export class Engine {
       },
       turn: () => {
         if (s.finished || s.tell.length === 0) return null;
-        return { thread: fresh.id, text: s.text, onError: (m) => `Could not deliver the news on pull request #${live.number} as a turn: ${m}` };
+        return { thread: fresh.id, text: withLead(s.text, r.lead), onError: (m) => `Could not deliver the news on pull request #${live.number} as a turn: ${m}` };
       },
     };
     await this.events.emit(drafts, { shared: s, settle: () => this.settlePoll(r, s) });
@@ -5296,7 +5322,26 @@ export class Engine {
     }
   }
 
-  /** On the watch tick: escalate each request whose supervisor is gone or silent. */
+  /**
+   * Send the supervisor its one reminder, and write down that covey sent it,
+   * before the turn goes: a tick that comes while the turn starts must not
+   * send a second one. A turn that cannot be sent escalates, as in `sendAsk`.
+   */
+  private remindSupervisor(item: AskItem) {
+    const member = this.db.getThread(item.threadId);
+    if (!member || !item.route) return;
+    this.upsertItem({ ...item, route: { ...item.route, remindedAt: new Date(this.now()).toISOString() }, updatedAt: new Date().toISOString() } as AskItem);
+    this.opts.log?.(`ask reminded thread=${item.route.to.slice(0, 8)} member=${item.threadId.slice(0, 8)}`);
+    void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: item.route.to, turnId: randomUUID(), text: reminderTurnText(member, item), system: true })
+      .catch((e) => this.escalateAsk(item.threadId, item.id, `the reminder could not be sent to its supervisor: ${e?.message ?? e}`));
+  }
+
+  /**
+   * On the watch tick: escalate each request whose supervisor is gone, and
+   * remind a supervisor that is silent (#310). A silence never escalates: the
+   * reader does not use the member thread, so a question box there would come
+   * out of the blue. The supervisor asks the reader in its own words instead.
+   */
   fireRoutes(): string[] {
     const rows = this.db.sql.prepare(
       "SELECT json FROM items WHERE json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.route.state') = 'supervisor'",
@@ -5315,7 +5360,10 @@ export class Engine {
       const sup = this.db.getThread(item.route!.to);
       const gone = !sup || sup.archivedAt || sup.movedTo;
       if (gone) this.escalateAsk(item.threadId, item.id, "its supervisor is gone");
-      else if (routeIsDue(item.route, this.now())) this.escalateAsk(item.threadId, item.id, "its supervisor did not answer in time");
+      // The reminder waits for an idle supervisor, as a timer does: one that
+      // works may be asking the reader right now, and the turn would land
+      // behind the words the reader is reading.
+      else if (routeNeedsReminder(item.route, this.now()) && !threadIsBusy(sup)) this.remindSupervisor(item);
       else continue;
       fired.push(item.id);
     }
@@ -5697,6 +5745,18 @@ interface PollRun {
   p: Project;
   nowIso: string;
   cwd: string;
+  /** The one line a decision that did not act puts at the head of the turn, after the heading. */
+  lead?: string | null;
+}
+
+/**
+ * The turn's text with a decision's line put under its heading. The heading
+ * stays first, because an agent and the TUI both read a turn by it.
+ */
+export function withLead(text: string, lead: string | null | undefined): string {
+  if (!lead) return text;
+  const nl = text.indexOf("\n");
+  return nl === -1 ? `${text}\n\n${lead}` : `${text.slice(0, nl)}\n\n${lead}${text.slice(nl)}`;
 }
 
 /** What the acts of one poll read beside the events, and what `settlePoll` decided for them. */
@@ -5722,7 +5782,18 @@ function redactKey(text: string, key: string): string {
 }
 
 /** The decision model after a patch: the fields given change, the rest stay. */
-export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: Partial<DecisionSettings>): DecisionSettings {
+/** A threshold out of range is refused by name, never moved into range. */
+function thresholdPatch(next: unknown, cur: number | undefined): { threshold?: number } {
+  // `null` clears the field, so the record follows the default if it moves.
+  if (next === null) return {};
+  if (next !== undefined && decisionThresholdOf(next) === null) {
+    throw new EngineError("bad_setting", `the threshold of the decision model must be a number from ${DECISION_THRESHOLD_MIN} to 1, not ${String(next)}`);
+  }
+  const t = decisionThresholdOf(next) ?? decisionThresholdOf(cur);
+  return t !== null ? { threshold: t } : {};
+}
+
+export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: DecisionPatch): DecisionSettings {
   const base: DecisionSettings = cur ?? { provider: "typesafe", baseUrl: "", model: "", secret: "JEV_API_KEY", behind: false };
   return {
     provider: DECISION_PROVIDERS.includes(patch.provider as DecisionProvider) ? patch.provider as DecisionProvider : base.provider,
@@ -5731,5 +5802,6 @@ export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: 
     secret: typeof patch.secret === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(patch.secret.trim()) ? patch.secret.trim() : base.secret,
     behind: typeof patch.behind === "boolean" ? patch.behind : base.behind,
     reviewPass: typeof patch.reviewPass === "boolean" ? patch.reviewPass : base.reviewPass === true,
+    ...thresholdPatch(patch.threshold, base.threshold),
   };
 }

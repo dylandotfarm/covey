@@ -20,12 +20,13 @@
  *   idle, the worktree is clean and the head has not moved before it merges. A failed push undoes the
  *   merge with `reset --keep`, never `--hard`: an edit made meanwhile stays.
  */
-import type { DecisionSettings } from "@covey/protocol";
+import { decisionThreshold, type DecisionSettings } from "@covey/protocol";
 import { gitTry, remoteEnv } from "./git.js";
-import { ask, sureChoice, type AskOptions, type Question } from "./decide.js";
+import { askOrWhy, pText, readChoice, type AskOptions, type Question } from "./decide.js";
 
 export type BehindOutcome =
-  | { kind: "merged"; head: string; commits: number }
+  /** `p` is the probability the model gave its `do`, or `null` when the host gave none. */
+  | { kind: "merged"; head: string; commits: number; p: number | null }
   /** `asked` is true when the decision model was asked, so the note can say so truthfully. */
   | { kind: "wake"; why: string; asked: boolean };
 
@@ -38,6 +39,8 @@ export interface BehindInput {
   ask?: AskOptions;
   /** True while the thread does not work. The daemon asks again before it merges. */
   idle?: () => boolean;
+  /** Whether the checks passed on the head, as the watch read them. A fact for the model. */
+  checksPass?: boolean;
 }
 
 const QUESTION: Question = {
@@ -77,30 +80,25 @@ export async function attemptBehind(i: BehindInput): Promise<BehindOutcome> {
   const behindBy = await git(["rev-list", "--count", `HEAD..${target}`]);
   const aheadBy = await git(["rev-list", "--count", `${target}..HEAD`]);
   const touched = await git(["diff", "--name-only", `HEAD...${target}`]);
+  const ours = await git(["diff", "--name-only", `${target}...HEAD`]);
   const commits = behindBy.ok ? Number(behindBy.out) : 0;
   if (!(commits > 0)) return wake("the branch is not behind the base");
+  const lines = (r: Awaited<ReturnType<typeof git>>) => (r.ok ? r.out.split("\n").filter(Boolean) : []);
+  const onBase = lines(touched);
+  const onBranch = lines(ours);
+  const both = onBranch.filter((f) => onBase.includes(f));
 
-  const answers = await ask(i.cfg, i.key, {
-    state: {
-      base, branch, mergeIsClean: true,
-      commitsBehind: commits,
-      commitsAhead: aheadBy.ok ? Number(aheadBy.out) : null,
-      filesChangedOnBase: touched.ok ? touched.out.split("\n").filter(Boolean).slice(0, 50) : [],
-    },
-    questions: { action: QUESTION },
-  }, i.ask);
-  if (!answers) return wake("the decision model gave no answer", true);
-  const choice = sureChoice(answers.action);
-  if (choice === null) return wake("the decision model was not sure", true);
-  if (choice !== "do") return wake("the decision model asked for a turn", true);
+  const read = await askToMerge(i, { commits, ahead: aheadBy.ok ? Number(aheadBy.out) : null, onBase, onBranch, both });
+  if ("why" in read) return wake(read.why, true);
+  if (read.choice !== "do") return wake(`it answered ${read.choice} (${pText(read.p)})`, true);
   // The answer took time. A turn that started meanwhile owns the worktree.
-  if (i.idle && !i.idle()) return wake("a turn started while the decision model answered", true);
+  if (i.idle && !i.idle()) return wake("a turn started while it answered", true);
   const still = await git(["status", "--porcelain"]);
-  if (!still.ok || still.out !== "") return wake("the worktree changed while the decision model answered", true);
+  if (!still.ok || still.out !== "") return wake("the worktree changed while it answered", true);
   // A commit made meanwhile leaves the worktree clean, but it moves the head.
   // The prediction above and the undo below both name the old head.
   const now = await git(["rev-parse", "HEAD"]);
-  if (!now.ok || now.out !== before.out) return wake("the branch moved while the decision model answered", true);
+  if (!now.ok || now.out !== before.out) return wake("the branch moved while it answered", true);
 
   const merged = await git(["merge", "--no-edit", target], 60_000);
   if (!merged.ok) {
@@ -118,5 +116,33 @@ export async function attemptBehind(i: BehindInput): Promise<BehindOutcome> {
     return wake(`the push failed: ${pushed.err}${kept}`, true);
   }
   const head = await git(["rev-parse", "--short", "HEAD"]);
-  return { kind: "merged", head: head.ok ? head.out : "", commits };
+  return { kind: "merged", head: head.ok ? head.out : "", commits, p: read.p };
+}
+
+/**
+ * Ask the model, and read its answer against the threshold. Every fact in the
+ * state is one the daemon checked. The more the model is told, the surer it
+ * is: told only the base's files, Jev answered `do` at 0.60 for PR #304.
+ */
+async function askToMerge(i: BehindInput, f: { commits: number; ahead: number | null; onBase: string[]; onBranch: string[]; both: string[] }): Promise<{ choice: string; p: number | null } | { why: string }> {
+  const asked = await askOrWhy(i.cfg, i.key, {
+    state: {
+      base: i.base, branch: i.branch, mergeIsClean: true,
+      commitsBehind: f.commits,
+      commitsAhead: f.ahead,
+      filesChangedOnBase: f.onBase.slice(0, 50),
+      filesChangedOnBranch: f.onBranch.slice(0, 50),
+      filesChangedOnBoth: f.both.slice(0, 50),
+      ...(i.checksPass !== undefined ? { checksPassOnBranch: i.checksPass } : {}),
+      threadIsIdle: true,
+      worktreeIsClean: true,
+    },
+    questions: { action: QUESTION },
+  }, i.ask);
+  if ("why" in asked) return { why: `it gave no answer: ${asked.why}` };
+  const threshold = decisionThreshold(i.cfg);
+  const read = readChoice(asked.answers.action, threshold);
+  if (!read) return { why: "its answer was not a choice" };
+  if (!read.sure) return { why: `it was not sure (${pText(read.p)} for ${read.choice}, below the threshold ${threshold.toFixed(2)})` };
+  return read;
 }

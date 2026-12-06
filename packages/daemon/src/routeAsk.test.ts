@@ -9,7 +9,7 @@ import type { ApprovalItem, MachineInfo, Project, QuestionItem, Thread } from "@
 import { threadNeedsPerson, threadShownStatus } from "@covey/protocol";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
-import { ASK_INPUT_CHARS, ROUTE_ESCALATE_MS, askTurnText, supervisorOf } from "./routeAsk.js";
+import { ASK_INPUT_CHARS, ROUTE_REMIND_MS, askTurnText, reminderTurnText, routeNeedsReminder, supervisorOf } from "./routeAsk.js";
 
 /**
  * A question of a spawned thread goes to the thread that spawned it (#54).
@@ -90,7 +90,7 @@ test("a supervisor cannot answer a request that has escalated", async () => {
   try {
     await h.askFromMember();
     const item = h.pendingItem();
-    h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_ESCALATE_MS - 1000).toISOString() } } as QuestionItem);
+    const s = h.db.getThread("sup")!; s.archivedAt = new Date().toISOString(); h.db.putThread(s);
     h.engine.fireRoutes();
     await assert.rejects(
       h.engine.dispatch({ commandId: randomUUID(), type: "question.respond", threadId: "mem", requestId: item.requestId, answer: "branch", answers: ["branch"] }, "covey-loop", "sup"),
@@ -134,26 +134,92 @@ test("a supervisor that is archived escalates at once, and the item says so", as
   } finally { await h.cleanup(); }
 });
 
-test("a supervisor that does not answer in time escalates, and a supervisor that goes escalates", async () => {
-  for (const how of ["silent", "gone"] as const) {
-    const h = setup();
-    try {
-      await h.askFromMember();
-      const item = h.pendingItem();
-      assert.deepEqual(h.engine.fireRoutes(), [], "nothing is due yet");
-      if (how === "silent") {
-        h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_ESCALATE_MS - 1000).toISOString() } } as QuestionItem);
-      } else {
-        const s = h.db.getThread("sup")!; s.archivedAt = new Date().toISOString(); h.db.putThread(s);
-      }
-      assert.equal(h.engine.fireRoutes().length, 1);
-      const after = h.pendingItem();
-      assert.equal(after.route?.state, "escalated");
-      assert.equal(h.db.getThread("mem")!.pendingApprovals, 1);
-      assert.ok(h.db.listItems("mem", 50).items.some((i) => i.kind === "note" && /now waits on you/.test(i.text)), "a note says it moved");
-      assert.deepEqual(h.engine.fireRoutes(), [], "it escalates once");
-    } finally { await h.cleanup(); }
-  }
+test("a supervisor that goes escalates the request to the reader, once", async () => {
+  const h = setup();
+  try {
+    await h.askFromMember();
+    assert.deepEqual(h.engine.fireRoutes(), [], "nothing is due yet");
+    const s = h.db.getThread("sup")!; s.archivedAt = new Date().toISOString(); h.db.putThread(s);
+    assert.equal(h.engine.fireRoutes().length, 1);
+    const after = h.pendingItem();
+    assert.equal(after.route?.state, "escalated");
+    assert.equal(h.db.getThread("mem")!.pendingApprovals, 1);
+    assert.equal(threadNeedsPerson(h.db.getThread("mem")!), true, "the reader holds it now");
+    assert.ok(h.db.listItems("mem", 50).items.some((i) => i.kind === "note" && /now waits on you/.test(i.text)), "a note says it moved");
+    assert.deepEqual(h.engine.fireRoutes(), [], "it escalates once");
+  } finally { await h.cleanup(); }
+});
+
+test("a silent supervisor gets one reminder as a turn, and the reader gets no question box (#310)", async () => {
+  const h = setup();
+  try {
+    await h.askFromMember();
+    await h.settle();
+    const item = h.pendingItem();
+    const asks = () => h.db.listItems("sup", 50).items.filter((i) => i.kind === "user" && i.system && /^covey ask:/.test(i.text));
+    assert.equal(asks().length, 1);
+    h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_REMIND_MS - 1000).toISOString() } } as QuestionItem);
+    assert.equal(h.engine.fireRoutes().length, 1);
+    await h.settle();
+    const after = h.pendingItem();
+    assert.equal(after.route?.state, "supervisor", "the request stays with the supervisor");
+    assert.ok(after.route?.remindedAt, "covey wrote down the reminder");
+    const m = h.db.getThread("mem")!;
+    assert.equal(m.pendingApprovals, 0, "no question box for the reader");
+    assert.equal(threadNeedsPerson(m), false, "the row of the member stays quiet");
+    assert.ok(!h.db.listItems("mem", 50).items.some((i) => i.kind === "note" && /now waits on you/.test(i.text)));
+    assert.equal(asks().length, 2, "the supervisor read a reminder");
+    assert.match((asks()[1] as { text: string }).text, /still waits for your answer/);
+    // A long wait after the reminder sends nothing more: the supervisor may be
+    // waiting on the reader, who answers when they answer.
+    h.db.putItem({ ...after, route: { ...after.route!, at: new Date(Date.now() - 10 * ROUTE_REMIND_MS).toISOString() } } as QuestionItem);
+    assert.deepEqual(h.engine.fireRoutes(), [], "one reminder and no more");
+    assert.equal(h.pendingItem().route?.state, "supervisor");
+    // And the supervisor can still answer after the reminder.
+    await h.engine.dispatch({ commandId: randomUUID(), type: "question.respond", threadId: "mem", requestId: item.requestId, answer: "branch", answers: ["branch"] }, "covey-loop", "sup");
+    await h.settle();
+    assert.deepEqual(h.given(), { "Which way should the fix land?": "branch" });
+  } finally { await h.cleanup(); }
+});
+
+test("the reminder waits for an idle supervisor", async () => {
+  const h = setup();
+  try {
+    await h.askFromMember();
+    await h.settle();
+    const item = h.pendingItem();
+    h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_REMIND_MS - 1000).toISOString() } } as QuestionItem);
+    const s = h.db.getThread("sup")!;
+    h.db.putThread({ ...s, status: "running", latestTurn: { id: "t", state: "running", startedAt: new Date().toISOString() } as never });
+    assert.deepEqual(h.engine.fireRoutes(), [], "a busy supervisor is not reminded yet");
+    assert.equal(h.pendingItem().route?.remindedAt, undefined);
+    h.db.putThread(s);
+    assert.equal(h.engine.fireRoutes().length, 1, "an idle one is");
+  } finally { await h.cleanup(); }
+});
+
+test("routeNeedsReminder is due once, after the time, and only while the supervisor holds the request", () => {
+  const at = "2026-01-01T00:00:00.000Z";
+  const t0 = Date.parse(at);
+  assert.equal(routeNeedsReminder({ to: "s", state: "supervisor", at }, t0 + ROUTE_REMIND_MS - 1), false);
+  assert.equal(routeNeedsReminder({ to: "s", state: "supervisor", at }, t0 + ROUTE_REMIND_MS), true);
+  assert.equal(routeNeedsReminder({ to: "s", state: "supervisor", at, remindedAt: at }, t0 + 9 * ROUTE_REMIND_MS), false);
+  assert.equal(routeNeedsReminder({ to: "s", state: "escalated", at }, t0 + ROUTE_REMIND_MS), false);
+  assert.equal(routeNeedsReminder(undefined, t0 + ROUTE_REMIND_MS), false);
+});
+
+test("the words tell the supervisor to ask the reader itself, and never promise a question box", () => {
+  const item = { kind: "question", requestId: "abcdef12-0000", ...QUESTION, answers: [], status: "pending" } as unknown as QuestionItem;
+  const first = askTurnText(thread("member-id", "/x", "sup"), item);
+  assert.match(first, /Covey does not ask the reader for you/);
+  assert.match(first, /reminds you once/);
+  assert.doesNotMatch(first, /covey asks the reader directly/);
+  const again = reminderTurnText(thread("member-id", "/x", "sup"), item);
+  assert.match(again, /^covey ask:/);
+  assert.match(again, /in your own words/);
+  assert.match(again, /covey answer member-i abcdef12 --choice/);
+  const approval = { kind: "approval", requestId: "abcdef12-0000", toolName: "Bash", summary: "s", input: {}, status: "pending" } as unknown as ApprovalItem;
+  assert.match(reminderTurnText(thread("member-id", "/x", "sup"), approval), /--allow \| --deny/);
 });
 
 test("a long tool input is never cut in silence: the supervisor is told it did not see it all", () => {
@@ -176,7 +242,7 @@ test("a routed request that no session holds after a restart expires, and is nev
     // The daemon starts again: the session that asked is gone, and the request with it.
     const again = new Engine(h.db, MACHINE(), {});
     try {
-      h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_ESCALATE_MS - 1000).toISOString() } } as QuestionItem);
+      h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_REMIND_MS - 1000).toISOString() } } as QuestionItem);
       const supTurns = () => h.db.listItems("sup", 50).items.filter((i) => i.kind === "user").length;
       const before = supTurns();
       assert.deepEqual(again.fireRoutes(), [], "nothing escalates");

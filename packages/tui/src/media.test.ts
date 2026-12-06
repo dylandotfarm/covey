@@ -51,14 +51,15 @@ test("a rectangle past the diacritic table is clamped, never mismarked", () => {
   assert.equal(stringWidth(rows[0]!), MAX_CELLS);
 });
 
-test("covey's own width() cannot measure a painted row yet (#24)", () => {
-  // `width()` miscounts a combining mark (#24), which is why the overlay builds
-  // its own rows and never calls `wrapSpans`. This test states the gap rather
-  // than hiding it: when #24 lands, both numbers are 8 and inline media in the
-  // transcript becomes possible.
+test("covey's own width() measures the cells of a painted row, and not its escape (#24)", () => {
+  // A placeholder cell is one column and its two combining marks are none, so
+  // the cells measure 8 to `width()` as they do to ink. The colour escape is
+  // still counted, because a span never carries an escape: the colour belongs
+  // in `Span.color`, and inline media in the transcript has to put it there.
   const row = placeholderRows(1, 8, 1)[0]!;
   assert.equal(stringWidth(row), 8);
-  assert.ok(width(row) > 8, "width() counts the marks and the escape — see #24");
+  assert.equal(width(row.replace(/\u001b\[[^m]*m/g, "")), 8);
+  assert.ok(width(row) > 8, "width() counts the text of an escape; keep escapes out of a span");
 });
 
 // ---------------------------------------------------------------------------
