@@ -23,7 +23,7 @@
  */
 import type { JournalEntry, PanelAnswer } from "@covey/protocol";
 import type { Db } from "./db.js";
-import { runCommand } from "./extensionCommand.js";
+import { firstLine, runCommand } from "./extensionCommand.js";
 import type { Extensions } from "./extensions.js";
 import { PANEL_MAX_OUTPUT_BYTES, readPanelOutput, type PanelDef } from "./panelConfig.js";
 import { redactDeep, redactor } from "./redact.js";
@@ -114,9 +114,12 @@ export class PanelRunner {
     const at = new Date(this.host.now()).toISOString();
     const was = db.getPanelState(ext, id) ?? {};
     let scrub = (s: string) => s;
-    const fail = (why: string) => {
-      db.putPanelState(ext, id, { ...was, hash: owned.hash, lastRunAt: at, lastError: scrub(why) });
-      if (was.lastError !== scrub(why)) this.host.log(`panel ${ext}/${id} failed: ${scrub(why)}`);
+    const fail = (raw: string) => {
+      // A reason may quote what the command printed: one line, and no control character reaches a terminal.
+      // Redact first: a secret value that holds a control character matches only before the clean.
+      const why = firstLine(scrub(raw)) || "it failed and said nothing";
+      db.putPanelState(ext, id, { ...was, hash: owned.hash, lastRunAt: at, lastError: why });
+      if (was.lastError !== why) this.host.log(`panel ${ext}/${id} failed: ${why}`);
       this.host.changed();
     };
     try {

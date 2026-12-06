@@ -259,3 +259,13 @@ test("a panel that hangs does not hold back the others", async (t) => {
   assert.deepEqual(texts(s.view()), ["fast"]);
   assert.match(s.engine.panelViews().find((p) => p.id === "slow")!.reason!, /did not finish in 1 seconds/);
 });
+
+test("a failure reason reaches the clients as one line of plain text", async (t) => {
+  // The TUI paints the reason as it is: an OSC 52 escape here wrote the reader's clipboard.
+  const s = setup({ panels: [{ id: "files", place: "sidebar", run: ["sh", "-c", `printf '\\033]52;c;aGk=\\007locked\\n' >&2; exit 1`], every: "1m" }] });
+  t.after(s.cleanup);
+  await s.install();
+  await s.tick();
+  assert.equal(s.view().state, "failed");
+  assert.equal(s.view().reason, "]52;c;aGk= locked");
+});

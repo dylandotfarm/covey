@@ -20,6 +20,13 @@ export const PANEL_MAX_EVENT_KINDS = 10;
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
+/**
+ * The control characters of C0, DEL and C1. The TUI writes a row to the
+ * terminal as it is, so a newline paints over the next row and an escape is a
+ * command to the terminal: move the cursor, or write the reader's clipboard.
+ */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
+
 /** What a panel reads from the journal of this machine: the newest events of these kinds. */
 export interface PanelReads { kinds: string[]; limit: number }
 
@@ -49,7 +56,7 @@ export function readPanels(raw: unknown, files: Map<string, Buffer>): PanelDef[]
     if (out.some((x) => x.id === id)) return { error: `the panel ${id} is written twice` };
     const bad = Object.keys(o).find((k) => !["id", "title", "place", "run", "every", "timeout", "events"].includes(k));
     if (bad) return { error: `"${bad}" of the panel ${id} is not a field; the fields are id, title, place, run, every, timeout and events` };
-    if (o.title !== undefined && (typeof o.title !== "string" || !o.title.trim() || o.title.length > 80)) return { error: `"title" of the panel ${id} is a short string` };
+    if (o.title !== undefined && (typeof o.title !== "string" || !o.title.trim() || o.title.length > 80 || CONTROL.test(o.title))) return { error: `"title" of the panel ${id} is a short string of plain text` };
     if (typeof o.place !== "string" || !(PANEL_PLACES as readonly string[]).includes(o.place)) return { error: `"place" of the panel ${id} is one of ${PANEL_PLACES.join(", ")}, not ${JSON.stringify(o.place)}` };
     const run = o.run;
     if (!Array.isArray(run) || run.length === 0 || run.some((a) => typeof a !== "string" || a.includes("\0"))) return { error: `the "run" of the panel ${id} must be a list of strings: the program, then its arguments` };
@@ -82,10 +89,16 @@ function readReads(id: string, raw: unknown): PanelReads | null | { error: strin
   return { kinds: [...new Set(kinds as string[])], limit };
 }
 
+/** What is wrong with a string a panel prints, or null. */
+function controlIn(at: string, k: string, v: string): { error: string } | null {
+  const c = CONTROL.exec(v)?.[0];
+  return c === undefined ? null : { error: `${at}: "${k}" holds the control character U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}; a row is one line of plain text` };
+}
+
 const text = (at: string, k: string, v: unknown, required: boolean): string | undefined | { error: string } => {
   if (v === undefined) return required ? { error: `${at}: "${k}" is missing` } : undefined;
   if (typeof v !== "string" || (required && !v) || v.length > PANEL_MAX_TEXT) return { error: `${at}: "${k}" is a string of ${required ? "1" : "0"} to ${PANEL_MAX_TEXT} characters` };
-  return v;
+  return controlIn(at, k, v) ?? v;
 };
 
 function readLink(at: string, l: unknown): EventLink | { error: string } {
@@ -95,7 +108,9 @@ function readLink(at: string, l: unknown): EventLink | { error: string } {
   if (bad) return { error: `${at}: "${bad}" is not a field of a link; the fields are kind, label and url` };
   if (typeof o.kind !== "string" || !["pull", "issue", "thread", "ticket", "other"].includes(o.kind)) return { error: `${at}: "kind" of a link is one of pull, issue, thread, ticket, other` };
   if (typeof o.label !== "string" || !o.label || o.label.length > 200) return { error: `${at}: "label" of a link is a short string` };
-  if (typeof o.url !== "string" || !/^https?:\/\/\S+$/u.test(o.url) || o.url.length > 2000) return { error: `${at}: "url" of a link is an http or https address` };
+  const ctl = controlIn(at, "label", o.label);
+  if (ctl) return ctl;
+  if (typeof o.url !== "string" || !/^https?:\/\/\S+$/u.test(o.url) || CONTROL.test(o.url) || o.url.length > 2000) return { error: `${at}: "url" of a link is an http or https address` };
   return { kind: o.kind as EventLink["kind"], label: o.label, url: o.url };
 }
 

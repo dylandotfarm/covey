@@ -457,7 +457,7 @@ export class Engine {
     for (const ev of call.events) {
       try {
         const out = await runCommand({ argv: prepared.argv, cwd: prepared.cwd, env: prepared.env, stdin: JSON.stringify(ev), timeoutMs: run.timeoutMs ?? COMMAND_TIMEOUT_MS, maxBytes: 1024 * 1024 });
-        last = outputLine(out.stdout);
+        last = outputLine(scrub(out.stdout));
       } catch (e: unknown) {
         throw new Error(scrub(e instanceof Error ? e.message : String(e)));
       }
@@ -493,7 +493,7 @@ export class Engine {
       const scrub = (text: string) => { const a = this.redact(threadId, text); return own ? own(a) : a; };
       try {
         const out = await runCommand({ argv: prepared.argv, cwd: prepared.cwd, env: prepared.env, stdin: "{}", timeoutMs: def.timeoutMs, maxBytes: 1024 * 1024 });
-        const line = scrub(outputLine(out.stdout)).slice(0, 200);
+        const line = outputLine(scrub(out.stdout)).slice(0, 200);
         this.note(threadId, "info", `${def.label}: done${line ? ` — ${line}` : ""}`);
         return { extension: found.extension, label: def.label, output: line };
       } catch (e: unknown) {
