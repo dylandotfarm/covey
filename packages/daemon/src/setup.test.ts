@@ -135,7 +135,7 @@ test("with Claude Code not ready, the first-run chat names the login and starts 
   const { threadId } = await c.engine.openChat({ setup: true });
   const note = c.items(threadId).find((i) => i.kind === "note") as SystemNoteItem;
   assert.equal(note.tone, "warning");
-  assert.match(note.text, /Claude Code comes first.*!claude login/s);
+  assert.match(note.text, /^To log in to Claude Code, type !claude login here\./);
   assert.equal(c.items(threadId).some((i) => i.kind === "user"), false, "no turn that would only fail");
 });
 

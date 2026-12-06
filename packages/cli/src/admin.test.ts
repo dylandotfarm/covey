@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Command, Project, Thread } from "@covey/protocol";
 import { cleanRemote } from "@covey/client";
-import { adminCommands, findProject, parseAdminArgs, renderProjects, runAdmin, type AdminRequest, type AdminSnapshot, type AdminVerb } from "./admin.js";
+import { NO_WEB, SERVES_WEB, adminCommands, findProject, parseAdminArgs, renderProjects, runAdmin, type AdminRequest, type AdminSnapshot, type AdminVerb } from "./admin.js";
 import type { Rpc } from "./loop.js";
 
 const parse = (line: string, io = {}) => parseAdminArgs(line.split(" "), io);
@@ -126,7 +126,7 @@ test("the key and the thread go to the daemon at hello, and its refusal comes ba
  * A fleet of fakes: this machine (`here`, the chat's) and the peers it knows of.
  * Each records what it was asked, so a test reads which machine did what.
  */
-function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean }[], o: { deny?: boolean; record?: boolean } = {}) {
+function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean; web?: boolean }[], o: { deny?: boolean; record?: boolean } = {}) {
   // The real daemon puts its whole MachineInfo record in the snapshot (#292).
   const snapOf = (name: string, snap: AdminSnapshot) => (o.record ? { ...snap, machine: { name, machineId: `m-${name}` } } : snap);
   const calls: [string, string, unknown][] = [];
@@ -147,7 +147,7 @@ function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null;
     assert.match(url, /token=tok/);
     if (peer.asleep) return new Promise(() => {});
     return rpcFor(peer.name, (m) => {
-      if (m === "hello") return { name: peer.calls ?? peer.name, machineId: peer.machineId ?? `m-${peer.name}`, settings: { fleet: peer.fleet ?? null } };
+      if (m === "hello") return { name: peer.calls ?? peer.name, machineId: peer.machineId ?? `m-${peer.name}`, settings: { fleet: peer.fleet ?? null, ...(peer.web ? { webEnabled: true } : {}) } };
       if (m === "shell.snapshot") return snapOf(peer.name, peer.snap ?? SNAP);
       return { ok: true };
     });
@@ -234,6 +234,18 @@ test("--on reaches only this fleet, and names what it could not reach", async ()
     "  desk  (this machine, where the chat runs)",
     "  box",
     "  pi  did not answer: no answer in 0.05s",
+    NO_WEB,
+    "act on one with covey admin --on <machine> …",
+  ]);
+});
+
+test("the machine list says which machine serves the web client (#320)", async () => {
+  const f = fakeFleet([{ name: "box", web: true }, { name: "pi" }]);
+  const list = await runAdmin({ kind: "machines" }, CHAT_ENV, f.connect, 50);
+  assert.deepEqual(list.lines, [
+    "  desk  (this machine, where the chat runs)",
+    `  box${SERVES_WEB}`,
+    "  pi",
     "act on one with covey admin --on <machine> …",
   ]);
 });
@@ -258,7 +270,7 @@ test("--on finds a machine by its saved name or its own, and never dials this ma
   const list = await runAdmin({ kind: "machines" }, CHAT_ENV, f.connect, 50);
   assert.deepEqual(list.lines.slice(0, 2), ["  desk  (this machine, where the chat runs)", "  box-linux"]);
   assert.ok(!f.calls.some(([who]) => who === "desk-tailnet"));
-  assert.equal(list.lines.length, 3, "this machine is not listed again as one that did not answer");
+  assert.equal(list.lines.length, 4, "this machine is not listed again as one that did not answer");
 });
 
 const BOX_SNAP: AdminSnapshot = {

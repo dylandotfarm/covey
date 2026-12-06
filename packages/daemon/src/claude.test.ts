@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Query, SessionStore } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, Query, SessionStore } from "@anthropic-ai/claude-agent-sdk";
 import type { SlashCommandInfo, TimelineItem } from "@covey/protocol";
 import { ClaudeSession, type SessionSink } from "./claude.js";
 
@@ -111,6 +111,33 @@ test("the session takes the covey plugin, and asks for none when there is none",
   };
   assert.deepEqual(start(["/srv/covey/plugin"]).plugins, [{ type: "local", path: "/srv/covey/plugin" }]);
   assert.equal(start().plugins, undefined, "no plugin, no option: the SDK must not be handed an empty list");
+});
+
+test("the covey chat runs covey's read-only commands with no approval, and no other session does (#320)", () => {
+  const sink: SessionSink = {
+    now: () => "2026-01-01T00:00:00Z",
+    upsertItem: () => {}, getItemByToolUse: () => null,
+    onStatus: () => {}, onTurnComplete: () => {}, onUnpromptedTurn: () => null, onSessionInit: () => {}, onModelUsed: () => {},
+    onCommands: () => {},
+  };
+  const store = { append: () => {}, load: () => null, listSessions: () => [] } as unknown as SessionStore;
+  const start = (adminKey?: string): Options => {
+    let options: Options | null = null;
+    new ClaudeSession(
+      { threadId: "t-42", sessionId: "s1", projectId: "p-9", cwd: "/tmp", model: null, permissionMode: "default", permissionModeExplicit: false, streaming: false, resume: false, sessionStore: store, ...(adminKey ? { adminKey } : {}) },
+      sink,
+      (args) => { options = args.options as Options; return fakeQuery([]).q; },
+    ).start();
+    return options!;
+  };
+  const chat: string[] = start("k").allowedTools ?? [];
+  assert.ok(chat.includes("Bash(covey setup)"));
+  assert.ok(chat.includes("Bash(covey admin projects:*)"));
+  // A command that prints the token, or that writes, still asks.
+  assert.ok(!chat.some((r) => r.includes("covey info")), "covey info prints the daemon token (#319)");
+  assert.ok(!chat.some((r) => /covey admin (project|thread|secret|model|decisions|chat)\b/.test(r)), "no admin verb that writes");
+  assert.ok(!chat.some((r) => r.includes("threads get")), "--out writes a file");
+  assert.equal(start().allowedTools, undefined, "an ordinary thread gets no rule");
 });
 
 test("the `/` menu is read off the session as soon as it starts", async () => {

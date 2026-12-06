@@ -86,7 +86,7 @@ export async function summariseReply(text: string, cwd: string, abort = new Abor
       },
     });
     for await (const msg of q) {
-      if (msg.type === "result") return msg.subtype === "success" ? cleanDigest(msg.result) : null;
+      if (msg.type === "result") return msg.subtype === "success" && !msg.is_error ? cleanDigest(msg.result) : null;
     }
     return null;
   } catch {

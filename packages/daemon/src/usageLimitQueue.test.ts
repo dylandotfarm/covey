@@ -221,9 +221,10 @@ test("a turn that had started is carried on rather than sent again", async (t) =
 
 /**
  * Claude Code writes the refusal twice, as an assistant message and again as
- * the error result. Without this a turn refused before its first word would
- * look like one that had started, and the model would be told to go on from a
- * point it never reached.
+ * the error result. The error takes the place of that message (#318), so the
+ * reader reads it once. Without this a turn refused before its first word
+ * would look like one that had started, and the model would be told to go on
+ * from a point it never reached.
  */
 test("the refusal itself is not work the turn did", async (t) => {
   const s = setup();
@@ -231,10 +232,8 @@ test("the refusal itself is not work the turn did", async (t) => {
   s.newThread("t1");
   s.cli.refusal = REFUSED;
   await s.send("t1", "write the tests");
-  assert.ok(
-    s.engine.threadSnapshot("t1").items.some((i) => i.kind === "assistant" && (i as { text: string }).text === REFUSED),
-    "the fake CLI no longer reports the refusal the way Claude Code does",
-  );
+  const said = s.engine.threadSnapshot("t1").items.filter((i) => (i.kind === "assistant" || i.kind === "error") && (i as { text: string }).text === REFUSED);
+  assert.deepEqual(said.map((i) => i.kind), ["error"], "the refusal shows once, as the error");
   s.cli.refusal = null;
   s.advance(9 * 3_600_000);
   await s.tick();

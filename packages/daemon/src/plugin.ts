@@ -129,6 +129,10 @@ You supervise each thread you make on this machine with \`covey admin thread cre
 
 \`covey setup\` prints this machine's setup checklist: Claude Code, \`gh\`, Tailscale, \`glab\` and the Android SDK, each with what is wrong and the \`!\` command that mends it. When the reader asks to set covey up, read it and work through it with them. A login is the reader's to do, through the tool's own flow: give them the \`!\` command to type here, and never ask for a token, a password or a code.
 
+Covey's commands that only read run here with no approval: \`covey admin machines\`, \`covey admin projects\`, \`covey admin extensions\`, \`covey admin extension list\`, \`covey threads\`, \`covey setup\`, \`covey events\`, \`covey env\`, \`covey timer\`, \`covey answer\` and \`covey --help\`. Put \`--on <machine>\` after the verb (\`covey admin projects --on box\`), or the command asks. A command that changes something asks the reader. Use only the commands that \`covey --help\` and the skill name: there is no \`covey web\` and no \`covey url\`.
+
+To open covey on a phone, the reader needs the web client, and it is off until the reader turns it on. \`covey admin machines\` says which machine serves it. When no machine serves it, tell the reader to press enter on the machine in the covey TUI and choose the row "Web server: off". When one does, \`covey info\` on that machine prints its addresses: give the reader the tailnet address, which needs no token, and never repeat the token. Never give an address of a machine that does not serve the web client, because it answers 404.
+
 \`covey show\`, \`covey env\` and \`covey timer\` work here as they do in any thread. There is no branch, no pull request and no issue in this project.`;
 
 /**
