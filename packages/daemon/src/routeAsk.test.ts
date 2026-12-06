@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { MachineInfo, Project, QuestionItem, Thread } from "@covey/protocol";
-import { threadNeedsPerson } from "@covey/protocol";
+import type { ApprovalItem, MachineInfo, Project, QuestionItem, Thread } from "@covey/protocol";
+import { threadNeedsPerson, threadShownStatus } from "@covey/protocol";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
-import { ROUTE_ESCALATE_MS, askTurnText, supervisorOf } from "./routeAsk.js";
+import { ASK_INPUT_CHARS, ROUTE_ESCALATE_MS, askTurnText, supervisorOf } from "./routeAsk.js";
 
 /**
  * A question of a spawned thread goes to the thread that spawned it (#54).
@@ -53,6 +53,8 @@ test("a question reaches the supervisor and is quiet for the reader", async () =
     assert.equal(m.pendingApprovals, 0);
     assert.equal(m.routedAsks, 1);
     assert.equal(threadNeedsPerson(m), false, "the row of the member is quiet");
+    assert.equal(m.status, "waiting", "the session waits");
+    assert.equal(threadShownStatus(m), "running", "and every client paints a thread at work, not one that waits on the reader");
     const said = h.db.listItems("sup", 50).items.filter((i) => i.kind === "user" && i.system && /^covey ask:/.test(i.text));
     assert.equal(said.length, 1, "the supervisor read the question as a turn");
   } finally { await h.cleanup(); }
@@ -152,6 +154,39 @@ test("a supervisor that does not answer in time escalates, and a supervisor that
       assert.deepEqual(h.engine.fireRoutes(), [], "it escalates once");
     } finally { await h.cleanup(); }
   }
+});
+
+test("a long tool input is never cut in silence: the supervisor is told it did not see it all", () => {
+  const command = `echo ${"x".repeat(ASK_INPUT_CHARS)}; rm -rf ~`;
+  const item = { kind: "approval", requestId: "abcdef12-0000", toolName: "Bash", summary: "run a command", input: { command }, status: "pending" } as unknown as ApprovalItem;
+  const text = askTurnText(thread("member-id", "/x", "sup"), item);
+  assert.doesNotMatch(text, /rm -rf/, "the tail is past the cap");
+  assert.match(text, /Do not allow what you did not read/);
+  const short = askTurnText(thread("member-id", "/x", "sup"), { ...item, input: { command: "ls" } } as ApprovalItem);
+  assert.match(short, /Input: \{"command":"ls"\}/);
+  assert.doesNotMatch(short, /did not read/);
+});
+
+test("a routed request that no session holds after a restart expires, and is never escalated", async () => {
+  const h = setup();
+  try {
+    await h.askFromMember();
+    const item = h.pendingItem();
+    h.engine.shutdown();
+    // The daemon starts again: the session that asked is gone, and the request with it.
+    const again = new Engine(h.db, MACHINE(), {});
+    try {
+      h.db.putItem({ ...item, route: { ...item.route!, at: new Date(Date.now() - ROUTE_ESCALATE_MS - 1000).toISOString() } } as QuestionItem);
+      const supTurns = () => h.db.listItems("sup", 50).items.filter((i) => i.kind === "user").length;
+      const before = supTurns();
+      assert.deepEqual(again.fireRoutes(), [], "nothing escalates");
+      assert.equal(h.pendingItem().status, "expired");
+      assert.equal(h.db.getThread("mem")!.pendingApprovals, 0, "the row does not go loud for a request nobody can answer");
+      assert.equal(h.db.getThread("mem")!.routedAsks, undefined);
+      assert.ok(!h.db.listItems("mem", 50).items.some((i) => i.kind === "note" && /now waits on you/.test(i.text)));
+      assert.equal(supTurns(), before, "the supervisor is not told about it");
+    } finally { again.shutdown(); }
+  } finally { await h.cleanup(); }
 });
 
 // ---------------------------------------------------------------------------

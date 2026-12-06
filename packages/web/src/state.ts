@@ -13,7 +13,7 @@
  * and a thread on screen is named by its machine and its id.
  */
 import {
-  DEFAULT_LOD, KNOWN_MODELS, isChatProject, modelIsCurrent, modelLabel, modelVersion, threadIsBusy, threadModel, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
+  DEFAULT_LOD, KNOWN_MODELS, isChatProject, modelIsCurrent, modelLabel, modelVersion, threadAwaitsSupervisor, threadIsBusy, threadModel, threadShownStatus, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
@@ -273,7 +273,7 @@ export type Tone = "busy" | "waiting" | "error" | "done" | "timer" | "idle";
  *  ended into an automated review is not the reader's again yet, and the green
  *  dot said it was while the line beside it said "under review". */
 export function threadTone(t: Thread): Tone {
-  if (t.pendingApprovals > 0 || t.status === "waiting") return "waiting";
+  if (threadShownStatus(t) === "waiting") return "waiting";
   // Before the error, which is the state the row is in: a turn that stopped
   // on the plan's usage limit is work covey is holding, not work that failed,
   // and a red row would send the reader to a thread with nothing to do in it.
@@ -664,6 +664,8 @@ export function relTime(iso: string | null, now = Date.now()): string {
 /** What the header says about a thread: the turn, then the session. */
 export function threadStatusLabel(t: Thread): string {
   if (t.pendingApprovals > 0) return "needs approval";
+  // A request that the supervisor holds is not the reader's (#54).
+  if (threadAwaitsSupervisor(t)) return "asked the thread that spawned it";
   if (t.status === "waiting") return "waiting for you";
   if (t.latestTurn?.state === "running") {
     // A turn no message asked for: a background task woke the agent (#156).

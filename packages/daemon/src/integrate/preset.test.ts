@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { presetForge, VerbFailed, type Preset, type RunCommand } from "./preset.js";
 import { UploadRefused } from "./forge.js";
+import { CommandFailed } from "../extensionCommand.js";
 import { signComment } from "./sign.js";
 import { READ_VERBS, VERB_NAMES, WRITE_VERBS } from "./verbs.js";
 
@@ -55,6 +56,16 @@ test("null is an answer, and a failing command is not null", async () => {
   const forge = presetForge({ cwd: "." }, f.preset, f.run);
   assert.equal(await forge.pullRequest("b"), null);
   await assert.rejects(forge.issue(1), (e) => e instanceof VerbFailed && /gh is not logged in/.test(e.message));
+});
+
+test("the secrets a preset was given never come back in its failure or its answer", async () => {
+  const secret = "s3cr3t-forge-token-value";
+  const f = fake({ pullRequestByNumber: { ...PR, title: `title ${secret}` }, issue: new CommandFailed(`auth failed for ${secret}`), pullRequest: { ...PR, mergeable: secret } });
+  f.preset.env = { FORGE_TOKEN: secret };
+  const forge = presetForge({ cwd: "." }, f.preset, f.run);
+  assert.equal((await forge.pullRequestByNumber(7))?.title, "title [secret]");
+  await assert.rejects(forge.issue(1), (e) => e instanceof VerbFailed && !e.message.includes(secret) && /auth failed for \[secret\]/.test(e.message));
+  await assert.rejects(forge.pullRequest("b"), (e) => e instanceof VerbFailed && !e.message.includes(secret) && /answer\.mergeable/.test(e.message));
 });
 
 test("a verb the preset does not give is refused by name", async () => {

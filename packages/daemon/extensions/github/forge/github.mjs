@@ -48,6 +48,9 @@ export function ghError(e) {
 }
 
 const NOT_FOUND = /no pull requests found|could not resolve to|not found|HTTP 404/i;
+// GitHub's answer for a repository the token cannot see. That is a failure of
+// access, and "none" would read as "no pull request" to the watch.
+const NO_REPOSITORY = /could not resolve to a repository/i;
 
 async function gh(args) {
   assertReadOnly(args);
@@ -59,7 +62,8 @@ async function ghWrite(args) {
     return (await run("gh", args, { timeout: CALL_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })).stdout;
   } catch (e) {
     const err = new Error(ghError(e));
-    err.notFound = NOT_FOUND.test(String(e?.stderr ?? e?.message ?? ""));
+    const said = String(e?.stderr ?? e?.message ?? "");
+    err.notFound = NOT_FOUND.test(said) && !NO_REPOSITORY.test(said);
     throw err;
   }
 }

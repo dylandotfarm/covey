@@ -24,7 +24,7 @@
 // This file holds no decision. Covey decides news, review, readiness and
 // signatures; this only reads and acts.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -78,9 +78,15 @@ async function fetchRemote({ fresh = false } = {}) {
   await fetched;
 }
 
-/** The commit a branch points at: the local branch, else the remote's, else null. */
+/**
+ * The commit a pull request's branch points at: what was pushed to the remote,
+ * as on a forge. The local branch is the author's checkout, and a commit there
+ * that was never pushed is one the reviewer never read, so it is read only
+ * when the repository has no remote.
+ */
 async function branchOid(branch) {
-  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+  const refs = (await hasRemote()) ? [`refs/remotes/origin/${branch}`] : [`refs/heads/${branch}`];
+  for (const ref of refs) {
     const oid = await gitOrNull(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
     if (oid) return oid;
   }
@@ -89,15 +95,63 @@ async function branchOid(branch) {
 
 // ---- the record ---------------------------------------------------------------
 
-/** A lock that a second command waits for, so two threads never lose a write. */
+/** The process that holds a lock, or null when the lock names none yet. */
+function lockOwner(lock) {
+  try {
+    const pid = Number(readFileSync(join(lock, "pid"), "utf8").trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch { return null; }
+}
+
+/** True when no process has this pid. A process of another user still counts as alive. */
+function gone(pid) {
+  try { process.kill(pid, 0); return false; } catch (e) { return e?.code === "ESRCH"; }
+}
+
+/** A lock that names no process is stale only once it is older than the moment between `mkdir` and the write of its pid. */
+const UNNAMED_LOCK_MS = 2_000;
+
+/** True when the lock is stale: its process is gone, or it never named one and is old. */
+function stale(lock) {
+  const owner = lockOwner(lock);
+  if (owner !== null) return gone(owner);
+  try { return Date.now() - statSync(lock).mtimeMs > UNNAMED_LOCK_MS; } catch { return false; }
+}
+
+/**
+ * Remove a stale lock, and say whether the caller may try again. The lock is
+ * first renamed to a name of this process alone, so two waiters can never
+ * both remove it: the second rename fails. The lock is judged again under
+ * the new name. When another command took it between the test and the
+ * rename, it is put back. If a third command took the lock in that moment as
+ * well, the put-back fails and two commands hold the record; that needs three
+ * commands inside a few microseconds, after one was killed.
+ */
+function breakStale(lock) {
+  if (!stale(lock)) return false;
+  const grave = `${lock}.stale-${process.pid}-${Date.now()}`;
+  try { renameSync(lock, grave); } catch { return true; }
+  if (stale(grave)) { rmSync(grave, { recursive: true, force: true }); return true; }
+  try { renameSync(grave, lock); } catch { /* see above */ }
+  return false;
+}
+
+/**
+ * A lock that a second command waits for, so two threads never lose a write.
+ * The lock names the process that holds it. The runner kills a command at its
+ * time limit, and a killed command runs no `finally`, so a lock whose process
+ * is gone is removed: without that, every later write fails until a person
+ * removes it.
+ */
 async function withState(change) {
   const dir = join(await commonDir(), "covey-local");
   mkdirSync(dir, { recursive: true });
   const lock = join(dir, "lock");
   const until = Date.now() + LOCK_WAIT_MS;
   for (;;) {
-    try { mkdirSync(lock); break; } catch (e) {
+    try { mkdirSync(lock); writeFileSync(join(lock, "pid"), String(process.pid)); break; } catch (e) {
       if (e?.code !== "EEXIST") throw e;
+      if (breakStale(lock)) continue;
       if (Date.now() > until) throw new Error(`another command holds ${lock}; remove it if no covey command runs`);
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -172,10 +226,11 @@ function decision(p) {
 /** Everything git knows about one record, as the verbs of covey ask for it. */
 async function describe(p) {
   const open = p.state === "OPEN";
+  // The base and the branch move under a pull request, as they do on a forge.
+  if (!p.mergedHead) await fetchRemote();
   let headOid = p.mergedHead ?? (await branchOid(p.head)), baseOid = null, mergeable = "UNKNOWN", stat = p.stat ?? { additions: 0, deletions: 0, files: [] };
   let status = "UNKNOWN";
   if (open) {
-    await fetchRemote(); // the base moves under a pull request, as it does on a forge
     baseOid = await gitOrNull(["rev-parse", "--verify", "--quiet", `${await baseRef(p.base)}^{commit}`]);
     mergeable = await mergeability(baseOid, headOid);
     stat = await diffStat(baseOid, headOid);
@@ -323,10 +378,10 @@ export const writes = {
   },
   async createPullRequest(i) {
     const branch = str(i, "branch"), base = str(i, "base"), author = await who();
-    const head = await branchOid(branch);
-    if (!head) throw new Error(`the branch ${branch} does not exist`);
-    // A forge refuses a pull request with no commit to merge, and so does this preset.
     await fetchRemote();
+    const head = await branchOid(branch);
+    if (!head) throw new Error((await hasRemote()) ? `the branch ${branch} is not on the remote; push it first` : `the branch ${branch} does not exist`);
+    // A forge refuses a pull request with no commit to merge, and so does this preset.
     const tip = await gitOrNull(["rev-parse", "--verify", "--quiet", `${await baseRef(base)}^{commit}`]);
     if (!tip) throw new Error(`the base branch ${base} does not exist`);
     const ahead = Number((await git(["rev-list", "--count", `${tip}..${head}`])).trim());

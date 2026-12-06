@@ -459,3 +459,22 @@ test("the directory left behind can push nothing: the first push sets no upstrea
   assert.equal(await git(was, "config", "--get", "branch.main.merge").catch(() => ""), "", "no upstream on the branch");
   await assert.rejects(git(was, "push"), /upstream|no destination|set the remote/i);
 });
+
+test("the export of a thread carries no credential that the remote URL holds (#258)", async (t) => {
+  const e = engineOn();
+  t.after(e.drop);
+  const base = { title: "api", workspaceRoot: e.dir, defaultModel: null, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+  e.db.putProject({ ...base, id: "pt", repositoryIdentity: "github.com/me/api", remoteUrl: "https://ghp_SECRET@github.com/me/api.git" } as Project);
+  e.db.putProject({ ...base, id: "ps", repositoryIdentity: "github.com/me/web", remoteUrl: "git@github.com:me/web.git" } as Project);
+  for (const [id, projectId] of [["tt", "pt"], ["ts", "ps"]] as const) {
+    e.db.putThread({
+      id, projectId, title: id, titleAuto: false, provider: "claude", sessionId: `s-${id}`, model: null, permissionMode: "default",
+      branch: null, worktreePath: null, status: "idle", lastError: null, pendingApprovals: 0, queuedTurns: 0, latestTurn: null,
+      lastMessageAt: null, archivedAt: null, pinnedAt: null, movedTo: null, createdAt: base.createdAt, updatedAt: base.updatedAt,
+    });
+  }
+  const token = await e.engine.exportThread("tt");
+  assert.equal(token.project.remoteUrl, "https://github.com/me/api.git", "the token stays on this machine");
+  assert.doesNotMatch(JSON.stringify(token.project), /ghp_SECRET/);
+  assert.equal((await e.engine.exportThread("ts")).project.remoteUrl, "git@github.com:me/web.git", "a URL with no credential goes as it is");
+});

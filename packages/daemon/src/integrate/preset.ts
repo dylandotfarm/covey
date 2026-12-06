@@ -29,6 +29,7 @@ import { checkAnswer, type Schema } from "./schema.js";
 import { unsign } from "./sign.js";
 import { VERBS, type Answer, type VerbName } from "./verbs.js";
 import { runCommand, CommandFailed, type CommandResult, type CommandSpec } from "../extensionCommand.js";
+import { redactDeep, redactor } from "../redact.js";
 
 /** The commands of one forge preset, ready to run. */
 export interface Preset {
@@ -63,16 +64,21 @@ export async function callVerb<V extends VerbName>(
   if (preset.refused) throw new VerbFailed(verb, preset.name, preset.refused);
   const argv = preset.verbs[verb];
   if (!argv) throw new VerbFailed(verb, preset.name, `this forge has no \`${verb}\``);
+  // The command holds the secrets its manifest names. Covey removes them from
+  // what the command said, as for a `run` action, before the answer goes to a
+  // thread, a note or `covey forge test`.
+  const own = redactor(preset.env);
+  const scrub = (text: string) => (own ? own(text) : text);
   let res: CommandResult;
   try {
     const timeoutMs = (VERBS[verb] as { timeoutMs?: number }).timeoutMs;
     res = await run({ argv, cwd, stdin: JSON.stringify({ verb, ...input }), env: preset.env, ...(timeoutMs ? { timeoutMs } : {}) });
   } catch (e) {
-    throw new VerbFailed(verb, preset.name, e instanceof CommandFailed ? e.message : String((e as Error)?.message ?? e));
+    throw new VerbFailed(verb, preset.name, scrub(e instanceof CommandFailed ? e.message : String((e as Error)?.message ?? e)));
   }
   const checked = checkAnswer(VERBS[verb].answer as Schema<Answer<V>>, res.stdout);
-  if (!checked.ok) throw new VerbFailed(verb, preset.name, checked.error);
-  return { answer: checked.value, ms: res.ms };
+  if (!checked.ok) throw new VerbFailed(verb, preset.name, scrub(checked.error));
+  return { answer: own ? redactDeep(checked.value, own) : checked.value, ms: res.ms };
 }
 
 /** A forge from a preset, with the writes that `options` allows. */
