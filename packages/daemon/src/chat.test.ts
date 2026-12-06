@@ -225,7 +225,7 @@ test("the chat makes a project and a thread, and a delete waits on the reader", 
   assert.ok(made, "the chat made the project");
   await rpc("admin.command", { command: { type: "thread.create", projectId: made.id, threadId: "t2", sessionId: "s2", title: "Flash the board" } });
   const t2 = s.db.getThread("t2")!;
-  assert.deepEqual(t2.origin, { by: "user", client: "covey chat" }, "what the chat makes is the reader's, and not the chat's child");
+  assert.deepEqual(t2.origin, { by: "user", client: "covey chat", parentThreadId: chat.threadId }, "what the chat makes is the reader's, and the chat supervises it (#310)");
 
   await assert.rejects(rpc("admin.command", { command: { type: "machine.settings", webEnabled: true } }), (e: RpcError) => e.code === "unsupported");
 
@@ -275,6 +275,15 @@ test("an approval whose command went away expires rather than waiting on screen"
   const ask = s.engine.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval") as ApprovalItem;
   assert.equal(ask.status, "expired");
   assert.ok(s.db.getThread("t1"), "nothing was deleted");
+});
+
+test("the chat supervises the thread it makes, whatever parent the command names (#310)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  const chat = await s.engine.openChat();
+  await s.engine.adminCommand({ type: "thread.create", projectId: s.db.getThread("t1")!.projectId, threadId: "t3", sessionId: "s3", title: "Other", origin: { by: "agent", parentThreadId: "t1" } }, chat.threadId);
+  assert.deepEqual(s.db.getThread("t3")!.origin, { by: "user", client: "covey chat", parentThreadId: chat.threadId });
 });
 
 test("a delete from the admin tier needs the chat's own conversation to ask in", async (t) => {

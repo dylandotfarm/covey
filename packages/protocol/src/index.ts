@@ -2256,8 +2256,11 @@ export interface ApprovalItem extends ItemBase {
  * (`ThreadOrigin.parentThreadId`) and keeps the item on this thread, so the
  * reader can still answer it.
  *  - `supervisor`: the supervisor holds it. The row of this thread is quiet.
- *  - `escalated`: the supervisor did not answer, or is gone. The reader holds
- *    it, and `reason` says why.
+ *    A supervisor that does not answer gets one reminder (#310), and the
+ *    request then waits on it with no time limit. Covey never asks the reader
+ *    out of the blue for a thread they do not use.
+ *  - `escalated`: the supervisor is gone (archived, moved or deleted), or covey
+ *    could not send it the turn. The reader holds it, and `reason` says why.
  */
 export interface AskRoute {
   to: ThreadId;
@@ -2266,6 +2269,8 @@ export interface AskRoute {
   at: string;
   /** Present when `state` is `escalated`. One sentence for the reader. */
   reason?: string;
+  /** When covey sent the supervisor its one reminder, ISO 8601. */
+  remindedAt?: string;
 }
 
 /** One question inside an `AskUserQuestion` call. */
