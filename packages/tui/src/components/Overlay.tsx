@@ -5,6 +5,7 @@ import { sumUsage, usageRows, fmtTokens, fmtCost, USAGE_WINDOWS, type Overlay } 
 import { PLACEMENT_RULE } from "../run.js";
 import { T } from "../theme.js";
 import { truncate, SPINNER } from "../lines.js";
+import { padStartTo, padTo } from "../width.js";
 import { hyperlinksEnabled, openGesture, osc8, webUrl } from "../links.js";
 import { placeholderRows } from "../media.js";
 
@@ -132,7 +133,7 @@ export function OverlayView({ overlay, cursor, filter, checked, width, height, u
             // A swatch is one column per colour and one of gutter after it.
             const swatch = o.swatch ?? [];
             const avail = w - 6 - mark.length - (swatch.length ? swatch.length + 1 : 0) - (o.hint ? o.hint.length + 1 : 0);
-            return <Text key={o.id} backgroundColor={sel ? T.selection : undefined} color={sel ? T.text : T.muted}>{" "}<Text color={many?.marked.has(o.id) ? T.accent : T.subtle}>{mark}</Text>{swatch.map((c, j) => <Text key={j} color={c}>█</Text>)}{swatch.length ? " " : ""}{truncate(o.label, avail).padEnd(avail)}<Text color={T.subtle}>{o.hint ? " " + o.hint : ""}</Text></Text>;
+            return <Text key={o.id} backgroundColor={sel ? T.selection : undefined} color={sel ? T.text : T.muted}>{" "}<Text color={many?.marked.has(o.id) ? T.accent : T.subtle}>{mark}</Text>{swatch.map((c, j) => <Text key={j} color={c}>█</Text>)}{swatch.length ? " " : ""}{padTo(truncate(o.label, avail), avail)}<Text color={T.subtle}>{o.hint ? " " + o.hint : ""}</Text></Text>;
           })}
           {filtered.length === 0 && <Text color={T.subtle} italic> no matches</Text>}
           {toggle && <Text color={checked ? T.accent : T.subtle}> {checked ? "[x]" : "[ ]"} {truncate(toggle, w - 10)}</Text>}
@@ -192,7 +193,7 @@ function UsageBody({ overlay, width, maxRows }: { overlay: Extract<Overlay, { ki
   // rest. One column over and every row wraps onto a second line.
   const inner = width - 4;
   const labelW = Math.max(12, inner - COLS.reduce((n, c) => n + c, 0));
-  const cell = (s: string, n: number) => truncate(s, n).padStart(n);
+  const cell = (s: string, n: number) => padStartTo(truncate(s, n), n);
   return (
     <Box flexDirection="column">
       <Box>
@@ -209,18 +210,18 @@ function UsageBody({ overlay, width, maxRows }: { overlay: Extract<Overlay, { ki
         </Text>
       </Box>
       <Text color={T.subtle}>
-        {truncate(`${period.label}, all machines`, labelW).padEnd(labelW)}
+        {padTo(truncate(`${period.label}, all machines`, labelW), labelW)}
         {cell("est.", COLS[0])}{cell("turns", COLS[1])}{cell("in", COLS[2])}{cell("out", COLS[3])}{cell("cache", COLS[4])}
       </Text>
       <Text color={T.text} bold>
-        {truncate("Total", labelW).padEnd(labelW)}
+        {padTo(truncate("Total", labelW), labelW)}
         {cell(fmtCost(total.estimatedCostUsd), COLS[0])}{cell(String(total.turns), COLS[1])}
         {cell(fmtTokens(total.inputTokens), COLS[2])}{cell(fmtTokens(total.outputTokens), COLS[3])}
         {cell(fmtTokens(total.cacheReadInputTokens + total.cacheCreationInputTokens), COLS[4])}
       </Text>
       {rows.slice(0, maxRows).map((r) => (
         <Text key={r.key} color={T.muted}>
-          {truncate(r.machine ? `${r.label} · ${r.machine}` : r.label, labelW).padEnd(labelW)}
+          {padTo(truncate(r.machine ? `${r.label} · ${r.machine}` : r.label, labelW), labelW)}
           {cell(fmtCost(r.total.estimatedCostUsd), COLS[0])}{cell(String(r.total.turns), COLS[1])}
           {cell(fmtTokens(r.total.inputTokens), COLS[2])}{cell(fmtTokens(r.total.outputTokens), COLS[3])}
           {cell(fmtTokens(r.total.cacheReadInputTokens + r.total.cacheCreationInputTokens), COLS[4])}
@@ -339,7 +340,7 @@ function RunBody({ run, machineName, marked, cursor, busy, width, maxRows }: {
   const inner = width - 4;
   const taskW = Math.max(10, inner - 2 - RUN_COLS.state - RUN_COLS.machine - RUN_COLS.branch - RUN_COLS.pr);
   const start = Math.max(0, Math.min(cursor - Math.floor(maxRows / 2), run.members.length - maxRows));
-  const cell = (s: string, n: number) => truncate(s, n).padEnd(n);
+  const cell = (s: string, n: number) => padTo(truncate(s, n), n);
   return (
     <Box flexDirection="column">
       <Text color={T.subtle}>{truncate(run.goal, inner)}</Text>

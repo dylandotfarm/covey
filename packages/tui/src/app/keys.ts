@@ -15,6 +15,7 @@ import { newThread } from "./projects.js";
 import { acceptMenu, handleComposerKey } from "./composer.js";
 import { handleSidebarKey } from "./sidebarKeys.js";
 import { keyBytes } from "../termScreen.js";
+import { cutTo } from "../width.js";
 
 export function onInput(app: AppCtx, rawInput: string, rawKey: Key) {
   const { cellSize, pending, state, store, termOpen } = app;
@@ -280,12 +281,13 @@ export function handleTerminalKey(app: AppCtx, input: string, key: AppKey) {
   if (key.shift && key.downArrow) return scrollPane(app, 1);
   if (key.upArrow) return store.recallTerminal(-1);
   if (key.downArrow) return store.recallTerminal(1);
-  if (key.leftArrow) return store.setTerminalDraft(term.draft, term.caret - 1);
-  if (key.rightArrow) return store.setTerminalDraft(term.draft, term.caret + 1);
+  if (key.leftArrow) return store.setTerminalDraft(term.draft, Ed.prevCaret(term.draft, term.caret));
+  if (key.rightArrow) return store.setTerminalDraft(term.draft, Ed.nextCaret(term.draft, term.caret));
   if (key.return) return void store.sendTerminal();
   if (key.backspace || key.delete) {
     if (term.caret === 0) return;
-    return store.setTerminalDraft(term.draft.slice(0, term.caret - 1) + term.draft.slice(term.caret), term.caret - 1);
+    const from = Ed.prevCaret(term.draft, term.caret);
+    return store.setTerminalDraft(term.draft.slice(0, from) + term.draft.slice(term.caret), from);
   }
   // A chunk of several characters is a paste, and it goes in whole — there is
   // no chip here, because a shell prompt is one line and a pasted command is
@@ -344,9 +346,9 @@ export function openRewind(app: AppCtx) {
   const t = state.view?.thread;
   const turns = [...(state.view?.items.values() ?? [])].filter((i): i is UserMessageItem => i.kind === "user" && !!i.turnId && !i.queued && !i.folded).sort((a, b) => b.seq - a.seq);
   if (!t || turns.length === 0) return store.notify("no turns to revert", "error");
-  return openPick("Revert to before which turn?", turns.map((u) => ({ id: u.turnId!, label: u.text.split("\n")[0]!.slice(0, 70), hint: new Date(u.createdAt).toLocaleTimeString() })), (turnId) => {
+  return openPick("Revert to before which turn?", turns.map((u) => ({ id: u.turnId!, label: cutTo(u.text.split("\n")[0]!, 70), hint: new Date(u.createdAt).toLocaleTimeString() })), (turnId) => {
     const u = turns.find((x) => x.turnId === turnId)!;
-    openPick(`Revert files and conversation to before "${u.text.slice(0, 40)}"?`, [{ id: "no", label: "Cancel" }, { id: "yes", label: "Revert — this turn and everything after it are discarded" }], (ans) => {
+    openPick(`Revert files and conversation to before "${cutTo(u.text, 40)}"?`, [{ id: "no", label: "Cancel" }, { id: "yes", label: "Revert — this turn and everything after it are discarded" }], (ans) => {
       store.setOverlay(null);
       if (ans === "yes") void store.revertTurn(t.id, turnId);
     });
