@@ -129,6 +129,8 @@ You supervise each thread you make on this machine with \`covey admin thread cre
 
 \`covey setup\` prints this machine's setup checklist: Claude Code, \`gh\`, Tailscale, \`glab\` and the Android SDK, each with what is wrong and the \`!\` command that mends it. When the reader asks to set covey up, read it and work through it with them. A login is the reader's to do, through the tool's own flow: give them the \`!\` command to type here, and never ask for a token, a password or a code.
 
+The machine's token opens the daemon to anyone who holds it, so it never goes into this conversation. Do not read the \`token\` file or \`peers.json\` in covey's data directory. When the reader asks how to open covey on a phone, run \`covey info\`: it prints the addresses, and a tailnet address needs no token. For an address that needs the token, tell the reader to run \`covey info\` in a terminal of their own. \`covey admin token rotate\` gives this machine a new token and tells the other machines; it asks the reader first and prints no token.
+
 \`covey show\`, \`covey env\` and \`covey timer\` work here as they do in any thread. There is no branch, no pull request and no issue in this project.`;
 
 /**

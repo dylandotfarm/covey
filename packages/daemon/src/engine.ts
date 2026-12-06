@@ -8,7 +8,7 @@ import type {
 } from "@covey/protocol";
 import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
-import type { ClaudeInstall, ForgeLinks, ModelChoice, SetupRow } from "@covey/protocol";
+import type { ClaudeInstall, ForgeLinks, ModelChoice, PeerMachine, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
 import type { AgentBackend, AgentCapabilities, AgentModels, AgentSession, SessionSink } from "./agentSession.js";
@@ -158,6 +158,13 @@ export interface EngineOptions {
   now?: () => number;
   /** Where the daemon writes its own lines. */
   log?: (m: string) => void;
+  /**
+   * Every machine token this daemon knows: its own, and each peer's (#319).
+   * The redactor replaces each one in every item, every transcript line and
+   * every shell's output, as it replaces a secret. `main.ts` hands in
+   * `knownTokens`; a test passes none, or a list.
+   */
+  machineTokens?: () => string[];
   /** The fingerprint of the credential store. A test hands in a stand-in, so
    *  a rotation is a variable rather than a login. */
   credentialStamp?: () => Promise<string | null>;
@@ -1061,10 +1068,35 @@ export class Engine {
       // later with an environment behind it.
       if (!t) return value;
       const p = this.db.getProject(t.projectId);
-      r = redactor(threadEnv(this.db, t.projectId, t.id), repositoryNames(p?.repositoryIdentity, p?.remoteUrl));
+      r = redactor({ ...threadEnv(this.db, t.projectId, t.id), ...this.tokenEnv() }, repositoryNames(p?.repositoryIdentity, p?.remoteUrl));
       this.redactors.set(threadId, r);
     }
     return r ? redactDeep(value, r) : value;
+  }
+
+  /**
+   * The machine tokens, as values for the redactor (#319). A token opens a
+   * daemon to anyone who holds it, so it is a secret of every thread, and
+   * `covey info` or a `cat` of the token file must not write one down. The
+   * names have a space in them, which no secret's name may have, so a secret
+   * never replaces one of them.
+   */
+  private tokenEnv(): Record<string, string> {
+    const out: Record<string, string> = {};
+    (this.opts.machineTokens?.() ?? []).forEach((t, i) => { if (t) out[`covey token ${i}`] = t; });
+    return out;
+  }
+
+  /** Keep the peer list a client sent. The peers' tokens are values the redactor replaces, so it is built again. */
+  private savePeerList(machines: unknown): void {
+    const list = Array.isArray(machines) ? (machines as Partial<PeerMachine>[]) : [];
+    savePeers(list.filter((m) => typeof m?.url === "string" && typeof m?.name === "string").map((m) => ({ name: m.name!, url: m.url!, ...(m.token ? { token: m.token } : {}), ...(m.machineId ? { machineId: m.machineId } : {}) })));
+    this.forgetRedactors();
+  }
+
+  /** The tokens moved (a rotation, a new peer list): build every redactor again. */
+  forgetRedactors(): void {
+    this.redactors.clear();
   }
 
   /**
@@ -1464,7 +1496,7 @@ export class Engine {
         // Not broadcast: the list is for the page this daemon serves, and it
         // is not part of `MachineInfo`. A client that wants it asks
         // `machine.access`.
-        savePeers(Array.isArray(cmd.machines) ? cmd.machines.filter((m) => typeof m?.url === "string" && typeof m?.name === "string").map((m) => ({ name: m.name, url: m.url, ...(m.token ? { token: m.token } : {}), ...(m.machineId ? { machineId: m.machineId } : {}) })) : []);
+        this.savePeerList(cmd.machines);
         return this.db.shellSeq();
       }
       case "project.create": {

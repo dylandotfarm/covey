@@ -4,7 +4,8 @@ import { appBuild, canBuildApp } from "./apk.js";
 import { PROTOCOL_VERSION, type ClaudeInstall, type MachineInfo } from "@covey/protocol";
 import { claudeInstallInfo } from "./claudeInfo.js";
 import { readModels } from "./models.js";
-import { dataDir, loadDaemonConfig, machineSettings, platformInfo, projectsDir, type DaemonConfig } from "./config.js";
+import { dataDir, knownTokens, loadDaemonConfig, machineSettings, platformInfo, projectsDir, writeToken, type DaemonConfig } from "./config.js";
+import { DaemonToken } from "./daemonToken.js";
 import { Db } from "./db.js";
 import { Engine, EngineError } from "./engine.js";
 import { startServer } from "./server.js";
@@ -37,18 +38,21 @@ export interface DaemonHandle {
   log: (m: string) => void;
 }
 
+/** The address a listener for `bind` opens on. */
+function listenHost(bind: string, ts: { ips: string[] } | null): string {
+  switch (bind) {
+    case "loopback": return "127.0.0.1";
+    case "all": return "0.0.0.0";
+    case "tailnet": return ts?.ips.find((ip) => ip.includes(".")) ?? "127.0.0.1";
+    default: return bind;
+  }
+}
+
 export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHandle> {
   const log = opts.log ?? ((m: string) => process.stderr.write(`[coveyd] ${m}\n`));
   const config = loadDaemonConfig({ port: opts.port, bind: opts.bind, name: opts.name });
   const ts = await tailscaleSelf();
-  const hostFor = (bind: string): string => {
-    switch (bind) {
-      case "loopback": return "127.0.0.1";
-      case "all": return "0.0.0.0";
-      case "tailnet": return ts?.ips.find((ip) => ip.includes(".")) ?? "127.0.0.1";
-      default: return bind;
-    }
-  };
+  const hostFor = (bind: string): string => listenHost(bind, ts);
   const host = hostFor(config.bind);
   if (config.bind === "tailnet" && !ts) log("tailscale not running; binding to loopback only");
 
@@ -87,6 +91,8 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
   // a temporary config directory the SDK builds, which has no skills in it.
   const plugin = coveyPlugin(sourceRoot());
   log(plugin ? `plugin: ${plugin} (the /covey skill)` : "plugin: none, this daemon does not run from a checkout with plugin/");
+  // One token for every listener, so `machine.rotateToken` reaches them all (#319).
+  const token = new DaemonToken(config.token, writeToken);
   const updater = new Updater(config.machineId, log);
   // One app build per machine, shared with every listener, as the updater is.
   const builder = new AppBuilder(config.machineId, log);
@@ -97,17 +103,19 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
   const listen = async (bind: string, engine: Engine) => {
     const h = hostFor(bind);
     const opened: { close(): void; port: number }[] = [];
-    opened.push(await startServer({ config, engine, updater, builder, claude, host: h, log }));
+    opened.push(await startServer({ config, engine, updater, builder, claude, host: h, log, token }));
     // Also listen on loopback so the local TUI never needs credentials. A
     // wildcard listener already covers it, and a second bind would fail.
     if (h !== "127.0.0.1" && h !== "0.0.0.0") {
-      try { opened.push(await startServer({ config: { ...config }, engine, updater, builder, claude, host: "127.0.0.1", log })); }
+      try { opened.push(await startServer({ config: { ...config }, engine, updater, builder, claude, host: "127.0.0.1", log, token })); }
       catch (e: any) { log(`loopback listener unavailable: ${e.message}`); }
     }
     return { host: h, opened };
   };
   const engine = new Engine(db, machine, {
     log,
+    // The machine's own token and every peer's are secrets of every thread (#319).
+    machineTokens: () => knownTokens(token.current),
     // Which models this machine offers. Read from the Claude Code installed
     // here, so a machine on a newer Claude Code offers newer models without a
     // covey release, and a fleet where the installs differ says so per machine.

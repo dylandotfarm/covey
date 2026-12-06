@@ -3982,6 +3982,14 @@ export interface RpcMethods {
   /** The token and the addresses of this daemon, for a client that has one address and wants the others. */
   "machine.access": { params: Record<string, never>; result: MachineAccess };
   /**
+   * Give this machine a new token, close every socket the old one let in, and
+   * answer the new token (#319). From this machine only. A connection that
+   * names a thread is refused, except the covey chat, which asks the reader
+   * first. `covey token rotate` puts the answer into the peer list of every
+   * other machine, and prints none of it.
+   */
+  "machine.rotateToken": { params: Record<string, never>; result: { token: string } };
+  /**
    * Pull, reinstall if the lockfile moved, rebuild, and (unless `restart` is
    * false) restart the daemon. Returns as soon as the run starts; progress
    * arrives as `machine.update` pushes. A second call while one is running
