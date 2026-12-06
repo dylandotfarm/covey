@@ -268,6 +268,11 @@ test("an extension cannot be named for a covey event kind, and a source event ne
   const { matches } = await import("./rules.js");
   assert.match(extensionNameError("pr")!, /first word of covey's own event kinds/);
   assert.equal(extensionNameError("files"), null);
+  // Every kind of covey's holds its first word, also the kinds added after sources.
+  const { COVEY_EVENT_KINDS } = await import("@covey/protocol");
+  for (const k of COVEY_EVENT_KINDS) assert.match(extensionNameError(k.split(".")[0]!)!, /first word of covey's own event kinds/, k);
+  const clicked = { id: "e", kind: "action.clicked", source: "action", sourceId: "s", key: "k", thread: "", data: {} } as never;
+  assert.equal(matches({ id: "x", on: "action.clicked", do: ["note"] }, clicked), false);
   const forged = { id: "e", kind: "pr.ready", source: "pr", sourceId: "s", key: "k", thread: "", data: { policy: "auto" } } as never;
   assert.equal(matches({ id: "ready.merge", on: "pr.ready", match: { policy: "auto" }, do: ["merge"] }, forged), false);
 });

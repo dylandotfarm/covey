@@ -12,7 +12,7 @@
  *    sidebar never pays for message bodies.
  */
 
-import type { EventsQuery, JournalEntry } from "./events.js";
+import { COVEY_EVENT_KINDS, type EventsQuery, type JournalEntry } from "./events.js";
 import type { PanelView } from "./panels.js";
 
 export const PROTOCOL_VERSION = 1;
@@ -1102,8 +1102,12 @@ export const EXTENSION_MANIFEST = "covey-extension.json";
 /** The one name an extension may not take: the built-in default preset's. */
 export const EXTENSION_RESERVED_NAME = "covey";
 
-/** The first words of covey's own event kinds. An extension's name is the front of every kind its sources print, so none may take one. */
-export const COVEY_KIND_PREFIXES: readonly string[] = ["pr", "review", "watch", "issue", "timer", "limit", "thread"];
+/**
+ * The first words of covey's own event kinds. An extension's name is the front
+ * of every kind its sources print, so none may take one. The list is read from
+ * `COVEY_EVENT_KINDS`, so a new kind adds its word here too.
+ */
+export const COVEY_KIND_PREFIXES: readonly string[] = [...new Set(COVEY_EVENT_KINDS.map((k) => k.split(".")[0]!))];
 
 /** `null` when `name` is a name an extension directory may have, else the reason. */
 export function extensionNameError(name: string): string | null {
