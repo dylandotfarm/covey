@@ -2450,7 +2450,7 @@ A small decision model (#206) can spare a thread a turn for a mechanical job: a 
 
 - **`covey decide`** (`decision.ask`) asks the machine's model typed questions about a state: `noul`, `choice` and `score`. The daemon finds the key and calls the host, and the caller gets each answer with `p`, the probability of the answer, and `sure`, which is true when `p` meets the machine's threshold. The caller never sees the key. A failure names its cause, and the caller treats it as "no".
 - **`"handles": true`** on a `run` action makes the bus wait for the command and read its last line as a verdict: `{"handled", "note", "turn", "push"}`. A handled event takes no more actions, so no turn goes for it. Any other output is "not handled".
-- **`"worktree": true`** runs that command in the thread's worktree. Covey starts it only on an idle thread and holds the thread while it runs, so a message, an archive, a move and a `/clear` wait for it.
+- **`"worktree": true`** runs that command in the thread's worktree. Covey starts it only on an idle thread and holds the thread while it runs, so a message waits in the queue and goes when the command ends. An archive, a move or a `/clear` from the reader is refused until then; covey's own archive after a merge (`archiveWhenIdle`) waits.
 - **`"push": true`** in the verdict asks covey to push. Covey pushes `HEAD` to the thread's own branch and to no other ref, never the base and never with force, and undoes the command's commits with `git reset --keep` when the push fails.
 
 ### The rules
