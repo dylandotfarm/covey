@@ -34,7 +34,7 @@
     "packages/tui/src/store.ts :: sidebarRows": 310,
     "packages/tui/src/store.ts :: sidebarRows > pushProject": 163,
     "packages/web/src/attach.ts :: readPicked": 82,
-    "packages/web/src/render.ts :: <anonymous>": 122
+    "packages/web/src/render.ts :: <anonymous>": 119
   },
   "any": {
     "packages/cli/src/env.test.ts": 3,
