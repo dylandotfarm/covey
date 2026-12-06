@@ -150,6 +150,13 @@ test("the question names what will run and where", () => {
   assert.match(q, /declares rules/);
 });
 
+test("the question names the forge, the rules and the actions, because each runs a command", () => {
+  const q = approvalQuestion(info({ hash: "abcdef1234567890", forge: ["pullRequest", "merge"], rules: ["mail"], actions: [{ id: "open-workspace", label: "Open" }] }), ["box"]);
+  assert.match(q, /forge of every project in that scope: the commands pullRequest, merge/);
+  assert.match(q, /the rules mail, which act when an event in that scope happens and may run its commands/);
+  assert.match(q, /the actions open-workspace/);
+});
+
 test("approve --on refuses a machine with the same files at another scope, because the hash does not cover the scope", async () => {
   const here = machine("home", [info({ scope: { kind: "project", pool: "org/x" } })]);
   const wide = machine("a", [info({ scope: { kind: "covey" } })]);
