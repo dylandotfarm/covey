@@ -113,7 +113,7 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
     return { host: h, opened };
   };
   const engine = new Engine(db, machine, {
-    log,
+    log, port: config.port,
     // The machine's own token and every peer's are secrets of every thread (#319).
     machineTokens: () => knownTokens(token.current),
     // Which models this machine offers. Read from the Claude Code installed
