@@ -5,7 +5,9 @@ import {
   lineStart, lineEnd, wordStart, wordEnd,
   deleteBack, deleteForward, deleteToLineStart, deleteToLineEnd,
   deleteWordBack, deleteWordForward, insert, normalisePaste,
+  nextCaret, prevCaret, clusterAt,
 } from "./editor.js";
+import stringWidth from "string-width";
 import { width } from "./lines.js";
 
 const texts = (v: string, w: number) => wrapEditorLines(v, w).map((l) => l.text);
@@ -149,4 +151,56 @@ test("single-character deletes and insert", () => {
 test("deletes at the start of a line join to the previous line", () => {
   assert.deepEqual(deleteBack({ value: "a\nb", caret: 2 }), { value: "ab", caret: 1 });
   assert.deepEqual(deleteWordBack({ value: "alpha\nbeta", caret: 6 }), { value: "beta", caret: 0 });
+});
+
+// #24: a combining mark or a ZWJ emoji can still get into the draft. The tab
+// cannot (`normalisePaste`), and its case is above.
+const E_ACUTE = "e\u0301";
+const FAMILY = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+
+test("every wrapped composer row of a combining mark or a ZWJ emoji paints inside its budget (#24)", () => {
+  const drafts: [string, string][] = [
+    ["combining mark", `caf${E_ACUTE} `.repeat(20)],
+    ["combining mark in one long token", E_ACUTE.repeat(40)],
+    ["ZWJ family", `${FAMILY} `.repeat(20)],
+    ["ZWJ family in one long token", FAMILY.repeat(20)],
+    ["mixed", `a${FAMILY}b${E_ACUTE}c 中文 `.repeat(10)],
+  ];
+  for (const w of [3, 7, 10, 23]) {
+    for (const [what, value] of drafts) {
+      const rows = wrapEditorLines(value, w);
+      for (const row of rows) {
+        assert.ok(stringWidth(row.text) <= w, `${what} at ${w}: a row painted ${stringWidth(row.text)}: ${JSON.stringify(row.text)}`);
+        // A row starts and ends between clusters, so no row holds half of one.
+        assert.ok(!/^[\u0300-\u036f\u200d]/.test(row.text), `${what} at ${w}: a row starts inside a cluster`);
+      }
+      // The rows own every offset of the draft, in order, with no gap.
+      for (let i = 1; i < rows.length; i++) assert.ok(rows[i]!.start >= rows[i - 1]!.start);
+    }
+  }
+});
+
+test("the caret steps over a whole cluster, and a delete takes the whole cluster (#24)", () => {
+  const value = `a${FAMILY}${E_ACUTE}b`;
+  const stops: number[] = [0];
+  for (let c = 0; c < value.length;) { c = nextCaret(value, c); stops.push(c); }
+  assert.deepEqual(stops, [0, 1, 1 + FAMILY.length, 1 + FAMILY.length + E_ACUTE.length, value.length]);
+  assert.equal(prevCaret(value, 1 + FAMILY.length), 1);
+  assert.deepEqual(deleteBack({ value, caret: 1 + FAMILY.length }), { value: `a${E_ACUTE}b`, caret: 1 });
+  assert.deepEqual(deleteForward({ value, caret: 1 + FAMILY.length }), { value: `a${FAMILY}b`, caret: 1 + FAMILY.length });
+  assert.equal(nextCaret("a\nb", 1), 2, "the newline is one step");
+  assert.equal(prevCaret("a\nb", 2), 1);
+  assert.equal(clusterAt(value, 1), FAMILY, "the caret is painted over the whole family");
+  assert.equal(clusterAt(value, value.length), "");
+});
+
+test("moving the caret up or down keeps the screen column over wide characters (#24)", () => {
+  const value = "中文中文 abcdefgh";
+  const lines = wrapEditorLines(value, 8);
+  assert.deepEqual(lines.map((l) => l.text), ["中文中文", "abcdefgh"]);
+  // Under the third column of "abcdefgh" is the second wide character.
+  const up = moveVisualRow({ value, caret: lines[1]!.start + 3 }, lines, -1);
+  assert.equal(up, 1, "column 3 falls inside 文, so the caret goes to its start");
+  const down = moveVisualRow({ value, caret: 2 }, lines, 1);
+  assert.equal(down, lines[1]!.start + 4, "after two wide characters is column 4");
 });

@@ -172,9 +172,10 @@
   of a paste to `useInput` — and a report inside pasted text goes with nothing said.
   The question is asked once the resize stops (`CELL_SIZE_DELAY_MS`), because a window
   dragged by its corner resizes tens of times and every question is answered.
-  Inline in the transcript is the next step and it waits on #24:
-  `width()` counts a combining mark as a column, so `wrapSpans` would misjudge a row. The
-  overlay builds its own rows and never calls it. kitty takes PNG and raw RGB alone, so
+  Inline in the transcript is the next step. Since #24, `width()` measures a
+  placeholder cell as one column, but the colour escape must go in `Span.color` and
+  never in the text, or `wrapSpans` counts it. The overlay builds its own rows and
+  never calls it. kitty takes PNG and raw RGB alone, so
   `mediaView.ts` converts with the four tools `attachments.ts` already looks for, and a
   video becomes its first frame — never a stream of frames, which is the paint budget
   gone. `graphicsEnabled` is asked at the click and not read into a constant beside
@@ -853,6 +854,17 @@
   `--add-readme` to `gh repo create` so covey never makes one it cannot use. A remote
   that has branches but no *default* is not that case: `remoteDefaultRef` falls back to
   main and then master, and that clone stands.
+- A painted row is measured in grapheme clusters (#24, `packages/tui/src/width.ts`).
+  `width()` gives each cluster the width `string-width` gives it, because Ink lays the
+  row out with `string-width`, and two measures of one row overflow wherever they
+  disagree. So a combining mark is 0 columns and a ZWJ family is 2. A tab is the one
+  difference: no tab reaches the terminal, because `wrapSpans`, `truncate`, `elide` and
+  `markdownToLines` expand it to stops of `TAB_STOP` from the start of the line. Cut a
+  string with `cutTo`, `truncate` or `graphemes`, and pad it with `padTo`, never with
+  `slice` or `padEnd`: those count code units, so they split a cluster and misalign a
+  column. The caret moves by cluster too (`nextCaret`, `prevCaret`). `width()` runs on
+  every painted row, so keep its fast paths: printable ASCII is its length, and the
+  segmenter runs only on a run of other text, with each run's width cached.
 - A notice is the only channel a failure has, and it lives on the title bar's one row.
   So it is measured before it is painted (`computeTitleBar` in `app/view.tsx`): an error or a
   warning takes the whole bar and the title steps aside, and what will not fit goes from

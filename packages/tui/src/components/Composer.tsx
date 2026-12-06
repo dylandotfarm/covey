@@ -5,7 +5,8 @@ import { limitLeftLabel, limitResetLabel, timerLeftLabel } from "@covey/client";
 import { T } from "../theme.js";
 import { LIMIT_MARK, TIMER_MARK } from "./Sidebar.js";
 import { fmtMs } from "../lines.js";
-import { caretToVisual, type VisualLine } from "../editor.js";
+import { cutTo, padTo, width as textWidth } from "../width.js";
+import { caretToVisual, clusterAt, type VisualLine } from "../editor.js";
 import { menuWindowStart, MENU_ROWS, type MenuView } from "../composerMenu.js";
 
 export interface ComposerProps {
@@ -139,7 +140,7 @@ function PrefixMenu({ menu, width }: { menu: MenuView; width: number }) {
   }
   const first = menuWindowStart(rows.length, index);
   const shown = rows.slice(first, first + MENU_ROWS);
-  const labelW = Math.min(30, Math.max(...shown.map((r) => r.label.length)));
+  const labelW = Math.min(30, Math.max(...shown.map((r) => textWidth(r.label))));
   const hintW = Math.max(0, width - 4 - labelW - 2);
   return (
     <Box flexDirection="column" paddingX={2}>
@@ -148,8 +149,8 @@ function PrefixMenu({ menu, width }: { menu: MenuView; width: number }) {
         return (
           <Text key={r.key} wrap="truncate">
             <Text color={T.accent} bold>{selected ? "\u276f " : "  "}</Text>
-            <Text color={selected ? T.text : T.muted} bold={selected} backgroundColor={selected ? T.selection : undefined}>{r.label.padEnd(labelW).slice(0, labelW)}</Text>
-            <Text color={T.subtle} backgroundColor={selected ? T.selection : undefined}>{"  " + r.hint.slice(0, hintW)}</Text>
+            <Text color={selected ? T.text : T.muted} bold={selected} backgroundColor={selected ? T.selection : undefined}>{padTo(cutTo(r.label, labelW), labelW)}</Text>
+            <Text color={T.subtle} backgroundColor={selected ? T.selection : undefined}>{"  " + cutTo(r.hint, hintW)}</Text>
           </Text>
         );
       })}
@@ -178,7 +179,10 @@ function editorLines(rows: VisualLine[], value: string, cursor: number, focused:
   return rows.slice(first, first + maxRows).map((l, i) => {
     const idx = first + i;
     if (focused && idx === caretRow) {
-      return <Text key={idx}>{l.text.slice(0, caretCol)}<Text inverse>{l.text[caretCol] ?? " "}</Text>{l.text.slice(caretCol + 1)}</Text>;
+      // The caret covers one whole cluster, so an emoji is never painted as
+      // half a surrogate pair under the inverse colour (#24).
+      const at = clusterAt(l.text, caretCol);
+      return <Text key={idx}>{l.text.slice(0, caretCol)}<Text inverse>{at || " "}</Text>{l.text.slice(caretCol + at.length)}</Text>;
     }
     return <Text key={idx}>{l.text.length > 0 ? l.text : " "}</Text>;
   });

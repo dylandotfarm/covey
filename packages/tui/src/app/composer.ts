@@ -176,8 +176,8 @@ function handleSideArrowKey(app: AppCtx, key: AppKey): boolean {
     const span = tagSpanAt(draft, caret, chipTags(app), !fwd);
     if (span) { setCaret(fwd ? span.end : span.start); return true; }
   }
-  if (fwd) { setCaret(key.meta ? Ed.wordEnd(draft, caret) : key.super ? Ed.lineEnd(draft, caret) : Math.min(draft.length, caret + 1)); return true; }
-  setCaret(key.meta ? Ed.wordStart(draft, caret) : key.super ? Ed.lineStart(draft, caret) : Math.max(0, caret - 1));
+  if (fwd) { setCaret(key.meta ? Ed.wordEnd(draft, caret) : key.super ? Ed.lineEnd(draft, caret) : Ed.nextCaret(draft, caret)); return true; }
+  setCaret(key.meta ? Ed.wordStart(draft, caret) : key.super ? Ed.lineStart(draft, caret) : Ed.prevCaret(draft, caret));
   return true;
 }
 

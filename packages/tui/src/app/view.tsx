@@ -129,8 +129,8 @@ function renderTitleBar(app: AppCtx, { bar, barTones }: TitleBar) {
           box asks for no more than the row has and nothing here shrinks
           by design. It keeps its own shrink as a net all the same: Ink
           measures with `string-width` and `layoutTitleBar` with covey's
-          own `width`, and the two read a handful of characters — a
-          combining mark, some of the emoji — differently. */}
+          own `width`. Since #24 the two agree on every cluster, and a net
+          costs nothing. */}
       <Box>
         {bar.parts.map((part, i) => part && (
           <Text key={i} color={barTones[i]?.color} bold={barTones[i]?.bold} wrap="truncate">
