@@ -10,6 +10,8 @@ import { sidebarTop, rowAtScreenRow } from "../sidebar.js";
 import type { AppCtx } from "./model.js";
 import { activateRow } from "./palette.js";
 import { openMediaPreview } from "./preview.js";
+import { menuHeight } from "../composerMenu.js";
+import { composerLines, composerSelectedText, editorWindow } from "../composerSelection.js";
 
 /** Screen row (1-based) of the sidebar list's first line: below the title. */
 const SIDEBAR_TOP = 2;
@@ -25,6 +27,22 @@ const SIDEBAR_TOP = 2;
  */
 export const DRAG_SCROLL_MS = 60;
 
+/**
+ * Where the composer paints the draft: the screen row of its first painted
+ * row, the index of that row in the draft, and how many rows are painted.
+ *
+ * `null` when the composer paints no draft: a question or an approval holds
+ * the box, or the draft is empty and the box holds the placeholder.
+ */
+export function composerBox(app: AppCtx): { top: number; first: number; shown: number } | null {
+  const { TRANSCRIPT_TOP, caret, draft, editorRows, maxEditorRows, menu, pending, transcriptH } = app;
+  if (pending || draft.length === 0 || editorRows.length === 0) return null;
+  // The prefix menu sits above the box, and the box has a border row.
+  const top = TRANSCRIPT_TOP + transcriptH + (menu ? menuHeight(menu) : 0) + 1;
+  const first = editorWindow(editorRows, caret, maxEditorRows);
+  return { top, first, shown: Math.min(maxEditorRows, editorRows.length - first) };
+}
+
 /** Map a screen cell to a line index + column inside a line-based pane.
  *  `forcePane` clamps a drag to the pane it started in — that is what keeps a
  *  selection from leaking into the sidebar. */
@@ -36,6 +54,14 @@ export function hitTest(app: AppCtx, ev: MouseEvent, forcePane?: Selection["pane
   const selPane: Selection["pane"] = forcePane ?? (pane === "diff" ? "diff" : pane === "terminal" ? "terminal" : "transcript");
   const rowInBox = ev.row - TRANSCRIPT_TOP;
   const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+  if (selPane === "composer") {
+    const box = composerBox(app);
+    if (!box) return null;
+    const row = ev.row - box.top;
+    const line = clamp(box.first + row, box.first, box.first + box.shown - 1);
+    // The box has a border column and one column of padding before the text.
+    return { pane: selPane, line, col: Math.max(0, ev.col - 1 - mainX0 - 2), exact: row >= 0 && row < box.shown };
+  }
   if (selPane === "terminal") {
     if (!state.terminal || terminalLines.length === 0) return null;
     // One header row above and one prompt row below, and the log is painted
@@ -162,7 +188,8 @@ export function openLink(app: AppCtx, uri: string) {
 
 /** The rows of one pane, so a selection made in it is read back from it. */
 export function linesOf(app: AppCtx, pane: Selection["pane"]): Line[] {
-  const { diffLines, layout, terminalLines } = app;
+  const { diffLines, editorRows, layout, terminalLines } = app;
+  if (pane === "composer") return composerLines(editorRows);
   return pane === "diff" ? diffLines : pane === "terminal" ? terminalLines : layout.lines;
 }
 
@@ -172,9 +199,12 @@ export function copySelection(app: AppCtx, selection: Selection | null = app.sta
   const { stdout, store } = app;
   const sel = selection;
   if (!sel) return;
-  const lines = linesOf(app, sel.pane);
   const { from, to } = selectionBounds(sel);
-  const text = selectedText(lines, from, to);
+  // The draft is the reader's own text, so a copy from it is a slice of it,
+  // with every space and newline as the reader typed it.
+  const text = sel.pane === "composer"
+    ? composerSelectedText(app.draft, app.editorRows, from, to)
+    : selectedText(linesOf(app, sel.pane), from, to);
   if (!text.trim()) return;
   // The app's own stream, not `process.stdout`: it is the one ink owns, and
   // in a test it is the one the harness can read.
@@ -328,7 +358,21 @@ function handleWheel(app: AppCtx, ev: MouseEvent, inSidebar: boolean) {
   if (next >= max && live.view?.hasMore) void store.loadOlder();
 }
 
-/** A press outside an overlay: a sidebar row, the transcript, or the composer. */
+/**
+ * A press outside an overlay: a sidebar row, the transcript, or the composer.
+ *
+ * Text selection covers the transcript, the diff, the shell and the composer
+ * (#3). Two panes have none, on purpose:
+ *
+ * - The sidebar. A press there opens what is under it, so a drag would always
+ *   open a thread first, and the titles are cut to the width of the column, so
+ *   a copy would give the reader a part of a title. The summary pane and the
+ *   transcript hold the same names in full.
+ * - The summary pane. It is built from Ink boxes, not from `Line[]`, so it
+ *   has no line index to anchor a selection to. Its text is counts and names
+ *   that the sidebar and the transcript already show, and shift+drag gives the
+ *   terminal's own selection there.
+ */
 function handlePress(app: AppCtx, ev: MouseEvent, inSidebar: boolean, inTranscript: boolean) {
   const { cells, clickRun, pointCursor, pressedLine, rows, store } = app;
   stopDragScroll(app);
@@ -350,6 +394,12 @@ function handlePress(app: AppCtx, ev: MouseEvent, inSidebar: boolean, inTranscri
   }
   if (inTranscript) return pressTranscript(app, ev, run);
   store.setFocus("composer");
+  // Below the transcript is the composer. A press on the draft starts a
+  // selection there, and a second or a third press takes a word or a line.
+  const hit = hitTest(app, ev, "composer");
+  if (!hit?.exact) return;
+  if (run.count >= 2) return selectByClickCount(app, hit, run.count);
+  store.beginSelection(hit.pane, hit.line, hit.col);
 }
 
 /** A press in the transcript: open a link, select by click count, or start a selection. */
@@ -399,6 +449,13 @@ function handleDrag(app: AppCtx, ev: MouseEvent) {
   // one chunk, and `state` is the snapshot from before either of them.
   const sel = store.getState().selection;
   if (!sel) { stopDragScroll(app); return; }
+  // The composer's window follows the caret, not the pointer, so a drag
+  // there stops at the rows on the screen and never scrolls.
+  if (sel.pane === "composer") {
+    const hit = hitTest(app, ev, "composer");
+    if (hit) store.extendSelection(hit.line, hit.col);
+    return;
+  }
   // Past the top or the bottom edge the drag scrolls instead of pointing.
   // A selection that could not leave the screen was most of the reason
   // selecting anything longer than a paragraph was not worth trying.
