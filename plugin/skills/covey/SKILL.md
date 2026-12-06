@@ -607,11 +607,11 @@ covey admin chat move --to <machine>     moves this chat to another machine of t
                                          asks the reader first, and happens when this turn ends
 covey admin model <model>|default --project P | --thread T | --machine
 covey admin decisions off | [--provider P] [--base-url U] [--model M] [--secret NAME] [--threshold N]
-                                         the small decision model (#206); off by default, off clears it.
+                                         the small decision model that `covey decide` asks (#206); off clears it.
                                          The key is a secret named by --secret (default JEV_API_KEY), set with the next line.
-                                         --threshold is the lowest probability of the model's answer that covey
-                                         acts on, from 0.5 to 1 (default 0.7). Each decision that covey did not take
-                                         writes a note with the reason and the probability, and the turn says it too
+                                         --threshold is the lowest probability of the model's answer that `covey decide`
+                                         calls sure, from 0.5 to 1 (default 0.7). Covey makes no decision with it by
+                                         itself: a rule of an extension does (see merge-base and review-pass below)
 covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
 covey admin secret unset <NAME> --project P | --thread T | --machine
 covey admin extension list               the extensions on this machine: scope, rev, state

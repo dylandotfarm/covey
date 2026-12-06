@@ -2442,6 +2442,28 @@ CLI, the `/covey` skill and **both preambles** change together: the moment a ses
 needs this is the moment it is about to end a turn with a build still running, and a
 model that has not loaded the skill writes `sleep 600` instead.
 
+## A decision a rule's command makes (#313)
+
+A small decision model (#206) can spare a thread a turn for a mechanical job: a base that moved, or a push that left the diff as it was. Covey built two such uses into the daemon once. They were the reader's choices written as covey's code, and the next reader wants another one: a merge queue, a label, a triage. So covey now builds no use of the model. It gives the rules what a use needs, and each use is an extension.
+
+### The parts
+
+- **`covey decide`** (`decision.ask`) asks the machine's model typed questions about a state: `noul`, `choice` and `score`. The daemon finds the key and calls the host, and the caller gets each answer with `p`, the probability of the answer, and `sure`, which is true when `p` meets the machine's threshold. The caller never sees the key. A failure names its cause, and the caller treats it as "no".
+- **`"handles": true`** on a `run` action makes the bus wait for the command and read its last line as a verdict: `{"handled", "note", "turn", "push"}`. A handled event takes no more actions, so no turn goes for it. Any other output is "not handled".
+- **`"worktree": true`** runs that command in the thread's worktree. Covey starts it only on an idle thread and holds the thread while it runs, so a message, an archive, a move and a `/clear` wait for it.
+- **`"push": true`** in the verdict asks covey to push. Covey pushes `HEAD` to the thread's own branch and to no other ref, never the base and never with force, and undoes the command's commits with `git reset --keep` when the push fails.
+
+### The rules
+
+1. **A decision subtracts and never adds.** A command can take its event out of the batch. It cannot make covey do an act that covey would not do: a merge of a pull request is still the `merge` action, and it still waits for the checks and the review.
+2. **Nothing is handled in silence.** A handled event always writes a note, the command's own or covey's. A hidden reviewer's note goes to the author's thread too.
+3. **Every doubt lets the turn go.** A command that fails, times out or prints anything but the verdict changes nothing. So does a push covey could not do.
+4. **The model chooses no command.** It answers a question. The command decides what the answer means, and the reader approved that command.
+
+### The samples
+
+`examples/extensions/merge-base` merges a base that moved into the thread's branch on a sure `do`, and asks covey to push. `examples/extensions/review-pass` stops the reviewer's turn for a push that left the diff of the pull request as it was, byte for byte. Both are off until a person copies and approves them, and each README lists the rules it keeps. `sampleExtension.test.ts` runs each script against a real repository, and `reviewLoop.test.ts` runs the review-pass sample through the engine.
+
 ## Folding a chain of tool calls away (#149)
 
 A *chain* is the run of tool calls and thoughts the agent made between two things it
