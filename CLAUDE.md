@@ -125,6 +125,17 @@
   paste carries characters and no modifier — which is why paste-again is the route every
   terminal has. Every row added to the keyboard help costs a row of the reader's screen,
   so the clipboard keeps the three lines it had.
+- **A send keeps its draft until the daemon confirms it** (#335, #336), on all three
+  clients. The page and the phone send through `sendDraft` in `@covey/web`, and the TUI
+  through `Store.sendTurn`, which answers true only when the daemon has the message.
+  Then `afterSend` in `@covey/client` takes the sent text out and keeps what the reader
+  typed meanwhile. A failure keeps the text and the chips and says one line,
+  `unsentLine`: "Not sent: why. Your message is still here." A socket that closed or an
+  answer that timed out says "Not confirmed", because the daemon may have the message.
+  A send while a file is still read or uploaded never goes without it: the phone holds
+  the send until the file lands (`afterUpload`), and the page and the TUI refuse it with
+  that line. Code that runs after an await reads the draft again and never carries it
+  across the await, because the reader types through an upload.
 - A paste of more than two lines is a chip as well: the draft gets `[pasted 200 lines]`
   and `AppState.pendingPastes` holds the lines, which `sendTurn` puts back where the chip
   stood (`expandPastes`). The rules are `packages/client/src/paste.ts`, beside the drop's

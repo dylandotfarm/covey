@@ -21,6 +21,8 @@ import { useDictation } from "../dictation";
 import { keyHold, talkButton, talkWithKeys, type TalkMode } from "../talk";
 import { holdVolumeKeys, volumeKeysAvailable } from "../../modules/covey-keys";
 import { Icon } from "../Icon";
+import { type Chip } from "../outbox";
+import { useDraft } from "./useDraft";
 
 const st = StyleSheet.create({
   wrap: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: T.border, backgroundColor: T.surface },
@@ -55,6 +57,16 @@ export interface ComposerProps {
   /** What the composer says while it reads or sends files. */
   attaching: string | null;
   busy: boolean;
+  /** The one line about the message in flight: going, or failed (#335). */
+  sendLine: string | null;
+  /** Whether the last send still waits for the daemon. */
+  sending: boolean;
+  /** Moves when covey rewrote the draft, as a confirmed send does. */
+  draftRev: number;
+  /** The chips the draft holds now, read at the moment of asking. */
+  chips: () => Chip[];
+  /** Keep the draft and say why it did not go. */
+  onRefuse: (reason: string) => void;
   /** Which push-to-talk button this device holds (`src/talk.ts`). */
   talk: TalkMode;
   onDraft: (text: string) => void;
@@ -93,9 +105,7 @@ export interface ComposerProps {
 }
 
 export function Composer(p: ComposerProps) {
-  const [text, setText] = useState(p.initial);
-  /** Where the caret is, so a tag lands where the reader was typing. */
-  const caret = useRef(p.initial.length);
+  const { text, textRef, caret, change, send, afterAttach, held, status } = useDraft(p);
   const [picking, setPicking] = useState(false);
   /** The attach menu, open only while the reader is choosing. */
   const [menu, setMenu] = useState(false);
@@ -227,21 +237,6 @@ export function Composer(p: ComposerProps) {
    */
   const placeholder = dictation.listening ? "Listening…" : dictation.writing ? "Writing it out…" : "Message";
 
-  // A different thread is a different draft. Without this, opening a second
-  // conversation would show the first one's half-written message.
-  const key = `${p.machine}\n${p.threadId}`;
-  const shown = useRef(key);
-  useEffect(() => {
-    if (shown.current === key) return;
-    shown.current = key;
-    setText(p.initial);
-    caret.current = p.initial.length;
-  }, [key, p.initial]);
-
-  const change = (next: string) => {
-    setText(next);
-    p.onDraft(next);
-  };
 
   /**
    * The corner to keep clear at the bottom right, in points.
@@ -254,15 +249,6 @@ export function Composer(p: ComposerProps) {
    */
   const corner = p.compact ? Math.max(p.rightInset ?? 0, 56) : (p.rightInset ?? 0);
 
-  const send = () => {
-    const out = text.trim();
-    if (!out) return;
-    // Clear first: the send is a command over a socket and the reader should not
-    // be left looking at a message that has already gone.
-    setText("");
-    caret.current = 0;
-    p.onSend(out);
-  };
 
   /** Drop the file a chip stands for, by cutting its word out of the draft. */
   const cutChip = (tag: string) => {
@@ -278,18 +264,21 @@ export function Composer(p: ComposerProps) {
   const attach = async (pick: () => Promise<DeviceFile[]>) => {
     setMenu(false);
     setPicking(true);
+    let added: string[] | null = null;
     try {
       const files = await pick();
       if (!files.length) return;
-      const tags = await p.onAttach(files, text);
-      if (!tags?.length) return;
+      added = await p.onAttach(files, textRef.current);
+      if (!added?.length) return;
       // The caret belongs to this component, so the tags are put in here. The
-      // store only works out what they must be unique against.
-      const put = spliceTags(text, caret.current, tags);
+      // store only works out what they must be unique against. The text is
+      // read again after the await, never carried across it (#336).
+      const put = spliceTags(textRef.current, caret.current, added);
       caret.current = put.caret;
       change(put.value);
     } finally {
       setPicking(false);
+      afterAttach(added);
     }
   };
 
@@ -301,12 +290,12 @@ export function Composer(p: ComposerProps) {
 
   const sendButton = (
     <Pressable
-      style={[st.send, control, { opacity: text.trim() ? 1 : 0.4 }]}
-      onPress={send}
-      disabled={!text.trim()}
+      style={[st.send, control, { opacity: text.trim() && !held ? 1 : 0.4 }]}
+      onPress={() => send(picking)}
+      disabled={!text.trim() || held}
       accessibilityLabel={p.busy ? "Send, and covey answers it after this turn" : "Send"}
     >
-      <Icon name="send" size={big ? 26 : 20} colour="#ffffff" />
+      {held ? <Spinner /> : <Icon name="send" size={big ? 26 : 20} colour="#ffffff" />}
     </Pressable>
   );
 
@@ -366,6 +355,8 @@ export function Composer(p: ComposerProps) {
           ))}
         </View>
       ) : null}
+
+      {status}
 
       {dictation.error ? (
         <Pressable onPress={dictation.clearError} style={{ paddingHorizontal: 14, paddingBottom: 4 }}>

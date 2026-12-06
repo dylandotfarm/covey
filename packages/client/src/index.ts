@@ -48,6 +48,9 @@ export {
   inFlightNotice, largeDropPrompt, readUploadAnswer, splitInFlight, tooLargeToUpload, uploadUrl,
   uploadingLabel, type LargeDropPrompt, type LargeFile, type UploadAnswer,
 } from "./upload.js";
+export {
+  SENDING_LINE, UPLOADING_REASON, UPLOAD_FAILED_REASON, UPLOAD_WAIT_LINE, afterSend, sendUnsure, unsentLine,
+} from "./outbox.js";
 export { IMAGE_HEADER_BYTES, imageSizeOfBytes, overImageEdge, type ImageSize } from "./imageSize.js";
 export {
   ADPCM_BLOCK_BYTES, ADPCM_BLOCK_SAMPLES, DEVICE_DOWNLINK_UUID, DEVICE_NAME_PREFIX,

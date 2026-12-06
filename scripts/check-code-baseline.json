@@ -2,7 +2,7 @@
   "limit": 80,
   "functions": {
     "mobile/src/App.tsx :: App": 83,
-    "mobile/src/components/Composer.tsx :: Composer": 381,
+    "mobile/src/components/Composer.tsx :: Composer": 360,
     "mobile/src/components/ProjectList.tsx :: ProjectList": 146,
     "mobile/src/components/ProjectList.tsx :: ProjectList > <anonymous>": 87,
     "mobile/src/device/DeviceSection.tsx :: DeviceSection": 81,
@@ -13,7 +13,7 @@
     "mobile/src/screens/ListScreen.tsx :: ListScreen": 88,
     "mobile/src/screens/SettingsScreen.tsx :: SettingsScreen": 288,
     "mobile/src/screens/SheetScreen.tsx :: SheetScreen": 162,
-    "mobile/src/screens/ThreadScreen.tsx :: ThreadScreen": 159,
+    "mobile/src/screens/ThreadScreen.tsx :: ThreadScreen": 158,
     "packages/cli/src/loop.ts :: parseLoopArgs": 122,
     "packages/cli/src/loop.ts :: runLoop": 104,
     "packages/cli/src/main.ts :: main": 94,

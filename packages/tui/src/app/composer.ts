@@ -8,6 +8,7 @@ import { acceptMention } from "../mentions.js";
 import type { AppCtx, AppKey } from "./model.js";
 import { handleEscape } from "./keys.js";
 import { chipTags, pasteClipboard } from "./paste.js";
+import { afterSend, unsentLine, UPLOADING_REASON } from "@covey/client";
 
 export function handleComposerKey(app: AppCtx, input: string, key: AppKey) {
   const { caret, draft, setCaret } = app;
@@ -138,9 +139,19 @@ function handleSendKey(app: AppCtx, key: AppKey): boolean {
   const text = draft.trim();
   // An image on its own is a legitimate turn: its tag is the whole text.
   if (!text) return true;
-  void store.sendTurn(text, runPaneSize(app.mainW, app.transcriptH));
-  if (running && shellCommand(text) === null) store.notify("sent — the agent picks it up at its next tool call");
-  setDraft(""); setCaret(0);
+  // A file still on its way up has no chip yet, so the message would go
+  // without it. Keep the draft and say so (#336).
+  if (app.uploading.current.size > 0) { store.notify(unsentLine(UPLOADING_REASON), "warning"); return true; }
+  // The draft stays until the daemon has the message (#335). Then the sent
+  // text goes, and whatever the reader typed meanwhile stays (`afterSend`).
+  const threadId = state.view.threadId;
+  void store.sendTurn(text, runPaneSize(app.mainW, app.transcriptH)).then((ok) => {
+    if (!ok) return;
+    const rest = afterSend(store.draft(threadId), draft);
+    store.setDraft(threadId, rest);
+    if (store.state.selected?.threadId === threadId) { setDraft(rest); setCaret(rest.length); }
+    if (running && shellCommand(text) === null) store.notify("sent — the agent picks it up at its next tool call");
+  });
   return true;
 }
 
