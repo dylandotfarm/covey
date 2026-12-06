@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir, hostname, platform, arch, totalmem } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, hostname, platform, arch, tmpdir, totalmem } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { DEFAULT_FLEET, cleanFleet, isDefaultFleet } from "@covey/client";
@@ -9,6 +9,8 @@ import { DECISION_PROVIDERS, type DecisionProvider, type DecisionSettings, type 
  *  macOS, %APPDATA% on Windows. Override with COVEY_HOME. */
 export function dataDir(): string {
   if (process.env.COVEY_HOME) return process.env.COVEY_HOME;
+  const scratch = testScratchDir();
+  if (scratch) return scratch;
   const home = homedir();
   switch (platform()) {
     case "darwin":
@@ -33,7 +35,32 @@ export function dataDir(): string {
 export function projectsDir(): string {
   if (process.env.COVEY_PROJECTS) return process.env.COVEY_PROJECTS;
   if (process.env.COVEY_HOME) return join(process.env.COVEY_HOME, "projects");
+  const scratch = testScratchDir();
+  if (scratch) return join(scratch, "projects");
   return join(homedir(), ".covey", "projects");
+}
+
+let scratchDir: string | null = null;
+
+/**
+ * A directory of its own for a process that node's test runner started and
+ * that names no `COVEY_HOME`, or null for every other process.
+ *
+ * A test that forgets `COVEY_HOME` must never write the real `daemon.json`.
+ * One test did: `model.apply` with scope `machine` wrote `sonnet` into the
+ * file of the machine that ran `pnpm test`, and the daemon there read it at
+ * its next restart. The runner sets `NODE_TEST_CONTEXT` in each child, and
+ * `--test` is in the arguments when the runner has no children. The directory
+ * goes when the process exits.
+ */
+export function testScratchDir(): string | null {
+  if (!process.env.NODE_TEST_CONTEXT && !process.execArgv.includes("--test")) return null;
+  if (!scratchDir) {
+    const dir = mkdtempSync(join(tmpdir(), "covey-test-home-"));
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    scratchDir = dir;
+  }
+  return scratchDir;
 }
 
 /** Take over the directory that the previous name of this program used. This
