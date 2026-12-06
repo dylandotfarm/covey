@@ -188,6 +188,8 @@ export class Renderer {
    * again on each paint, as it does the list, because it holds no input.
    */
   private aside: HTMLElement;
+  /** The HTML of the list the page holds, so a paint that changed nothing leaves it alone. */
+  private shownList: string | null = null;
   /** The state of the last paint, for the keys the window listens to. */
   private last: State | null = null;
 
@@ -612,12 +614,37 @@ export class Renderer {
     b.textContent = c.text;
   }
 
+  /**
+   * Paint the list, but only when what it shows changed.
+   *
+   * The wide layout shows the list beside an open thread, and a streaming
+   * turn paints every frame. A list rebuilt on each frame replaces the row
+   * under the pointer between `pointerdown` and `pointerup`, so the click goes
+   * nowhere, and a sidebar panel loses its scroll (#342). So the list is built
+   * off the page, and the page takes it only when its HTML differs from the
+   * last one built. Each handler reads only what its element's attributes
+   * show (a row's `data-key`, a button's `data-homes`), so equal HTML is an
+   * equal list. The build costs what the phone's list always cost per paint.
+   */
   private paintList(s: State, layout: Layout) {
+    const next = h("div", {});
+    this.buildList(next, s, layout);
+    const html = next.innerHTML;
+    if (html === this.shownList) return;
+    this.shownList = html;
+    const panels = this.list.querySelector(".side-panels");
+    const panelTop = panels?.scrollTop ?? 0;
     clear(this.list);
+    this.list.append(...next.childNodes);
+    const after = this.list.querySelector(".side-panels");
+    if (after) after.scrollTop = panelTop;
+  }
+
+  private buildList(list: HTMLElement, s: State, layout: Layout) {
     const primary = primaryMachine(s);
     const name = primary?.info?.name ?? location.hostname;
     const others = s.machines.size - 1;
-    this.list.append(h("header", { class: "list-header" },
+    list.append(h("header", { class: "list-header" },
       this.chatTitle(s),
       h("span", { class: "machine" }, name, others > 0 ? ` +${others}` : ""),
       h("button", { class: "settings-btn", type: "button", "aria-label": "Settings", onclick: () => this.a.toggleAddresses() }, "⚙"),
@@ -626,17 +653,17 @@ export class Renderer {
     // no summary pane, so both places paint here; the wide layout puts only
     // the sidebar's here, in a box of its own height, and the rest in the main pane.
     const boxes = panelBoxes(panelsOf(s), layout.listPanels);
-    if (s.wide && boxes.length > 0) this.list.append(h("div", { class: "side-panels" }, ...boxes.map((b) => this.sidePanel(s, b))));
-    else for (const b of boxes) this.list.append(panelNode(b));
-    if (s.choosing === CHAT_CHOOSING) this.list.append(this.chatChooser(s));
-    if (layout.listSettings) { this.list.append(this.settingsPanel(s, true)); return; }
+    if (s.wide && boxes.length > 0) list.append(h("div", { class: "side-panels" }, ...boxes.map((b) => this.sidePanel(s, b))));
+    else for (const b of boxes) list.append(panelNode(b));
+    if (s.choosing === CHAT_CHOOSING) list.append(this.chatChooser(s));
+    if (layout.listSettings) { list.append(this.settingsPanel(s, true)); return; }
     const rows = projectRows(s);
     if (rows.length === 0) {
       // Which of the two it is — nothing to show, or a machine that did not
       // answer — is `emptyProjects`, shared with the app so both clients say
       // one thing about one state.
       const note = emptyProjects(s);
-      this.list.append(h("p", { class: "empty" }, note.title, note.hint ? h("small", {}, ` ${note.hint}`) : null));
+      list.append(h("p", { class: "empty" }, note.title, note.hint ? h("small", {}, ` ${note.hint}`) : null));
       return;
     }
     const showMachine = s.machines.size > 1;
@@ -649,8 +676,8 @@ export class Renderer {
       const folded = s.folded.has(row.key);
       const count = row.waiting > 0 ? h("span", { class: "count waiting" }, String(row.waiting)) : row.active > 0 ? h("span", { class: "count busy" }, String(row.active)) : null;
       const homes = openHomes(row);
-      this.list.append(h("div", { class: "project" },
-        h("div", { class: "project-row", onclick: () => this.a.toggleFold(row.key) },
+      list.append(h("div", { class: "project" },
+        h("div", { class: "project-row", "data-key": row.key, onclick: () => this.a.toggleFold(row.key) },
           h("span", { class: "chevron" }, folded ? "›" : "⌄"),
           // A row that works from a named branch says which. Two rows of one
           // repository differ only in the base, and the reader has to see
@@ -660,7 +687,7 @@ export class Renderer {
             row.base ? h("small", { class: "base" }, ` · ${row.base}`) : null,
             showMachine && row.homes.length ? h("small", { class: "homes" }, ` ${row.homes.map((x) => x.machineName).join(" · ")}`) : null),
           count,
-          homes.length === 0 ? null : h("button", { class: "new", type: "button", "aria-label": "New thread", onclick: (ev) => {
+          homes.length === 0 ? null : h("button", { class: "new", type: "button", "aria-label": "New thread", "data-homes": homes.map((x) => `${x.machine} ${x.project.id}`).join(" "), onclick: (ev) => {
             ev.stopPropagation();
             if (homes.length === 1) this.a.newThread(homes[0]!.machine, homes[0]!.project.id); else this.a.chooseMachine(row.key);
           } }, "+"),
@@ -671,7 +698,7 @@ export class Renderer {
         ),
       ));
     }
-    if (s.wide) this.list.append(this.machinesRow(s));
+    if (s.wide) list.append(this.machinesRow(s));
   }
 
   /**
@@ -697,7 +724,7 @@ export class Renderer {
     return h("div", { class: "machines-row" },
       h("span", { class: "label" }, "machines"),
       ...[...s.machines.values()].map((m) => h("button", {
-        type: "button", class: `machine conn-${m.conn}`, title: m.conn,
+        type: "button", class: `machine conn-${m.conn}`, title: m.conn, "data-machine": m.key,
         disabled: m.conn !== "connected",
         onclick: () => this.a.openSheet({ kind: "machine", machine: m.key }),
       }, h("span", { class: "dot" }), m.name)));
@@ -723,7 +750,7 @@ export class Renderer {
     const keys = target.kind === "choose" ? target.keys : [];
     return h("div", { class: "chooser" },
       h("span", { class: "label" }, "Start the covey chat on"),
-      ...keys.map((key) => h("button", { type: "button", onclick: () => this.a.openChat(key) }, s.machines.get(key)?.name ?? key)),
+      ...keys.map((key) => h("button", { type: "button", "data-machine": key, onclick: () => this.a.openChat(key) }, s.machines.get(key)?.name ?? key)),
     );
   }
 
@@ -731,7 +758,7 @@ export class Renderer {
   private chooser(row: ProjectRow): HTMLElement {
     return h("div", { class: "chooser" },
       h("span", { class: "label" }, "New thread on"),
-      ...openHomes(row).map((x) => h("button", { type: "button", onclick: () => this.a.newThread(x.machine, x.project.id) }, x.machineName)),
+      ...openHomes(row).map((x) => h("button", { type: "button", "data-home": `${x.machine} ${x.project.id}`, onclick: () => this.a.newThread(x.machine, x.project.id) }, x.machineName)),
     );
   }
 
@@ -813,7 +840,7 @@ export class Renderer {
     const bind = m.info?.settings?.bind;
     const web = m.info?.settings?.webEnabled ? "web server on" : "web server off";
     const progress = updateLabel(m.update);
-    return h("div", { class: `machine-card conn-${m.conn}` },
+    return h("div", { class: `machine-card conn-${m.conn}`, "data-machine": m.key },
       h("div", { class: "head" },
         h("span", { class: "name" }, m.name),
         // "peer" and not "fleet": this says the primary named the machine,
@@ -966,6 +993,9 @@ export class Renderer {
         held = true;
         // The drag is over: a finger that now moves must not slide the row.
         pointer = null;
+        // A row that a paint took off the page never saw its `pointerup`, so
+        // this timer outlived the press. It is not a hold (#342).
+        if (!front.isConnected) return;
         navigator.vibrate?.(8);
         hold();
       }, HOLD_MS);
@@ -1274,12 +1304,12 @@ export class Renderer {
   }
 }
 
-/** Plain text with each `#N` as an anchor the surface's click listener takes (#108), and each `!N` as an address (#282). */
 /** The thread is the one in the main pane of the wide layout. */
 function isOpenThread(s: State | null, machine: string, threadId: string): boolean {
   return !!s?.wide && s.view?.machine === machine && s.view.threadId === threadId;
 }
 
+/** Plain text with each `#N` as an anchor the surface's click listener takes (#108), and each `!N` as an address (#282). */
 function refNodes(text: string, forms: readonly LinkForm[]): Child[] {
   const refs = findRefs(text, forms);
   if (refs.length === 0) return [text];
