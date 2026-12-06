@@ -776,8 +776,8 @@ The rules:
   reader's message show the text. Write the extension's skill so that it lists its action ids,
   because an agent offers an id it was told. An id that two extensions define is live in neither.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
-  another machine) is for an extension's commands alone: a command gets it only when the
-  manifest names it, and no session's environment holds it. Each machine needs its own
+  another machine) is for an extension's commands and for the key of the decision model: a
+  command gets it only when the manifest names it, and no session's environment holds it. Each machine needs its own
   value; one is never copied. An extension that names a secret the machine lacks is
   suspended there until the reader sets it.
 - **A delete asks the reader.** Covey puts an approval in this conversation and

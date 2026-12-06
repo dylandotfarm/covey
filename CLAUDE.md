@@ -912,10 +912,10 @@
   `MachineInfo.extensions` — says "rules at rev 3, the fleet is at rev 5". The phone paints
   none of it yet.
   **A machine secret** is a third `secrets` scope (`machine`, owner empty) set with
-  `covey admin secret set NAME --machine` and the command `machine.setSecrets`. It is
-  an extension's: `Extensions.commandEnv` is its one reader and gives a command exactly the
-  names its manifest lists, and `threadEnv`, `secrets.env` and every session's environment
-  never read the scope. Each machine holds its own value and it never crosses (an
+  `covey admin secret set NAME --machine` and the command `machine.setSecrets`. Two readers
+  have the value and no others: `Extensions.commandEnv` gives a command of an extension exactly
+  the names its manifest lists, and `Engine.decisionKey` reads the key of the decision model
+  (#206). `threadEnv`, `secrets.env` and every session's environment never read the scope. Each machine holds its own value and it never crosses (an
   `ExtensionBundle` has none). An approved extension whose manifest names a secret this machine
   holds no value for is **suspended here**, with the secret and the machine in the reason; it
   does not run with an empty one. Step 1b still runs no command, so nothing reads them yet.
