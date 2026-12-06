@@ -34,7 +34,14 @@ const has = (f: string) => argv.includes(f);
 // command but the TUI can have its environment back. See `nodeEnv.ts`.
 if (cmd !== "tui" && cmd !== "open") releaseNodeEnv();
 
+// The commands that start, stop or change a daemon read a help flag before
+// anything else, so `covey daemon --help` starts no daemon and `covey stop -h`
+// stops none.
+const DAEMON_COMMANDS = ["tui", "open", "update", "daemon", "machines", "info", "restart", "stop"];
+const asksHelp = DAEMON_COMMANDS.includes(cmd) && argv.some((a) => a === "-h" || a === "--help");
+
 async function main() {
+  if (asksHelp) return usage();
   switch (cmd) {
     case "tui":
     case "open": {
@@ -129,6 +136,7 @@ async function main() {
   }
 }
 
+/** `covey info`: this machine's daemon, and the addresses another machine or a phone uses. */
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
 function runAgentCommand(name: "threads" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide"): Promise<never> {
   switch (name) {
@@ -204,14 +212,16 @@ async function printInfo(): Promise<void> {
   // else (#319): what an agent prints goes to the model and the transcript.
   const hidden = tokenHidden(process.env, process.stdout.isTTY === true);
   console.log(`machine id : ${c.machineId}\nname       : ${c.name}\nport       : ${c.port}\nbind       : ${c.bind}\ntoken      : ${hidden ?? c.token}\ndata dir   : ${dataDir()}`);
-  console.log(`\nFrom another machine on your tailnet (auto-authenticated, same tailscale user):\n  covey machines add ws://<this-machine>.<tailnet>.ts.net:${c.port} --name ${c.name}\nOutside tailscale, add --token ${hidden ? "<the token>" : c.token}`);
   const ts = await tailscaleSelf();
+  const host = ts?.dnsName || "<this-machine>.<tailnet>.ts.net";
+  console.log(`\nFrom another machine on your tailnet (auto-authenticated, same tailscale user):\n  covey machines add ws://${host}:${c.port} --name ${c.name}\nOutside tailscale, add --token ${hidden ? "<the token>" : c.token}`);
   const addresses = webAddresses({ port: c.port, bind: c.bind, tailnetName: ts?.dnsName, tailnetIps: ts?.ips });
   const lines = addresses.map((a) => `  ${(hidden ? a.url : withToken(a, c.token)).padEnd(60)} ${a.kind}${a.reachable ? "" : `  (not with --bind ${c.bind}; use --bind all)`}`);
   const head = hidden
     ? "On a phone (a tailnet address needs no token. The others need it, and covey does not print it here: run `covey info` in a terminal of your own on this machine)"
     : "On a phone (a tailnet address needs no token; the others carry it one time and the page keeps it)";
   console.log(`\n${head}:\n${lines.join("\n") || "  no address: tailscale is not running and the machine has no LAN interface"}`);
+  if (!(c.webEnabled ?? process.env.COVEY_WEB === "1")) console.log(`  The web client is off, so these addresses answer 404. To start it, press enter on this machine in the TUI and choose "Web server: off".`);
 }
 
 /** `covey token rotate`. */
@@ -269,7 +279,6 @@ ${TIMER_USAGE}
 ${ENV_USAGE}
 ${SETUP_USAGE}
 
-In the covey chat — the thread the covey title row opens:
 ${ADMIN_USAGE}
 
 One machine, from a fresh clone: \`pnpm run setup\` builds covey and puts this

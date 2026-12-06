@@ -80,9 +80,9 @@ export type AdminVerb =
   | { kind: "decisions"; set: DecisionPatch | null }
   | { kind: "token.rotate" };
 
-export const ADMIN_USAGE = `From the covey chat only. Each acts on this machine, or with --on <machine> on another
-machine of the fleet. A project or a thread is named by as much of its id as names one,
-or a project by its title.
+export const ADMIN_USAGE = `From the covey chat only: the thread that the covey title row opens. Each acts on this
+machine, or with --on <machine> on another machine of the fleet. A project or a thread is
+named by as much of its id as names one, or a project by its title.
 
   covey admin machines       every machine of the fleet, and whether it answers
   covey admin projects       every project on the machine, with its id
