@@ -592,7 +592,7 @@ function importRpc(engine: Engine, p: { export: ThreadExport; projectId?: string
   return isChatProject(p.export?.project) ? engine.importChat(p.export) : engine.importThread(p.export, { projectId: p.projectId, url: p.url });
 }
 
-async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | "admin.check" | "admin.command" | "admin.ask", p: { token?: unknown; to?: unknown; delete?: unknown; command?: unknown; setup?: unknown; summary?: unknown; grantMove?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | "admin.check" | "admin.command" | "admin.ask", p: { token?: unknown; to?: unknown; delete?: unknown; command?: unknown; setup?: unknown; summary?: unknown; grantMove?: unknown; details?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
   if (method === "chat.open") return engine.openChat({ setup: p.setup === true });
   // The token is the whole gate: the background step of a move holds no admin tier (#270).
   if (method === "chat.moveToken") return engine.moveToken({ token: String(p.token ?? ""), to: String(p.to ?? ""), delete: p.delete === true });
@@ -600,7 +600,7 @@ async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | 
   if (method === "admin.check") return { ok: true };
   if (method === "admin.ask") {
     const grant = p.grantMove as { to?: unknown } | undefined;
-    const token = await engine.adminAsk(c.callerThread, String(p.summary ?? ""), p.command, c.signal, typeof grant?.to === "string" ? { to: grant.to } : undefined);
+    const token = await engine.adminAsk(c.callerThread, String(p.summary ?? ""), p.command, c.signal, typeof grant?.to === "string" ? { to: grant.to } : undefined, typeof p.details === "string" ? p.details : undefined);
     return { ok: true, ...(token ? { token } : {}) };
   }
   return { seq: await engine.adminCommand(p.command as Command, c.callerThread, c.signal) };
@@ -704,7 +704,7 @@ async function rotateToken(o: ServerOptions, c: { loopback: boolean; admin: bool
   if (!c.loopback) throw new EngineError("forbidden", "machine.rotateToken answers a connection from this machine only");
   if (c.callerThread && !c.admin) throw new EngineError("forbidden", "a thread cannot rotate the token of this machine. The reader runs `covey token rotate` in a terminal, or asks the covey chat");
   const name = o.engine.machine.name;
-  if (c.admin) await o.engine.adminAsk(c.callerThread, `Rotate the token of ${name}. A phone, a page or a machine that reaches ${name} with the old token cannot connect until it gets the new one. A connection over the tailnet needs no token.`, { type: "machine.rotateToken" }, c.signal);
+  if (c.admin) await o.engine.adminAsk(c.callerThread, `Rotate the token of ${name}`, { type: "machine.rotateToken" }, c.signal, undefined, `A phone, a page or a machine that reaches ${name} with the old token cannot connect until it gets the new one. A connection over the tailnet needs no token.`);
   const token = o.token!.rotate();
   o.engine.forgetRedactors();
   o.log(`rotated the token of ${name}`);

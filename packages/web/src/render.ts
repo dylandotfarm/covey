@@ -8,7 +8,7 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { askRouteLabel, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
+import { approvalFold, askRouteLabel, askTurnLead, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
@@ -1161,11 +1161,16 @@ function splitKey(key: string): [string, string] {
 
 function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: LinkForm[] }, actions: ReadonlyMap<string, LiveAction>, fileSrc: (threadId: string, path: string) => string): HTMLElement {
   switch (item.kind) {
-    case "user":
+    case "user": {
+      // A `covey ask:` turn is the supervisor's input, not a question for the
+      // reader (#331): one folded covey line that opens on a tap.
+      const ask = askTurnLead(item);
+      if (ask !== null) return h("details", { class: "note info ask-turn" }, h("summary", {}, h("b", {}, "covey ask"), ` · ${ask}`), h("div", { class: "body" }, item.text));
       return h("div", { class: `msg user${item.queued ? " queued" : ""}` },
         h("div", { class: "body" }, ...refNodes(item.text, markdown.references ?? [])),
         userAttachments(item, fileSrc),
         item.queued ? h("span", { class: "tag" }, "queued") : null);
+    }
     case "assistant": {
       const el = h("div", { class: `msg assistant${item.streaming ? " streaming" : ""}` });
       el.innerHTML = markdownToHtml(item.text, { ...markdown, actions });
@@ -1286,6 +1291,20 @@ function toolRow(item: ToolCallItem): HTMLElement {
 
 function approvalCard(item: ApprovalItem, a: Actions): HTMLElement {
   const pending = item.status === "pending";
+  // A question covey asks itself is one line and yes or no (#331): the reader
+  // heard why in the conversation, and the details fold under the line.
+  const fold = approvalFold(item);
+  if (fold) {
+    return h("div", { class: `card approval covey-ask ${item.status}` },
+      h("div", { class: "summary" }, pending ? fold.line : `${fold.line} · ${item.status}`),
+      pending && askRouteLabel(item.route) ? h("div", { class: "route" }, askRouteLabel(item.route)!) : null,
+      h("details", { class: "ask-details" }, h("summary", {}, "Details"), h("pre", { class: "input" }, fold.details)),
+      pending ? h("div", { class: "buttons" },
+        h("button", { type: "button", class: "primary", onclick: () => a.respondApproval(item, "allow", false) }, "Yes"),
+        h("button", { type: "button", class: "danger", onclick: () => a.respondApproval(item, "deny", false) }, "No"),
+      ) : null,
+    );
+  }
   return h("div", { class: `card approval ${item.status}` },
     h("div", { class: "card-title" }, pending ? "Allow?" : `${item.status}`),
     pending && askRouteLabel(item.route) ? h("div", { class: "route" }, askRouteLabel(item.route)!) : null,

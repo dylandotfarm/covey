@@ -374,3 +374,40 @@ test("the chat's preamble names the commands that run with no approval (#320)", 
   assert.match(COVEY_CHAT_PREAMBLE, /no `covey web` and no `covey url`/);
   assert.match(COVEY_CHAT_PREAMBLE, /Web server: off/);
 });
+
+test("a command that prompts the reader runs only in a turn the reader's own message started (#331)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.newThread("t1");
+  const chat = await s.engine.openChat();
+  const del = { type: "thread.delete", threadId: "t1" } as const;
+  const unasked = (e: EngineError) => e.code === "unasked" && /Ask the reader in this conversation first/.test(e.message) && /run this command in the turn their answer starts/.test(e.message);
+
+  // No turn at all: nothing has been said to the reader.
+  await assert.rejects(s.engine.adminCommand(del, chat.threadId), unasked);
+
+  // A turn covey started — a spawned thread's `covey ask:` — is the incident:
+  // the reader heard nothing, so the chat may not prompt them from it.
+  await s.send({ type: "turn.send", threadId: chat.threadId, turnId: randomUUID(), text: 'covey ask: thread a5ac2538 "redesign", which you spawned, asks permission and waits.', system: true });
+  await settle();
+  await assert.rejects(s.engine.adminCommand(del, chat.threadId), unasked);
+  await assert.rejects(s.engine.adminAsk(chat.threadId, "Delete the thread x on box", del), unasked, "the route for another machine holds the same rule");
+  assert.equal(s.engine.threadSnapshot(chat.threadId).items.some((x) => x.kind === "approval"), false, "nothing reached the reader");
+
+  // The reader answers "is that ok?": the prompt goes, one line with the rest folded.
+  await s.turn(chat.threadId);
+  const yes = s.engine.adminAsk(chat.threadId, "Delete the thread x on box", del, undefined, undefined, "with its transcript and worktree");
+  const ask = await pendingAsk(s.engine, chat.threadId);
+  assert.equal(ask.summary, "Delete the thread x on box");
+  assert.equal(ask.details, "with its transcript and worktree");
+  await s.send({ type: "approval.respond", threadId: chat.threadId, requestId: ask.requestId, behavior: "allow" });
+  await yes;
+
+  // Covey's words that land after the reader's, in the same turn, are what the
+  // chat is answering now, and the reader has not heard of them.
+  const turnId = s.db.getThread(chat.threadId)!.latestTurn!.turnId;
+  const now = new Date().toISOString();
+  s.db.putItem({ id: `u:${randomUUID()}`, threadId: chat.threadId, turnId, seq: s.db.nextThreadSeq(chat.threadId), createdAt: now, updatedAt: now, kind: "user", text: "covey ask: …", attachments: [], system: true, folded: true });
+  await assert.rejects(s.engine.adminCommand(del, chat.threadId), unasked);
+  assert.ok(s.db.getThread("t1"), "nothing was deleted");
+});

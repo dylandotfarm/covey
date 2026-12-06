@@ -70,6 +70,16 @@ function setup() {
 
 const pluginPaths = (o: Options) => (o.plugins ?? []).map((p) => p.path).filter((p) => p.includes(".plugins"));
 
+
+/** The reader's own message opens the chat's turn (#331), as when they answer "is that ok?". */
+function readerSaid(db: Db, threadId: string, text = "yes, go ahead"): void {
+  const t = db.getThread(threadId)!;
+  const turnId = randomUUID();
+  const now = new Date().toISOString();
+  db.putThread({ ...t, latestTurn: { turnId, state: "running", startedAt: now, completedAt: null } });
+  db.putItem({ id: `u:${turnId}`, threadId, turnId, seq: db.nextThreadSeq(threadId), createdAt: now, updatedAt: now, kind: "user", text, attachments: [] });
+}
+
 test("the hash covers every file and its path, and names the file that changed", () => {
   const a = hashFiles(new Map([["a", Buffer.from("1")], ["b/c", Buffer.from("2")]]));
   const b = hashFiles(new Map([["b/c", Buffer.from("2")], ["a", Buffer.from("1")]]));
@@ -251,6 +261,7 @@ test("the chat's approval waits on the reader, and a no records nothing", async 
   s.write("tickets");
   const saved = s.engine.extensionSave({ name: "tickets", scope: { kind: "covey" }, rev: null });
   const chat = await s.engine.openChat();
+  readerSaid(s.db, chat.threadId);
   const pending = async () => {
     for (let i = 0; i < 50; i++) {
       const a = s.engine.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval" && x.status === "pending");
@@ -261,7 +272,9 @@ test("the chat's approval waits on the reader, and a no records nothing", async 
   };
   const no = s.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, chat.threadId);
   const ask = await pending();
-  assert.match(ask.summary, /Approve the extension tickets for all of covey on this machine \(rev 1, hash [0-9a-f]{12}\); it hands this skill to every session in that scope: tickets-how/);
+  // One plain line; the full effect folds under it (#331).
+  assert.equal(ask.summary, "Approve the extension tickets for all of covey on this machine");
+  assert.match((ask as { details?: string }).details ?? "", /it hands this skill to every session in that scope: tickets-how/);
   await s.engine.dispatch({ commandId: randomUUID(), type: "approval.respond", threadId: chat.threadId, requestId: ask.requestId, behavior: "deny" });
   await assert.rejects(no, (e: EngineError) => e.code === "denied");
   assert.equal(s.engine.extensions.get("tickets").state, "unapproved");
@@ -431,6 +444,7 @@ test("the chat asks the reader before it enables, and disabling asks nobody", as
   await s.engine.extensionApprove({ name: "tickets", hash: saved.hash!, rev: 1 }, "");
   s.engine.extensionDisable({ name: "tickets" });
   const chat = await s.engine.openChat();
+  readerSaid(s.db, chat.threadId);
   const yes = s.engine.extensionEnable({ name: "tickets" }, chat.threadId);
   let ask: { requestId: string; summary: string } | undefined;
   for (let i = 0; i < 50 && !ask; i++) {

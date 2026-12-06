@@ -18,7 +18,7 @@
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Image } from "expo-image";
-import { askRouteLabel, chainLabel, shellFailed, shellStatus, type TimelineRow } from "@covey/client";
+import { approvalFold, askRouteLabel, askTurnLead, chainLabel, shellFailed, shellStatus, type TimelineRow } from "@covey/client";
 import { attachmentKind, relTime, rowSignature } from "@covey/web";
 import { questionAnswers, questionAsks, type ApprovalItem, type Attachment, type QuestionItem, type ShellRunItem, type TimelineItem } from "@covey/protocol";
 import { MONO, SIZE, T } from "../theme";
@@ -38,11 +38,32 @@ export interface RowContext extends MarkdownContext {
 }
 
 /** An approval: the act it asks for, and Allow and Deny while nobody has answered. */
-function ApprovalCard({ item, ctx }: { item: ApprovalItem; ctx: RowContext }) {
+function ApprovalCard({ item, ctx, open, onToggle }: { item: ApprovalItem; ctx: RowContext; open: boolean; onToggle: () => void }) {
   // A decided approval says what was decided and offers nothing to press:
   // a button on an answered question reads as one still waiting, and the
   // daemon answers a second tap with "request no longer pending".
   const decided = item.status !== "pending";
+  // A question covey asks itself is one line and yes or no (#331): the reader
+  // heard why in the conversation, and the details fold under the line.
+  const fold = approvalFold(item);
+  if (fold) return (
+    <View style={[st.tool, { borderWidth: StyleSheet.hairlineWidth, borderColor: decided ? T.border : T.awaiting }]}>
+      <Text style={{ color: decided ? T.subtle : T.text, fontSize: SIZE.body }}>
+        {decided ? `${fold.line} · ${APPROVAL_WORD[item.status]}` : fold.line}
+      </Text>
+      <RouteLine item={item} />
+      <Pressable onPress={onToggle} accessibilityRole="button">
+        <Text style={{ color: T.subtle, fontSize: 10 }}>{open ? "▾ details" : "▸ details"}</Text>
+      </Pressable>
+      {open ? <Text style={st.output} selectable>{fold.details}</Text> : null}
+      {decided ? null : (
+        <View style={st.act}>
+          <Act label="Yes" tone="allow" onPress={() => ctx.onApproval(item, "allow", false)} />
+          <Act label="No" tone="deny" onPress={() => ctx.onApproval(item, "deny", false)} />
+        </View>
+      )}
+    </View>
+  );
   return (
     <View style={[st.tool, { borderWidth: StyleSheet.hairlineWidth, borderColor: decided ? T.border : T.awaiting }]}>
       <Text style={{ color: decided ? T.subtle : T.awaiting, fontSize: SIZE.small, fontWeight: "600" }}>
@@ -58,6 +79,21 @@ function ApprovalCard({ item, ctx }: { item: ApprovalItem; ctx: RowContext }) {
         </View>
       )}
     </View>
+  );
+}
+
+/**
+ * A `covey ask:` turn (#331): the supervisor's input, not a question for the
+ * reader, so it is one folded covey line that opens on a tap.
+ */
+function AskTurn({ item, open, ctx, onToggle }: { item: TimelineItem; open: boolean; ctx: RowContext; onToggle: () => void }) {
+  return (
+    <Pressable onPress={onToggle} style={st.system} accessibilityRole="button">
+      <Text style={{ color: T.muted, fontSize: SIZE.small }} numberOfLines={open ? undefined : 1}>
+        <Text style={{ color: T.awaiting, fontWeight: "600" }}>{open ? "▾ covey ask" : "▸ covey ask"}</Text> · {askTurnLead(item)}
+      </Text>
+      {open && item.kind === "user" ? <Markdown text={item.text} ctx={ctx} /> : null}
+    </Pressable>
   );
 }
 
@@ -243,6 +279,7 @@ function ItemView({ item, open, ctx, onToggle }: {
       // A message covey wrote itself is its own kind of block, with a rail, on
       // the left; the reader's own go to the right edge. The same split the TUI
       // makes, for the same reason: a reader must tell the two apart at a glance.
+      if (askTurnLead(item) !== null) return <AskTurn item={item} open={open} ctx={ctx} onToggle={onToggle} />;
       return item.system ? (
         <View style={st.system}>
           <Text style={{ color: T.awaiting, fontSize: 10, marginBottom: 2 }}>covey</Text>
@@ -288,7 +325,7 @@ function ItemView({ item, open, ctx, onToggle }: {
       );
 
     case "approval":
-      return <ApprovalCard item={item} ctx={ctx} />;
+      return <ApprovalCard item={item} ctx={ctx} open={open} onToggle={onToggle} />;
 
     case "question":
       return <QuestionCard item={item} ctx={ctx} />;

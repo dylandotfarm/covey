@@ -762,6 +762,18 @@
   Change
   `packages/cli/src/admin.ts`, `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section
   together.
+- **A prompt is never the first the reader hears of a thing** (#331). People read the last
+  sentence or two of what an agent writes, which is why covey folds agent turns, so a
+  question for the reader goes in the conversation, as the last sentence of the agent's
+  message ("our JEV thread is stalled on something I need your permission for… is that ok
+  with you?"), and the prompt itself is one line and yes or no. `Engine.adminAsk` holds it:
+  a covey admin command that prompts runs only when the newest message of the chat's turn
+  is the reader's own (`readerSpokeLast`), so a `covey ask:`, `covey setup:`, timer or
+  watch turn cannot prompt, and refuses with `UNASKED`. The prompt is `summary`, one line,
+  and `ApprovalItem.details` with the raw input folds under it (`approvalFold` in
+  `@covey/client`, read by all three clients). A `covey ask:` turn is the supervisor's input
+  and folds to one line with no choices (`askTurnLead`). Never put a block of context in a
+  prompt. Change `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section together.
 - The **first run** (#252) sets a machine up with the reader. `machine.setup` answers a
   checklist the daemon reads on its own machine (`packages/daemon/src/setup.ts`): Claude Code,
   `gh`, Tailscale, `glab` and the Android SDK. Each row that is not ready names its cause —

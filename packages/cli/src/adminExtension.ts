@@ -225,7 +225,7 @@ async function fleetList(here: Rpc, fleet: ExtensionFleet): Promise<LoopOutcome>
 export function approvalQuestion(info: ExtensionInfo, machines: string[]): string {
   const where = info.scope.kind === "covey" ? "all of covey" : info.scope.kind === "fleet" ? `the fleet ${info.scope.fleet}` : `the project ${info.scope.pool}`;
   const parts = [
-    `Approve the extension ${info.name} for ${where} on ${machines.join(", ")} (hash ${(info.hash ?? "").slice(0, 12)})`,
+    `Approve the extension ${info.name} for ${where} on ${machines.join(", ")}, at rev ${info.rev}`,
     info.skills.length ? `it hands these skills to every session in that scope: ${info.skills.join(", ")}` : "it holds no skills",
   ];
   if (info.secrets.length) parts.push(`its commands get the secrets ${info.secrets.join(", ")}, and no session's environment does`);
@@ -316,7 +316,8 @@ async function approveOn(here: Rpc, held: ExtensionInfo, targets: Reach): Promis
     if (why) { lines.push(`${m.name}: refused: ${why.text}`); ok = false; } else ready.push({ m, rev: extensions.find((e) => e.name === held.name)!.rev });
   }
   if (!ready.length) return { ok, lines };
-  await here.call("admin.ask", { summary: approvalQuestion(held, ready.map((r) => r.m.name)), command: { type: "extension.approve", name: held.name, hash: held.hash, rev: held.rev } });
+  const machines = ready.map((r) => r.m.name);
+  await here.call("admin.ask", { summary: `Approve the extension ${held.name} on ${machines.join(", ")}`, details: approvalQuestion(held, machines), command: { type: "extension.approve", name: held.name, hash: held.hash, rev: held.rev } });
   for (const { m, rev } of ready) {
     try {
       const done = (await m.rpc.call("extension.approve", { name: held.name, hash: held.hash, rev })) as ExtensionInfo;
@@ -382,7 +383,7 @@ async function setOwner(request: Extract<ExtensionVerb, { action: "owner" }>, he
     if (l.extensions.some((e) => e.name === held.name && JSON.stringify(e.scope) === JSON.stringify(held.scope))) rows.push({ name: m.name, rpc: m.rpc });
   }
   if (!rows.some((r) => r.name.toLowerCase() === owner.name.toLowerCase())) return { ok: false, lines: [`${owner.name} holds no ${held.name} at this scope; send it with covey admin extension put ${held.name} --on ${owner.name}`] };
-  await here.call("admin.ask", { summary: `Make ${owner.name} the machine that runs the sources of the extension ${held.name} (now ${held.owner?.name ?? fleet.here}). Its first run there records what it sees and makes no event, and no other machine runs them`, command: { type: "extension.setOwner", name: held.name, owner } });
+  await here.call("admin.ask", { summary: `Make ${owner.name} run the sources of the extension ${held.name}`, details: `Now ${held.owner?.name ?? fleet.here} runs them. The first run on ${owner.name} records what it sees and makes no event, and no other machine runs them`, command: { type: "extension.setOwner", name: held.name, owner } });
   const lines = holders.missed.map((m) => `${m.name} did not answer: ${m.why}; it keeps the owner it has until you run this again`);
   let ok = true;
   for (const r of rows) {

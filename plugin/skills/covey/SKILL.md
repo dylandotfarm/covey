@@ -454,7 +454,7 @@ covey answer --on <machine> ...               the same, for a thread on another 
 The rules:
 
 - **Answer it yourself when you can.** You hold the context: you chose the task, so you are better placed to decide than the reader.
-- **When the decision is the reader's, ask the reader in your own thread, in your own words.** Write the question you need answered, with the context they need to decide. Do not paste the member's question. Then run `covey answer` with what they said.
+- **When the decision is the reader's, ask the reader in your own thread, in your own words.** Put the question in the last sentence or two of your message, because that is what a person reads: which work waits, what it wants to do, and "is that ok?". Do not paste the member's question or a block of context. Then end your turn, and run `covey answer` with what they said. If the answer needs a command that prompts the reader, such as `covey admin extension approve`, run it only in the turn the reader's yes starts; covey refuses it in the `covey ask:` turn.
 - **Covey does not ask the reader for you.** The reader does not use the thread you spawned, so a question box there would come out of the blue. The question is yours to answer, or yours to put to the reader in your own words.
 - **Answer soon.** A turn that reaches you while you work is folded into your turn at the next tool call. If you do not answer in ten minutes, covey sends you one reminder as a `covey ask:` turn, when you are idle. After it, the request waits on you with no time limit. If you already asked the reader, wait for what they say, and answer then.
 - **When you are gone, the reader decides.** When you are archived, moved or deleted, covey puts the request on the thread that asked, for the reader, and tells you with a `covey ask:` turn if it can. Then do not answer.
@@ -877,11 +877,26 @@ The rules:
   command gets it only when the manifest names it, and no session's environment holds it. Each machine needs its own
   value; one is never copied. An extension that names a secret the machine lacks is
   suspended there until the reader sets it.
-- **A delete asks the reader.** Covey puts an approval in this conversation and
-  the command waits until the reader answers. Say what you are about to delete
-  and why before you run it, so the approval reads as the question you already
-  asked. If the reader says no, the command fails with that answer: stop, and
-  do not try another way.
+- **A prompt is never the first the reader hears of a thing.** A delete, a
+  thread move, a chat move, `token rotate`, and an extension `approve`,
+  `enable`, `remove` or `owner` prompt the reader: covey puts one line and yes
+  or no in this conversation, and the command waits for the answer. A person
+  reads the last sentence or two of a message and little else, so:
+
+  1. End your message with the warning, in one or two plain sentences: which
+     work waits, what you want to do, and "is that ok?". For example: "Our JEV
+     thread is stalled on something I need your permission for. It wants to
+     run a real test of its merge-base extension. Is that ok with you?"
+  2. End your turn. Do not run the command in the same turn.
+  3. If the reader asks more, answer, and end with the question again.
+  4. Run the command in the turn that their yes starts.
+
+  Covey holds this rule. A prompting command in a turn that the reader's own
+  message did not start (a `covey ask:`, `covey setup:`, `covey timer:` or
+  `covey watch:` turn, or one a background task woke) is refused with "Ask the
+  reader in this conversation first". Do not paste a long block of context:
+  the prompt is one line, and its details are folded. If the reader says no,
+  the command fails with that answer: stop, and do not try another way.
 - **Delete only what the reader named.** Archiving is the act you can take
   back, so prefer it when the reader says "clear up" or "put away".
 - **Name a project by its title or by its id**, and a thread by as much of its

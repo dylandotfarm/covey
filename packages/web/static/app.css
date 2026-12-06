@@ -158,6 +158,13 @@ details.note-words > .body { white-space: pre-wrap; padding: 4px 0 0 12px; }
 .card-title { font-weight: 600; margin-bottom: 4px; text-transform: capitalize; }
 .route { font-size: 0.85em; opacity: 0.7; margin-bottom: 4px; }
 .card .summary { margin-bottom: 4px; word-break: break-word; }
+/* A question covey asks itself (#331): one line, and the details fold. */
+.card details.ask-details > summary { cursor: pointer; opacity: 0.7; font-size: 0.85em; }
+/* A covey ask: turn is the supervisor's input (#331): one row, from the left. */
+details.ask-turn { text-align: left; cursor: pointer; }
+details.ask-turn > summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.ask-turn[open] > summary { white-space: normal; overflow-wrap: anywhere; }
+details.ask-turn > .body { white-space: pre-wrap; padding: 4px 0 0 12px; }
 .card .buttons { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .card .buttons button { flex: 1; }
 .card .ask + .ask { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }

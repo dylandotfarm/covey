@@ -72,6 +72,12 @@ import { askTurnText, escalatedNote, escalatedTurnText, goneReason, reminderTurn
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
 import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
+/**
+ * Why a covey admin command may not prompt the reader yet (#331). The words are
+ * for the agent of the chat, which reads them as the command's failure.
+ */
+export const UNASKED = "this command prompts the reader, and the reader has not heard of it yet. Ask the reader in this conversation first, in one or two plain sentences: which work waits, what you want to do, and \"is that ok?\". Then end your turn, and run this command in the turn their answer starts";
+
 export class EngineError extends Error {
   constructor(public code: string, message: string) { super(message); }
 }
@@ -1367,14 +1373,37 @@ export class Engine {
    * where the question goes, whichever machine holds the thing. Nothing is run
    * here — the answer is the whole of it.
    */
-  async adminAsk(caller: string, summary: string, input: unknown, signal?: AbortSignal, grantMove?: { to: string }): Promise<string | undefined> {
+  async adminAsk(caller: string, summary: string, input: unknown, signal?: AbortSignal, grantMove?: { to: string }, details?: string): Promise<string | undefined> {
     const chat = this.db.getThread(caller);
     const p = chat ? this.db.getProject(chat.projectId) : null;
     if (!chat || !isChatProject(p)) throw new EngineError("forbidden", "a delete asks the reader first, in the covey chat's conversation, and this connection named no covey chat thread");
     if (typeof summary !== "string" || summary.trim() === "") throw new EngineError("bad_body", "admin.ask needs the sentence the approval shows");
-    const answer = await this.askReader(chat.id, summary, input, signal);
+    if (!this.readerSpokeLast(chat)) throw new EngineError("unasked", UNASKED);
+    const answer = await this.askReader(chat.id, summary, input, signal, typeof details === "string" && details.trim() ? details : undefined);
     if (answer !== "allowed") throw new EngineError("denied", answer === "denied" ? `the reader said no: ${summary}` : `nobody answered: ${summary}`);
     return grantMove ? this.mintMoveToken(chat.id, p!.id, grantMove.to) : undefined;
+  }
+
+  /**
+   * True when the newest message of the chat's current turn is the reader's
+   * own (#331). A prompt is never the first the reader hears of a thing: the
+   * chat says in the conversation what waits and asks "is that ok?", ends its
+   * turn, and runs the command in the turn the reader's answer starts. A turn
+   * that covey started (`covey ask:`, `covey setup:`, a timer, a watch), or
+   * that a background task woke, has no such message, so it cannot prompt.
+   * A message folded into a running turn carries that turn's id, so a "yes"
+   * typed while the chat works counts.
+   */
+  private readerSpokeLast(chat: Thread): boolean {
+    const turnId = chat.latestTurn?.turnId;
+    if (!turnId) return false;
+    // Asked of the whole turn, not of a window of recent items: a long turn
+    // can hold far more than any window, and the reader's yes is still in it.
+    const row = this.db.sql.prepare(
+      "SELECT json FROM items WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.turnId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(chat.id, turnId) as { json: string } | undefined;
+    const last = row ? (JSON.parse(row.json) as TimelineItem) : null;
+    return last?.kind === "user" && last.system !== true;
   }
 
   /** The reader's yes to a move of the chat, made once for one thread and one target (#270). */
@@ -1421,7 +1450,10 @@ export class Engine {
    * files itself.
    */
   async extensionApprove(p: { name: string; hash: string; rev: number }, caller: string, signal?: AbortSignal): Promise<ExtensionInfo> {
-    if (caller) await this.adminAsk(caller, this.extensions.describeApproval(p.name, p.hash, p.rev), { type: "extension.approve", ...p }, signal);
+    if (caller) {
+      const info = this.extensions.get(p.name);
+      await this.adminAsk(caller, `Approve the extension ${p.name} for ${describeScope(info.scope)}`, { type: "extension.approve", ...p }, signal, undefined, this.extensions.describeApproval(p.name, p.hash, p.rev));
+    }
     const info = this.extensions.approve(p.name, p.hash, p.rev, new Date().toISOString());
     this.publishExtensions();
     // A panel that was just approved would wait for the next tick to say anything, up to fifteen seconds of "waiting".
@@ -1445,7 +1477,7 @@ export class Engine {
     const name = String(p.name ?? "");
     if (caller) {
       const info = this.extensions.get(name);
-      await this.adminAsk(caller, `Switch the extension ${name} on again for ${describeScope(info.scope)}. It was approved at hash ${(info.approvedHash ?? "").slice(0, 12)}; its commands start again`, { type: "extension.enable", name }, signal);
+      await this.adminAsk(caller, `Switch the extension ${name} on again for ${describeScope(info.scope)}`, { type: "extension.enable", name }, signal, undefined, `It was approved at hash ${(info.approvedHash ?? "").slice(0, 12)}, and its commands start again`);
     }
     const info = this.extensions.setEnabled(name, true, new Date().toISOString());
     this.publishExtensions();
@@ -1517,7 +1549,7 @@ export class Engine {
    * the item a tool call raises, so every client paints it and answers it with
    * `approval.respond`; the answer comes back here (`daemonAsks`).
    */
-  private askReader(threadId: string, summary: string, input: unknown, signal?: AbortSignal): Promise<"allowed" | "denied" | "expired"> {
+  private askReader(threadId: string, summary: string, input: unknown, signal?: AbortSignal, details?: string): Promise<"allowed" | "denied" | "expired"> {
     const t = this.db.getThread(threadId);
     const requestId = randomUUID();
     const now = new Date().toISOString();
@@ -1525,7 +1557,7 @@ export class Engine {
       id: `req:${requestId}`, threadId, turnId: t?.latestTurn?.state === "running" ? t.latestTurn.turnId : null,
       seq: 0, createdAt: now, updatedAt: now,
       kind: "approval", requestId, toolUseId: null, toolName: "covey admin", input, summary, suggestions: [],
-      status: "pending", decidedAt: null,
+      status: "pending", decidedAt: null, ...(details ? { details } : {}),
     };
     this.upsertItem(item);
     this.recountPending(threadId);

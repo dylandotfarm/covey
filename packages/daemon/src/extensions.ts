@@ -387,7 +387,7 @@ export class Extensions {
     const info = this.get(name);
     this.checkApproval(info, hash, rev);
     const parts = [
-      `Approve the extension ${name} for ${describeScope(info.scope)} (rev ${info.rev}, hash ${hash.slice(0, 12)})`,
+      `Approve the extension ${name} for ${describeScope(info.scope)}, at rev ${info.rev}`,
       info.skills.length ? `it hands ${info.skills.length === 1 ? "this skill" : "these skills"} to every session in that scope: ${info.skills.join(", ")}` : "it holds no skills",
     ];
     if (info.secrets.length) parts.push(`it names the secrets ${info.secrets.join(", ")}, which only its own commands get, and no session's environment ever holds`);

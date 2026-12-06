@@ -70,7 +70,7 @@ export async function runChatMove(
     // The reader answers while the turn is live, and a no stops it here. Their
     // yes comes back as a token for this chat and this target, which the
     // daemon checks before it deletes anything (#270).
-    const answer = (await here.call("admin.ask", { summary: plan.summary, command: { type: "project.delete", projectId: plan.project.id } satisfies Command, grantMove: { to } })) as { token?: string };
+    const answer = (await here.call("admin.ask", { ...oneLine(plan.summary), command: { type: "project.delete", projectId: plan.project.id } satisfies Command, grantMove: { to } })) as { token?: string };
     token = answer.token;
     if (!token) return { ok: false, lines: ["this machine's daemon is older than the move of the covey chat and gave no token. Update it, then ask again"] };
     if (plan.busy) return deferred(req.to, plan, env, info.name, token);
@@ -138,4 +138,10 @@ async function tell(here: Rpc, plan: ChatMovePlan | undefined, to: string, why: 
     try { await here.call("admin.command", { command: { type: "turn.send", threadId: id, turnId: crypto.randomUUID(), text } satisfies Command }); } catch { /* the chat may be gone */ }
   }
   return { ok: false, lines: [text] };
+}
+
+/** The first sentence as the prompt's one line, and the rest folded under it (#331). */
+export function oneLine(text: string): { summary: string; details?: string } {
+  const at = text.search(/\.\s/);
+  return at < 0 ? { summary: text } : { summary: text.slice(0, at), details: text.slice(at + 2).trim() };
 }
