@@ -298,7 +298,7 @@ packages/daemon     per-machine daemon: SQLite, Claude SDK sessions, WebSocket s
 packages/tui        Ink (React) terminal client
 packages/cli        `covey` entrypoint: tui | daemon | machines | info | setup | update |
                     restart | stop, and the commands an agent runs inside a thread
-                    (`covey pr …`, `covey timer …`; `covey --help` lists them all)
+                    (`covey pr …`, `covey timer …`; `covey help agent` lists them)
 bin/covey           launcher that setup links onto your PATH; runs its own checkout,
                     waits for it, and puts the terminal back however it died
 packages/web        the phone's client, served by the daemon

@@ -109,7 +109,7 @@ export const CHAT_READ_COMMANDS: readonly string[] = [
   "covey timer",
   "covey answer",
   "covey --help",
-  "covey help",
+  "covey help:*",
 ];
 
 /** The same commands as Claude Code permission rules. */

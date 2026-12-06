@@ -367,7 +367,6 @@ test("an approval the daemon asked before a restart expires, with nothing behind
 
 test("the chat's preamble names the commands that run with no approval (#320)", () => {
   for (const c of CHAT_READ_COMMANDS) {
-    if (c === "covey help") continue;
     const stem = c.replace(/:\*$/, "").replace(/ (--all|--fleet|read|files)\b.*$/, "");
     assert.ok(COVEY_CHAT_PREAMBLE.includes(`\`${stem}\``), `the preamble does not name ${stem}`);
   }
