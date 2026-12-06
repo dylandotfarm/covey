@@ -463,9 +463,13 @@ export interface StoreOptions {
  * or after a drag does not move it. `pane` is what makes the selection
  * context-sensitive: a drag that starts in the transcript can never extend into
  * the sidebar.
+ *
+ * The composer is a pane here too (#3). Its lines are the wrapped rows of the
+ * draft. The sidebar and the summary are not: see `handlePress` in
+ * `app/pointer.ts` for why.
  */
 export interface Selection {
-  pane: "transcript" | "diff" | "terminal";
+  pane: "transcript" | "diff" | "terminal" | "composer";
   anchor: { line: number; col: number };
   head: { line: number; col: number };
   dragging: boolean;
