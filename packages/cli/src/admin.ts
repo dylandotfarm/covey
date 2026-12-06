@@ -522,7 +522,9 @@ export async function runAdmin(
     const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
     if (target && "error" in target) return { ok: false, lines: [target.error] };
     if (request.kind === "thread.move" || request.kind === "project.copy") return await across(request, rpc, info, target, connect, budgetMs, opened);
-    return await act(request, rpc, target);
+    // The chat supervises what it makes on another machine too (#306): the
+    // daemon there sends the thread's questions back here, to the chat.
+    return await act(request, rpc, target, env.threadId ? { machineId: info.machineId, threadId: env.threadId } : undefined);
   } catch (e) {
     return { ok: false, lines: [said(e)] };
   } finally {
@@ -576,7 +578,7 @@ function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => 
 }
 
 /** One verb, on this machine (`there` null) or on the machine `there` names. */
-async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promise<LoopOutcome> {
+async function act(request: AdminVerb, here: Rpc, there: Reached | null, parent?: RemoteParent): Promise<LoopOutcome> {
   const on = there?.rpc ?? here;
   const snap = await readSnapshot(on, there?.name);
   if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
@@ -587,23 +589,41 @@ async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promis
   if ("error" in steps) return { ok: false, lines: [steps.error] };
   const done: string[] = [];
   for (const step of steps) {
-    if (there) await sendThere(here, there, snap, step.command);
+    if (there) await sendThere(here, there, snap, step.command, parent);
     else await here.call("admin.command", { command: step.command });
     done.push(step.done);
   }
   const placed = steps.some((s) => s.placed);
-  return { ok: true, lines: [`${done.join(", ")}${there && !placed ? ` on ${there.name}` : ""}`] };
+  const lines = [`${done.join(", ")}${there && !placed ? ` on ${there.name}` : ""}`];
+  const made = steps.find((s) => s.command.type === "thread.create")?.command;
+  if (there && parent && made?.type === "thread.create") lines.push(await supervisedLine(there, made.threadId));
+  return { ok: true, lines };
+}
+
+/**
+ * Whether the machine there kept the chat as the new thread's supervisor
+ * (#306). It keeps the link only when it knows this machine as a peer, and a
+ * daemon older than the link keeps none. Either way the agent must know where
+ * the thread's questions go.
+ */
+async function supervisedLine(there: Reached, threadId: string): Promise<string> {
+  const snap = await readSnapshot(there.rpc, there.name).catch(() => null);
+  const t = snap?.threads.find((x) => x.id === threadId);
+  if (t?.origin?.remoteParent) return "you supervise it: its questions and approvals come to this conversation as covey ask: turns";
+  return `${there.name} keeps no link back to this chat, so the thread asks the reader itself. The covey TUI gives each machine the list of the fleet when it connects to both`;
 }
 
 /**
  * One command to another machine of the fleet. A delete asks the reader here
  * first, in words that name the machine, and goes only once they say yes.
  * What the chat makes there is filed as the chat's, as `admin.command` files
- * it on this machine, but with no parent: a request of a thread goes to its
- * supervisor on the same daemon only, so the chat cannot supervise a thread
- * on another machine (#310). Such a thread asks the reader, as before.
+ * it on this machine. The chat is its supervisor (#306): `remoteParent` names
+ * the chat and this machine, and the daemon there sends the thread's questions
+ * and approvals back here as `covey ask:` turns. That daemon keeps the pointer
+ * only when it knows this machine as a peer; otherwise the thread asks the
+ * reader, as before.
  */
-async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command: Command): Promise<void> {
+async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command: Command, parent?: RemoteParent): Promise<void> {
   if ((ADMIN_DESTRUCTIVE as readonly string[]).includes(command.type)) {
     const summary = describeDestructive(command, {
       project: (id) => snap.projects.find((p) => p.id === id) ?? null,
@@ -612,9 +632,12 @@ async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command
     }, there.name);
     await here.call("admin.ask", { summary, command });
   }
-  const sent: Command = command.type === "thread.create" ? { ...command, origin: { by: "user", client: ADMIN_CLIENT } } : command;
+  const sent: Command = command.type === "thread.create" ? { ...command, origin: { by: "user", client: ADMIN_CLIENT, ...(parent ? { remoteParent: parent } : {}) } } : command;
   await there.rpc.call("command", { ...sent, commandId: crypto.randomUUID() });
 }
+
+/** The chat on this machine, as the supervisor of a thread it makes on another one (#306). */
+type RemoteParent = { machineId: string; threadId: string };
 
 /** A machine of the fleet, dialled and answering. */
 export interface Reached {
@@ -694,7 +717,7 @@ export async function dialPeer(peer: PeerMachine, connect: (url: string) => Prom
  * name the machine gives itself, whichever case. This machine's own name is
  * `null`: there is nothing to dial.
  */
-async function reachMachine(
+export async function reachMachine(
   here: Rpc, info: MachineInfo, name: string, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[],
 ): Promise<Reached | null | { error: string }> {
   const want = name.toLowerCase();

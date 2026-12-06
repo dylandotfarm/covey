@@ -448,6 +448,7 @@ covey answer <thread> <request> --choice "<label>" | --text "<words>" ...
                                               answer a question, one answer for each question, in order
 covey answer <thread> <request> --allow | --deny [--message "<why>"]
                                               decide an approval
+covey answer --on <machine> ...               the same, for a thread on another machine of the fleet
 ```
 
 The rules:
@@ -458,7 +459,8 @@ The rules:
 - **Answer soon.** A turn that reaches you while you work is folded into your turn at the next tool call. If you do not answer in ten minutes, covey sends you one reminder as a `covey ask:` turn, when you are idle. After it, the request waits on you with no time limit. If you already asked the reader, wait for what they say, and answer then.
 - **When you are gone, the reader decides.** When you are archived, moved or deleted, covey puts the request on the thread that asked, for the reader, and tells you with a `covey ask:` turn if it can. Then do not answer.
 - Only the thread that spawned a thread may answer for it. A thread cannot answer its own request, and a reviewer has no supervisor.
-- It works on this machine only. A thread you spawned on another machine of the fleet asks the reader as before.
+- **A thread you spawned on another machine of the fleet asks you too.** The turn names that machine, and its command carries `--on <machine>`: copy the command as the turn gives it. Without `--on`, covey looks for the request on this machine and does not find it.
+- **A machine that sleeps holds the request.** When your machine is away, the daemon of the thread that asked tries again until your machine answers, and the turn then reaches you as usual. Covey does not give the request to the reader because your machine was away.
 
 ## The other threads of this project
 
@@ -854,15 +856,18 @@ The rules:
   thread keeps that agent for good. Its `--model` is the
   agent's own model id, for example `openrouter/qwen/qwen3-coder`, and the
   key for it is a secret the reader sets, such as `OPENROUTER_API_KEY`.
-- **You supervise each thread you make on this machine.** `covey admin thread
+- **You supervise each thread you make, on this machine or with `--on`.** `covey admin thread
   create` records the chat as the thread's parent. A question or an approval
   of that thread comes to you as a `covey ask:` turn, and not to the reader
   (*Answer a thread you spawned* above). Answer it yourself with `covey
   answer` when the brief or the reader's words already decide it. When the
   choice is the reader's, ask the reader in this conversation, in your own
   words and with the context they need. Do not paste the thread's question.
-  Then run `covey answer` with what the reader said. A thread you make with
-  `--on` on another machine has no parent, and asks the reader itself.
+  Then run `covey answer` with what the reader said. **A thread you make with
+  `--on` is yours too**: its turn names the machine, and you answer with
+  `covey answer --on <machine>`, as the turn says. The command that makes the
+  thread says whether that machine kept the link. When it says the machine
+  keeps no link back to this chat, that thread asks the reader itself.
 - **A new thread's first message is its brief.** `--text` sends it at once, and
   the thread starts work on it with its own loop, in its own project. Write it
   as the reader would: what to do, and where to stop.
@@ -953,8 +958,9 @@ covey timer <time> [--note "…"]
 covey timer                   what this thread's timer says, and how long is left
 covey timer stop              clear it
 covey answer                  the requests of threads you spawned that wait on you
-covey answer <thread> <request> --choice "…" | --allow | --deny
-                              answer a thread you spawned (a `covey ask:` turn)
+covey answer [--on <machine>] <thread> <request> --choice "…" | --allow | --deny
+                              answer a thread you spawned (a `covey ask:` turn);
+                              --on when the turn names another machine
 covey threads [--all]         every thread of this project, on every machine of its fleet
 covey threads read <id> [--limit N]
                               what one of those threads said
