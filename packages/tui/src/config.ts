@@ -1,16 +1,40 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir, platform } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PORT, type SavedMachine } from "@covey/protocol";
 
 export function configDir(): string {
   if (process.env.COVEY_CONFIG) return process.env.COVEY_CONFIG;
+  const scratch = testScratchDir();
+  if (scratch) return scratch;
   const home = homedir();
   switch (platform()) {
     case "darwin": return adoptOldDir(join(home, "Library", "Application Support", "covey"));
     case "win32": return adoptOldDir(join(process.env.APPDATA ?? join(home, "AppData", "Roaming"), "covey"));
     default: return adoptOldDir(join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "covey"));
   }
+}
+
+let scratchDir: string | null = null;
+
+/**
+ * A directory of its own for a process that node's test runner started and
+ * that names no `COVEY_CONFIG`, or null for every other process.
+ *
+ * A TUI test that forgets `COVEY_CONFIG` must never write the reader's real
+ * `config.json`: that file holds the saved machines and their tokens. The
+ * runner sets `NODE_TEST_CONTEXT` in each child, and `--test` is in the
+ * arguments when the runner has no children. The directory goes when the
+ * process exits. The daemon's `dataDir()` has the same guard (#301).
+ */
+export function testScratchDir(): string | null {
+  if (!process.env.NODE_TEST_CONTEXT && !process.execArgv.includes("--test")) return null;
+  if (!scratchDir) {
+    const dir = mkdtempSync(join(tmpdir(), "covey-test-config-"));
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    scratchDir = dir;
+  }
+  return scratchDir;
 }
 
 /** Take over the directory that the previous name of this program used. The

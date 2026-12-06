@@ -21,7 +21,7 @@
  */
 import { moveChat, planChatMove, type ChatCall, type ChatMovePlan, type ChatSide } from "@covey/client";
 import { PROTOCOL_VERSION, threadIsBusy, type Command, type MachineInfo, type PeerMachine } from "@covey/protocol";
-import { ADMIN_CLIENT, dialPeer, type AdminEnv, type AdminSnapshot, type Reached } from "./admin.js";
+import { ADMIN_CLIENT, dialPeer, readSnapshot, type AdminEnv, type Reached } from "./admin.js";
 import type { LoopOutcome, Rpc } from "./loop.js";
 
 /** How the background step waits for the chat's turn to end. */
@@ -32,7 +32,7 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** One side of the move, as the plan reads it. */
 async function sideOf(name: string, rpc: Rpc, info: MachineInfo): Promise<ChatSide> {
-  const snap = (await rpc.call("shell.snapshot", {})) as AdminSnapshot;
+  const snap = await readSnapshot(rpc);
   return { name, machineId: info.machineId, fleet: info.settings?.fleet, projects: snap.projects, threads: snap.threads };
 }
 
@@ -103,7 +103,7 @@ async function waitForIdle(here: Rpc, threadId: string, w: ChatWait): Promise<st
   const end = Date.now() + w.maxMs;
   let still = 0;
   while (Date.now() < end) {
-    const snap = (await here.call("shell.snapshot", {})) as AdminSnapshot;
+    const snap = await readSnapshot(here);
     const t = snap.threads.find((x) => x.id === threadId);
     if (!t || t.archivedAt || t.movedTo) return "the chat is gone from this machine, so there is nothing to move";
     still = threadIsBusy(t) ? 0 : still + 1;

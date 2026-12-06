@@ -19,6 +19,14 @@
  * `emit` never waits unless an action does, so an action that is plain
  * synchronous work (a note) is finished when `emit` returns. The callers that
  * were synchronous before this step stay so.
+ *
+ * A **background** action (`BusOptions.background`, the engine's `run`) is
+ * never waited for (#300). A rule's command may run for ten minutes, and the
+ * act that made the event — `covey pr open`, `covey review approve`, an
+ * archive — must not wait that long. The bus writes it `started` in the
+ * journal, starts it after the rest of the batch, and writes the result when
+ * it ends. The background actions of one batch run one after another, in the
+ * order of the plan. `idle` waits for all of them.
  */
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -91,6 +99,8 @@ export interface BusOptions<S> {
   /** The table in force for one thread: the rules of its project and fleet are in it. */
   rules: (thread: string, first: CoveyEvent) => readonly Rule[];
   handlers: Partial<Record<HandlerName, ActionHandler<S>>>;
+  /** The actions that `emit` starts and does not wait for. Their result goes in the journal when they end. */
+  background?: readonly HandlerName[];
   /** Where an event is from: this machine's id and fleet. */
   machine: () => { id: string; fleet: string | null };
   /** The `projectPool` key of the thread's project, or null for a thread that is gone. */
@@ -137,10 +147,14 @@ interface Run<S> {
   ran: Set<string>;
   stopped: Set<string>;
   shared: S;
+  /** The background actions of this batch, one after another. */
+  tail: Promise<void> | null;
 }
 
 export class EventBus<S = undefined> {
   private lastPrune = 0;
+  /** The batches whose background actions have not ended yet. */
+  private pending = new Set<Promise<void>>();
 
   constructor(private o: BusOptions<S>) {}
 
@@ -162,7 +176,7 @@ export class EventBus<S = undefined> {
    * synchronous before this step (`armUsageLimit`) must stay so.
    */
   emit(drafts: (EventDraft | SourceDraft)[], opts: EmitOptions<S> = {}): Promise<CoveyEvent[]> {
-    const c: Run<S> = { batchId: randomUUID(), batch: [], records: new Map(), ran: new Set(), stopped: new Set(), shared: opts.shared as S };
+    const c: Run<S> = { batchId: randomUUID(), batch: [], records: new Map(), ran: new Set(), stopped: new Set(), shared: opts.shared as S, tail: null };
     this.journal(drafts, c);
     if (c.batch.length === 0) return Promise.resolve(c.batch);
     const finish = () => { this.prune(false); return c.batch; };
@@ -180,6 +194,11 @@ export class EventBus<S = undefined> {
     } catch (e) {
       return Promise.reject(e);
     }
+  }
+
+  /** Wait until every background action that has started has ended, also one that started while this waits. */
+  async idle(): Promise<void> {
+    while (this.pending.size) await Promise.all([...this.pending]);
   }
 
   /** Run the planned actions of one phase, one at a time, planning again after each. */
@@ -250,38 +269,69 @@ export class EventBus<S = undefined> {
 
   private run(p: PlannedAction, c: Run<S>): ActionOutcome | Promise<ActionOutcome> {
     const record = (state: EventActionRecord["state"], detail: string | null): EventActionRecord => ({ rule: p.rule, action: p.label, state, detail, at: new Date(this.o.now()).toISOString() });
-    const write = (r: EventActionRecord, replace: boolean) => {
+    // `replace` is the `started` row this action wrote. A background action
+    // ends after later actions wrote rows of their own, so it is found by
+    // identity and never taken as the last row.
+    const write = (r: EventActionRecord, replace?: EventActionRecord) => {
       for (const e of p.events) {
         const list = c.records.get(e.id) ?? [];
-        if (replace) list.pop();
-        list.push(r);
+        const at = replace ? list.indexOf(replace) : -1;
+        if (at >= 0) list[at] = r;
+        else list.push(r);
         c.records.set(e.id, list);
         this.o.db.setEventActions(e.id, list);
       }
     };
     const handler = this.o.handlers[p.action];
-    if (!handler) { write(record("skipped", `no handler for ${p.action}`), false); return { state: "skipped" }; }
-    write(record("started", null), false);
+    if (!handler) { write(record("skipped", `no handler for ${p.action}`)); return { state: "skipped" }; }
+    const started = record("started", null);
+    write(started);
     const settle = (out: ActionOutcome | void): ActionOutcome => {
       const o = out ?? { state: "done" as const };
-      write(record(o.state, o.detail ?? null), true);
+      write(record(o.state, o.detail ?? null), started);
       return o;
     };
     const fail = (e: unknown): ActionOutcome => {
       const reason = e instanceof Error ? e.message : String(e);
-      write(record("failed", reason), true);
+      write(record("failed", reason), started);
       this.o.warn(p.events[0]!.thread, `Covey could not run ${p.label} for the rule ${p.rule} after ${p.events[0]!.kind}: ${reason}. What covey decided stands.`, p.events[0]);
       return { state: "failed", detail: reason };
     };
     const scope = { cause: p.events[0]!.id, active: true };
+    const call = () => running.run(scope, () => handler({ rule: p.rule, action: p.action, planned: p, events: p.events, batch: c.batch, shared: c.shared }));
+    if (this.o.background?.includes(p.action)) {
+      this.later(c, async () => {
+        try { settle(await call()); } catch (e) { fail(e); } finally { scope.active = false; }
+      });
+      // The row says `started` until the command ends. Nothing of the batch waits for it.
+      return { state: "done" };
+    }
     try {
-      const out = running.run(scope, () => handler({ rule: p.rule, action: p.action, planned: p, events: p.events, batch: c.batch, shared: c.shared }));
+      const out = call();
       if (!(out instanceof Promise)) { scope.active = false; return settle(out); }
       return out.then((o) => { scope.active = false; return settle(o); }, (e) => { scope.active = false; return fail(e); });
     } catch (e) {
       scope.active = false;
       return fail(e);
     }
+  }
+
+  /**
+   * Start a background action after the ones of its batch that came before
+   * it. It starts on a later turn of the event loop, so the act that made the
+   * event finishes first. The events it emits are not journaled: no
+   * background handler emits any.
+   */
+  private later(c: Run<S>, go: () => Promise<void>): void {
+    // Nothing waits for this promise, so it must never reject: an unhandled
+    // rejection stops the daemon. A journal write that fails, as at shutdown
+    // with the database closed, goes to the log.
+    const tail = (c.tail ?? new Promise<void>((r) => setImmediate(r))).then(go).catch((e: unknown) => {
+      this.o.log?.(`events: a background action of batch ${c.batchId} could not record its result: ${e instanceof Error ? e.message : String(e)}`);
+    });
+    c.tail = tail;
+    this.pending.add(tail);
+    void tail.finally(() => this.pending.delete(tail));
   }
 
   private prune(force: boolean): void {

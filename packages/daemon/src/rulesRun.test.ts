@@ -17,6 +17,7 @@ import { projectPool } from "@covey/client";
 import { Db } from "./db.js";
 import { Engine, EngineError } from "./engine.js";
 import { autoReply, fakeCli, settle } from "./claudeFake.js";
+import { fakeHost } from "./integrate/testHost.js";
 
 const NOW = "2026-01-01T00:00:00Z";
 const MACHINE: MachineInfo = {
@@ -59,6 +60,7 @@ function setup() {
     clock += 61_000;
     await engine.fireTimers();
     await settle();
+    await engine.events.idle();
   };
   const log = () => (existsSync(join(dir, "extensions", ".data", "filelog", "events.log")) ? readFileSync(join(dir, "extensions", ".data", "filelog", "events.log"), "utf8").trim().split("\n") : []);
   const poolA = projectPool(project("pa", "org/a"))!;
@@ -220,4 +222,36 @@ test("two rules that want a turn make one turn through the whole bus, and an exc
   assert.deepEqual(row.actions.map((a) => a.action), ["turn"]);
   s.write("excl", { rules: [{ id: "x", on: "pr.opened", do: ["note"], exclusive: true }] });
   assert.throws(() => s.engine.extensionSave({ name: "excl", scope: { kind: "covey" }, rev: null }), (e: EngineError) => /exclusive/.test(e.message));
+});
+
+test("a slow run action on pr.opened does not hold covey pr open; the journal still gets its result (#300)", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "covey-rules-slow-"));
+  const db = new Db(dir);
+  db.putProject({ ...project("pa", "github.com/o/r"), workspaceRoot: dir });
+  db.putThread({ ...thread("ta", "pa"), branch: "covey/ta" });
+  const host = fakeHost({ canCreate: true, prs: {}, issues: {} });
+  const engine = new Engine(db, { ...MACHINE }, { spawn: autoReply(fakeCli()), forge: () => host, extensionsDir: join(dir, "extensions") });
+  t.after(() => { engine.shutdown(); rmSync(dir, { recursive: true, force: true }); });
+  // The command waits until the test lets it go. If the open waited for it, the open would never return.
+  const go = join(dir, "go");
+  const files = {
+    "covey-extension.json": JSON.stringify({ name: "slow", rules: [{ id: "opened.slow", on: "pr.opened", do: [{ run: ["./slow.sh", go], timeout: "60s" }] }] }),
+    "slow.sh": "#!/bin/sh\ncat >/dev/null\nwhile [ ! -f \"$1\" ]; do sleep 0.05; done\necho finished\n",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(join(dir, "extensions", "slow"), { recursive: true });
+    writeFileSync(join(dir, "extensions", "slow", f), text);
+  }
+  const saved = engine.extensionSave({ name: "slow", scope: { kind: "covey" }, rev: null });
+  await engine.extensionApprove({ name: "slow", hash: saved.hash!, rev: saved.rev }, "");
+
+  const opened = await engine.openPullRequest({ threadId: "ta", title: "A change", body: "The change.", reviews: 0 });
+  assert.ok(opened.number > 0);
+  const run = () => db.listEvents({ thread: "ta", kind: "pr.opened" })[0]!.actions.find((a) => a.rule === "opened.slow")!;
+  assert.equal(run().state, "started", "the open returned while the command still runs, and the journal says so");
+
+  writeFileSync(go, "");
+  await engine.events.idle();
+  assert.equal(run().state, "done");
+  assert.equal(run().detail, "finished");
 });

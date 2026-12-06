@@ -336,9 +336,22 @@ export interface AdminSnapshot {
   machine?: string;
 }
 
+/**
+ * Read a machine's projects and threads for the admin verbs. `name` is the
+ * machine's name when it is not the one the chat runs on.
+ *
+ * The daemon's own `shell.snapshot` carries `machine` too, but as the whole
+ * `MachineInfo` record. Keep only the two lists, or a line that names the
+ * machine reads `[object Object]` (#292).
+ */
+export async function readSnapshot(rpc: Rpc, name?: string): Promise<AdminSnapshot> {
+  const snap = (await rpc.call("shell.snapshot", {})) as { projects: Project[]; threads: Thread[] };
+  return { projects: snap.projects, threads: snap.threads, ...(name ? { machine: name } : {}) };
+}
+
 /** Where a snapshot is, in words: "this machine", or the other machine's name. */
 function placeOf(snap: AdminSnapshot): string {
-  return snap.machine ?? "this machine";
+  return typeof snap.machine === "string" ? snap.machine : "this machine";
 }
 
 /** The project a word names: an exact id, a title or a local name, or an id prefix that names one. */
@@ -368,6 +381,8 @@ export function findThread(snap: AdminSnapshot, word: string): Thread | { error:
 export interface AdminStep {
   command: Command;
   done: string;
+  /** True when `done` names the machine already, so `act` does not add "on <machine>" a second time. */
+  placed?: boolean;
 }
 
 /**
@@ -415,7 +430,7 @@ function threadCommands(
 ): AdminStep[] | { error: string } {
   if (req.kind === "decisions") {
     const on = placeOf(_snap);
-    return [{ command: { type: "machine.settings", decisions: req.set }, done: req.set === null ? `cleared the decision model on ${on}` : `changed the decision model on ${on}: ${Object.keys(req.set).join(", ")}` }];
+    return [{ command: { type: "machine.settings", decisions: req.set }, done: req.set === null ? `cleared the decision model on ${on}` : `changed the decision model on ${on}: ${Object.keys(req.set).join(", ")}`, placed: true }];
   }
   if (req.kind === "model" || req.kind === "secret") {
     const target = "project" in req.scope ? project(req.scope.project) : "thread" in req.scope ? thread(req.scope.thread) : null;
@@ -423,13 +438,13 @@ function threadCommands(
     if (req.kind === "secret") {
       const write = [{ key: req.key, value: req.value }];
       const said = `${req.value === null ? "took away" : "set"} ${req.key}`;
-      if (!target) return [{ command: { type: "machine.setSecrets", secrets: write }, done: `${said} on ${placeOf(_snap)}, for the commands of extensions that name it` }];
+      if (!target) return [{ command: { type: "machine.setSecrets", secrets: write }, done: `${said} on ${placeOf(_snap)}, for the commands of extensions that name it`, placed: true }];
       return "projectId" in target!
         ? [{ command: { type: "thread.setSecrets", threadId: target!.id, secrets: write }, done: `${said} on the thread ${target!.id.slice(0, 8)}` }]
         : [{ command: { type: "project.setSecrets", projectId: target!.id, secrets: write }, done: `${said} on ${(target as Project).title}` }];
     }
     const name = req.model ?? "the default";
-    if (!target) return [{ command: { type: "model.apply", scope: "machine", model: req.model }, done: `put ${name} on ${placeOf(_snap)}` }];
+    if (!target) return [{ command: { type: "model.apply", scope: "machine", model: req.model }, done: `put ${name} on ${placeOf(_snap)}`, placed: true }];
     if ("projectId" in target) return [{ command: { type: "thread.setModel", threadId: target.id, model: req.model }, done: `put ${name} on the thread ${target.id.slice(0, 8)}` }];
     return [{ command: { type: "model.apply", scope: "project", projectId: target.id, model: req.model }, done: `put ${name} on ${target.title}` }];
   }
@@ -515,8 +530,7 @@ async function across(
   if (target && "error" in target) return { ok: false, lines: [target.error] };
   const side = async (r: Reached | null): Promise<MoveSide> => {
     const rpc = r?.rpc ?? here;
-    const snap = (await rpc.call("shell.snapshot", {})) as AdminSnapshot;
-    return { name: r?.name ?? info.name, rpc, info: r?.info ?? info, snap: r ? { ...snap, machine: r.name } : snap };
+    return { name: r?.name ?? info.name, rpc, info: r?.info ?? info, snap: await readSnapshot(rpc, r?.name) };
   };
   const [from, to] = [await side(source), await side(target)];
   const line = request.kind === "thread.move"
@@ -551,8 +565,7 @@ function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => 
 /** One verb, on this machine (`there` null) or on the machine `there` names. */
 async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promise<LoopOutcome> {
   const on = there?.rpc ?? here;
-  const snap = (await on.call("shell.snapshot", {})) as AdminSnapshot;
-  if (there) snap.machine = there.name;
+  const snap = await readSnapshot(on, there?.name);
   if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
   if (request.kind === "machines") return { ok: false, lines: ["covey admin machines takes no --on"] };
   if (request.kind === "thread.move" || request.kind === "project.copy") return { ok: false, lines: [`covey admin ${request.kind.replace(".", " ")} names two machines`] };
@@ -565,7 +578,8 @@ async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promis
     else await here.call("admin.command", { command: step.command });
     done.push(step.done);
   }
-  return { ok: true, lines: [`${done.join(", ")}${there ? ` on ${there.name}` : ""}`] };
+  const placed = steps.some((s) => s.placed);
+  return { ok: true, lines: [`${done.join(", ")}${there && !placed ? ` on ${there.name}` : ""}`] };
 }
 
 /**

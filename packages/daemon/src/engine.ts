@@ -412,6 +412,8 @@ export class Engine {
       now: () => this.now(),
       rules: (id, first) => this.rulesOf(id, first),
       handlers: { ...actions, run: (call) => this.runAction(call), newThread: (call) => this.newThreadAction(call), refresh: (call) => this.refreshAction(call) },
+      // A rule's command may run for ten minutes; the act that made its event must not wait for it (#300).
+      background: ["run"],
       machine: () => ({ id: this.machine.machineId, fleet: this.machine.settings.fleet ?? null }),
       project: (id) => {
         const t = this.db.getThread(id);
