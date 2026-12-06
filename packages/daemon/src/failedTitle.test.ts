@@ -111,3 +111,13 @@ test("the login hint goes under a /login only", () => {
   assert.equal(withLoginHint("see /loginfo"), "see /loginfo");
   assert.equal(withLoginHint(withLoginHint(LOGGED_OUT)), `${LOGGED_OUT}\n${LOGIN_HINT}`, "never twice");
 });
+
+test("a turn the usage limit holds keeps its name", async () => {
+  const h = setup();
+  try {
+    h.cli.refusal = `You've hit your session limit · resets 12:10am (${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
+    await h.send("write the tests");
+    assert.ok(h.db.getThread("t1")!.usageLimit, "covey holds the turn");
+    assert.equal(h.db.getThread("t1")!.title, "write the tests");
+  } finally { h.cleanup(); }
+});

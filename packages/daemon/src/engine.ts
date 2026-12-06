@@ -3614,6 +3614,12 @@ export class Engine {
    * The end of a turn, for the title. A turn that named the thread and then
    * failed gives the title back, so the thread reads "New thread" and the next
    * turn names it again. Call it before the emit, on the thread that goes out.
+   *
+   * A turn the usage limit refused is not a failure here: covey holds it and
+   * sends it again at the reset, maybe hours later, and maybe after a daemon
+   * restart that forgets `namedBy`. The thread keeps the name from the
+   * reader's message, which is not the refusal (the title query refuses an
+   * error), so the restart sentence never names it.
    */
   private settleTitle(t: Thread, turnId: string | undefined, failed: boolean) {
     const named = this.namedBy.get(t.id);
@@ -5188,7 +5194,7 @@ export class Engine {
     t.status = status;
     t.lastError = error ?? null;
     const wasRunning = t.latestTurn?.state === "running";
-    if (status === "error" && wasRunning) { t.latestTurn!.state = "error"; t.latestTurn!.completedAt = new Date().toISOString(); this.settleTitle(t, t.latestTurn!.turnId, true); }
+    if (status === "error" && wasRunning) { t.latestTurn!.state = "error"; t.latestTurn!.completedAt = new Date().toISOString(); this.settleTitle(t, t.latestTurn!.turnId, !this.isLimitRefusal(threadId, error)); }
     // Before the emit: the record has to ride on the frame that carries
     // the failed turn, or the clients ring a bell for a thread covey is
     // already coming back to. `wasRunning`, because what covey holds is
@@ -5227,7 +5233,7 @@ export class Engine {
       t.latestTurn.state = info.isError ? "error" : "completed";
       t.latestTurn.completedAt = new Date().toISOString();
     }
-    this.settleTitle(t, t.latestTurn?.turnId, info.isError);
+    this.settleTitle(t, t.latestTurn?.turnId, info.isError && !this.isLimitRefusal(threadId, info.result));
     if (t.latestTurn) {
       // These are this turn's own figures, not the session's running total.
       // An agent that reports no usage leaves the turn without figures, so a
