@@ -1397,8 +1397,12 @@ export class Engine {
   private readerSpokeLast(chat: Thread): boolean {
     const turnId = chat.latestTurn?.turnId;
     if (!turnId) return false;
-    const said = this.db.listItems(chat.id, 200).items.filter((x) => x.kind === "user" && x.turnId === turnId);
-    const last = said[said.length - 1];
+    // Asked of the whole turn, not of a window of recent items: a long turn
+    // can hold far more than any window, and the reader's yes is still in it.
+    const row = this.db.sql.prepare(
+      "SELECT json FROM items WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.turnId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(chat.id, turnId) as { json: string } | undefined;
+    const last = row ? (JSON.parse(row.json) as TimelineItem) : null;
     return last?.kind === "user" && last.system !== true;
   }
 
