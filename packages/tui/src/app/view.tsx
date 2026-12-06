@@ -235,7 +235,7 @@ export function renderApp(app: AppCtx) {
         <Box height={transcriptH} flexDirection="column">
           {renderMainPane(app)}
         </Box>
-        <Composer thread={state.view?.thread ?? null} value={draft} cursor={caret} focused={state.focus === "composer"} width={mainW} pending={pending} machineName={machineName} model={state.view?.thread ? modelNow(app, { hover: "thread", target: { machine: state.view.machine, fleet: machineFleet(state, state.view.machine), projectId: state.view.thread.projectId, threadId: state.view.thread.id } }).name : ""} rows={editorRows} maxRows={maxEditorRows} answerDraft={answerDraft} menu={menu} />
+        <Composer thread={state.view?.thread ?? null} value={draft} cursor={caret} focused={state.focus === "composer"} width={mainW} pending={pending} machineName={machineName} model={state.view?.thread ? modelNow(app, { hover: "thread", target: { machine: state.view.machine, fleet: machineFleet(state, state.view.machine), projectId: state.view.thread.projectId, threadId: state.view.thread.id } }).name : ""} rows={editorRows} maxRows={maxEditorRows} answerDraft={answerDraft} menu={menu} selection={state.selection} />
       </Box>
     </Box>
   );
