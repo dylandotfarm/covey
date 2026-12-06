@@ -2,7 +2,7 @@
 
 This extension is an example. It is **off**: covey does not run it until you copy it to your machine and a person approves it.
 
-It adds one panel, "Box status", to the top of the sidebar. The panel shows the host, the time, the load, the disk, the memory, one status row in each of the four tones (`ok`, `warn`, `error`, `idle`), a long text row, and a link row. It also shows an action link and a reference form. It works on Linux and macOS and needs only `node` on the `PATH`.
+It adds one panel, "Box status", to the top of the sidebar. The panel shows the host, the time, the days since the last start, the load, the disk, the memory, one status row in each of the four tones (`ok`, `warn`, `error`, `idle`), a long text row, and a link row. It also shows an action link and a reference form. It works on Linux and macOS and needs only `node` on the `PATH`.
 
 ## Switch it on
 
