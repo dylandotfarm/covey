@@ -21,8 +21,6 @@ import type { DecisionProvider, DecisionSettings } from "@covey/protocol";
 /** A bound and not a budget: a decision that takes longer is a turn sent. */
 export const DECISION_TIMEOUT_MS = 20_000;
 
-/** The answer must be at least this sure, when the host says how sure it is. */
-export const MIN_CONFIDENCE = 0.7;
 
 export type Question =
   | { type: "noul"; instructions: string; criteria?: { true: string; false: string } }
@@ -173,12 +171,43 @@ export async function ask(cfg: DecisionSettings, key: string, d: Decision, opts:
   }
 }
 
+/** What covey read from one choice answer: the choice, how likely the host said it is, and whether that is enough. */
+export interface ReadChoice {
+  choice: string;
+  /** The probability of the chosen answer, or `null` when the host gave none. */
+  p: number | null;
+  sure: boolean;
+}
+
 /**
- * The one choice of a two-way question, or `null` when the model is not sure.
- * A host that reports a confidence below `MIN_CONFIDENCE` is read as no answer.
+ * The choice of a question and how sure the host is of it, or `null` when the
+ * answer is not a choice.
+ *
+ * The probability is `probabilities[choice]` when the host sends it, else
+ * `confidence`. Never `confidence` before `probabilities`: TypeSafe's
+ * `confidence` is the margin between the two answers, so `do` at 0.60 against
+ * `wake` at 0.40 comes with a confidence of 0.20. A chat adapter writes no
+ * probabilities, and there `confidence` is how sure the model is of its answer.
+ * A host that says nothing of either is taken at its word.
  */
-export function sureChoice(a: Answer | undefined): string | null {
+export function readChoice(a: Answer | undefined, threshold: number): ReadChoice | null {
   if (!a || a.type !== "choice") return null;
-  if (a.confidence !== undefined && a.confidence < MIN_CONFIDENCE) return null;
-  return a.choice;
+  const fromTable = a.probabilities?.[a.choice];
+  const p = typeof fromTable === "number" && Number.isFinite(fromTable) ? fromTable : a.confidence ?? null;
+  return { choice: a.choice, p, sure: p === null || p >= threshold };
+}
+
+/** A probability as a note writes it: `p=0.60`. */
+export const pText = (p: number | null): string => (p === null ? "no probability given" : `p=${p.toFixed(2)}`);
+
+/** Ask, and keep the reason on failure: one line, a status and never a body. */
+export async function askOrWhy(cfg: DecisionSettings, key: string, d: Decision, opts: AskOptions = {}): Promise<{ answers: Record<string, Answer> } | { why: string }> {
+  try {
+    return { answers: await askDecision(cfg, key, d, opts) };
+  } catch (e: unknown) {
+    const err = e as Error & { name?: string };
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") return { why: `the decision model gave no answer in ${Math.round((opts.timeoutMs ?? DECISION_TIMEOUT_MS) / 1000)} s` };
+    const msg = String(err?.message ?? e).split("\n")[0] ?? "";
+    return { why: msg.startsWith("the decision model") ? msg : `the decision model could not be reached: ${msg}` };
+  }
 }

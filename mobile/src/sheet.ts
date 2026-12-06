@@ -38,6 +38,7 @@ export function sheetCommand(target: SheetTarget, page: string, id: string): Com
     case "idle": return { type: "machine.settings", sessionIdleMinutes: budgetValue(id) };
     // The decision model (#206): the same three choices the page maps.
     case "dec:provider": return { type: "machine.settings", decisions: { provider: id as DecisionProvider } };
+    case "dec:threshold": return { type: "machine.settings", decisions: { threshold: Number(id) } };
     case "dec:behind": return { type: "machine.settings", decisions: { behind: id === "on" } };
     case "dec:reviewPass": return { type: "machine.settings", decisions: { reviewPass: id === "on" } };
     default: return null;

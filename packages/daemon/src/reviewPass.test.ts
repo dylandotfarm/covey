@@ -67,7 +67,8 @@ test("a wake from the model, and a model that is down, send the turn and say the
   git(s.author, "fetch", "-q", "origin"); git(s.author, "merge", "-q", "--no-edit", "origin/main");
   const head = s.push();
   const a = await attemptReviewPass({ cwd: s.reviewer, base: "main", branch: "feat", was: s.was, head, cfg, key: "k", ask: { fetch: says("wake") } });
-  assert.deepEqual(a, { kind: "wake", why: "the decision model asked for a read", asked: true });
+  assert.equal(a.kind === "wake" && a.asked, true);
+  assert.match(a.kind === "wake" ? a.why : "", /^it asked for a read \(/);
   const down = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
   const b = await attemptReviewPass({ cwd: s.reviewer, base: "main", branch: "feat", was: s.was, head, cfg, key: "k", ask: { fetch: down } });
   assert.equal(b.kind, "wake");
