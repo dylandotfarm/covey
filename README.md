@@ -271,7 +271,8 @@ for the crate audit; the pnpm and cargo settings are the source of truth.
 ## Layout
 
 ```
-packages/protocol   wire types shared by daemon and TUI
+packages/protocol   wire types shared by the daemon and every client
+packages/client     the MachineClient and the rules every client shares (node and browser)
 packages/daemon     per-machine daemon: SQLite, Claude SDK sessions, WebSocket server, tailscale auth
 packages/tui        Ink (React) terminal client
 packages/cli        `covey` entrypoint: tui | daemon | machines | info | restart | stop,
