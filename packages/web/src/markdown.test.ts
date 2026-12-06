@@ -105,9 +105,9 @@ test("a table inside a fence stays code", () => {
 });
 
 test("an address a cutter ended is text, not a link (#276)", () => {
-  for (const s of ["see https://example.com/some/long/pat…", "see https://example.com/some/long/pat..."]) {
+  for (const s of ["see https://example.com/some/long/pat…", "see https://example.com/some/long/pat...", "see https://example.com/some/long/pat…, then", "see https://example.com/some/long/pat..., then", "see https://example.com/some/long/pat…\" then"]) {
     assert.ok(!markdownToHtml(s).includes("<a "), s);
-    assert.ok(markdownToHtml(s).includes(s.slice(4)), s);
+    assert.ok(markdownToHtml(s).includes(s.slice(4).replace(/"/g, "&quot;")), s);
   }
   assert.ok(markdownToHtml("see https://example.com/x").includes('<a href="https://example.com/x"'));
 });

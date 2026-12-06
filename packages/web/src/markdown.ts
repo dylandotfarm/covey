@@ -57,7 +57,8 @@ export function inline(s: string, o: MarkdownOptions = {}): string {
     if (o.actions?.size) t = linkActions(t, o.actions);
     t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) => `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>`);
     // An address a cutter ended (`…`, `...`) is text: the real one is not here (#276).
-    t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => /(?:…|\.{3,})$/.test(url) ? pre + url : `${pre}<a href="${url}" target="_blank" rel="noreferrer">${url}</a>`);
+    // The sentence's own punctuation may follow the mark, so the test reads past it.
+    t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => /(?:…|\.{3,})(?:[.,;:!?]|&quot;|&#39;)*$/.test(url) ? pre + url : `${pre}<a href="${url}" target="_blank" rel="noreferrer">${url}</a>`);
     t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     // A `#N` opens the issue or the pull request in the page (#108). The
     // renderer catches the click; the anchor carries only the number.
