@@ -13,11 +13,13 @@
  * switched off and never replaced, and the edit that tries is refused by name.
  */
 import { COVEY_EVENT_KINDS } from "@covey/protocol";
-import { ACTION_NAMES, DEFAULT_RULES, type ActionName, type Rule, type RuleAction, type RuleSource } from "./rules.js";
+import { ACTION_NAMES, DEFAULT_RULES, type ActionName, type Rule, type RuleAction, type RuleSource, type RunAction } from "./rules.js";
 import { isSourceKind } from "./sourceConfig.js";
 
-/** The time limit of a `run` action when its rule gives none, and the most a rule may give. */
+/** The most time a rule may give a `run` action. */
 export const RUN_MAX_TIMEOUT_MS = 10 * 60_000;
+/** The most time a rule may give a `handles` run: the batch, and the thread it holds, wait for it (#313). */
+export const HANDLES_MAX_TIMEOUT_MS = 5 * 60_000;
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
 /** A refusal. `gate` is set when the rule is one the review gate needs. */
@@ -43,7 +45,7 @@ function readAction(rule: string, a: unknown, files: Map<string, Buffer>, panels
   if (typeof a === "string") {
     return (ACTION_NAMES as readonly string[]).includes(a) ? (a as ActionName) : { error: `the rule ${rule} names the action "${a}"; the actions are ${ACTION_NAMES.join(", ")}, and {"run": [...]}` };
   }
-  const o = a as { run?: unknown; timeout?: unknown; newThread?: unknown; refresh?: unknown } | null;
+  const o = a as { run?: unknown; timeout?: unknown; newThread?: unknown; refresh?: unknown; handles?: unknown; worktree?: unknown } | null;
   if (o && typeof o === "object" && !Array.isArray(o) && "newThread" in o) return readNewThread(rule, o);
   if (o && typeof o === "object" && !Array.isArray(o) && "refresh" in o) return readRefresh(rule, o, panels);
   if (!o || typeof o !== "object" || Array.isArray(o) || !("run" in o)) return { error: `an action of the rule ${rule} is a name, {"run": [...]}, {"newThread": {...}} or {"refresh": "<panel>"}` };
@@ -52,10 +54,16 @@ function readAction(rule: string, a: unknown, files: Map<string, Buffer>, panels
   for (const x of argv as string[]) {
     if (x.startsWith("./") && !files.has(x.slice(2))) return { error: `the "run" of the rule ${rule} names ${x}, and the extension holds no such file` };
   }
-  const out: RuleAction = { run: argv as string[] };
+  const out: RunAction = { run: argv as string[] };
+  if (o.handles !== undefined && typeof o.handles !== "boolean") return { error: `"handles" of the rule ${rule} is true or false` };
+  if (o.worktree !== undefined && typeof o.worktree !== "boolean") return { error: `"worktree" of the rule ${rule} is true or false` };
+  if (o.worktree === true && o.handles !== true) return { error: `the rule ${rule} gives "worktree" without "handles": a command works in a thread's worktree only while covey holds the thread, and covey holds it only for a run that the batch waits for` };
+  if (o.handles === true) out.handles = true;
+  if (o.worktree === true) out.worktree = true;
+  const max = out.handles ? HANDLES_MAX_TIMEOUT_MS : RUN_MAX_TIMEOUT_MS;
   if (o.timeout !== undefined) {
     const ms = timeoutMs(o.timeout);
-    if (ms === null || ms < 1000 || ms > RUN_MAX_TIMEOUT_MS) return { error: `the "timeout" of the rule ${rule} is a time like 30s or 2m, from 1s to ${RUN_MAX_TIMEOUT_MS / 60_000}m` };
+    if (ms === null || ms < 1000 || ms > max) return { error: `the "timeout" of the rule ${rule} is a time like 30s or 2m, from 1s to ${max / 60_000}m${out.handles ? ", because the batch waits for a handles run" : ""}` };
     out.timeoutMs = ms;
   }
   return out;

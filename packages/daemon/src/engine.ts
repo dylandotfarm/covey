@@ -61,7 +61,9 @@ import { news, emptyCursor, describeNews, describeArchive, type NewsContext, ask
 import { signComment } from "./integrate/sign.js";
 import { timerNote, timerNoteText, timerTurn } from "./timer.js";
 import { EventBus, draft, type ActionCall, type ActionOutcome, type EventDraft } from "./events.js";
-import { matches, planBatch, rulesFor, type NewThreadAction, type Rule } from "./rules.js";
+import { matches, planBatch, rulesFor, type NewThreadAction, type Rule, type RuleSource, type RunAction } from "./rules.js";
+import { pushBranch, readVerdict, type Verdict } from "./handlesRun.js";
+import { gitTry } from "./git.js";
 import { mergeRules } from "./ruleConfig.js";
 import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
@@ -127,6 +129,8 @@ const EXPIRY_MARGIN_MS = 5 * 60_000;
 const EXPIRED_NOTE = "This thread's session held an access token that is about to expire, and a resumed session cannot refresh one, so covey stopped it before it failed.";
 
 export interface EngineOptions {
+  /** The port this daemon listens on, which a command of an extension is told so that `covey decide` finds it (#313). */
+  port?: number;
   /** The `fetch` the decision model is asked through (#206). A test hands in a stand-in. */
   decisionFetch?: typeof fetch;
   /** The agent that does the work (#246). With none, the engine builds the
@@ -209,6 +213,13 @@ export class Engine {
   private sweepTimer: NodeJS.Timeout | null = null;
   /** Turns waiting behind a running one, per thread. */
   private queues = new Map<string, { turnId: string; text: string; attachments: Attachment[] }[]>();
+  /**
+   * The threads a `worktree` run holds (#313). A message for one waits in the
+   * queue, as behind a turn, and goes when the command ends.
+   */
+  private holds = new Set<string>();
+  /** The last note each `handles` rule wrote in each thread, so a held event that comes back each poll writes it once. */
+  private handledNotes = new Map<string, string>();
   private shellListeners = new Set<ShellListener>();
   private terminalListeners = new Set<TerminalListener>();
   /**
@@ -480,6 +491,7 @@ export class Engine {
   private async runAction(call: ActionCall<Shared | undefined>): Promise<ActionOutcome> {
     const { run, source } = call.planned;
     if (!run || !source) return { state: "skipped", detail: "the rule gave no command" };
+    if (run.handles) return this.handlesAction(call, run, source);
     const prepared = this.extensions.prepareRun(source, run.run);
     const thread = call.events[0]!.thread;
     // The thread's own secrets, and the machine secrets this command was given.
@@ -495,6 +507,99 @@ export class Engine {
       }
     }
     return { state: "done", detail: scrub(last).slice(0, 200) || undefined };
+  }
+
+  /**
+   * A `handles` run (#313): the batch waits for it, and its last line says
+   * whether it handled the event. A handled event takes no more actions of the
+   * batch, and covey writes a note, so nothing is handled in silence. Any
+   * failure is "not handled": the batch goes on as it would without the rule.
+   */
+  private async handlesAction(call: ActionCall<Shared | undefined>, run: RunAction, source: RuleSource): Promise<ActionOutcome> {
+    const prepared = this.extensions.prepareRun(source, run.run);
+    const handled: string[] = [];
+    const details: string[] = [];
+    for (const ev of call.events) {
+      const r = await this.handleOne(call, ev, run, prepared);
+      if (r.handled) handled.push(ev.id);
+      details.push(r.detail);
+    }
+    return { state: "done", detail: details.join("; ").slice(0, 300), handled };
+  }
+
+  /** One event of a `handles` run. Never throws: a failure is a note and "not handled". */
+  private async handleOne(call: ActionCall<Shared | undefined>, ev: JournalEvent, run: RunAction, prepared: { argv: string[]; cwd: string; env: Record<string, string> }): Promise<{ handled: boolean; detail: string }> {
+    const label = `${run.run.join(" ")}`;
+    const t = ev.thread ? this.db.getThread(ev.thread) : null;
+    const where = run.worktree ? this.worktreeOf(t) : null;
+    if (run.worktree && "skip" in where!) return { handled: false, detail: `not run: ${where!.skip}` };
+    const wt = where && "cwd" in where ? where : null;
+    const own = redactor(prepared.env);
+    const scrub = (text: string) => { const a = ev.thread ? this.redact(ev.thread, text) : text; return own ? own(a) : a; };
+    const env: Record<string, string> = {
+      ...prepared.env,
+      ...(ev.thread ? { COVEY_THREAD_ID: ev.thread } : {}),
+      ...(this.opts.port ? { COVEY_PORT: String(this.opts.port) } : {}),
+      ...(wt ? { COVEY_WORKTREE: wt.cwd, COVEY_BRANCH: wt.branch, COVEY_BASE: wt.base, GIT_TERMINAL_PROMPT: "0", ...(process.env.GIT_SSH_COMMAND ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }) } : {}),
+    };
+    if (wt) this.holds.add(wt.thread);
+    let verdict: Verdict;
+    let pushed = "";
+    try {
+      const before = wt ? await gitTry(wt.cwd, ["rev-parse", "HEAD"]) : null;
+      try {
+        const out = await runCommand({ argv: prepared.argv, cwd: wt?.cwd ?? prepared.cwd, env, stdin: JSON.stringify(ev), timeoutMs: run.timeoutMs ?? COMMAND_TIMEOUT_MS, maxBytes: 1024 * 1024 });
+        verdict = readVerdict(scrub(out.stdout));
+      } catch (e: unknown) {
+        verdict = { handled: false, note: null, turn: null, push: false, unread: scrub(e instanceof Error ? e.message : String(e)) };
+      }
+      if (verdict.push && wt && before?.ok) {
+        const p = await pushBranch(wt.cwd, wt.branch, wt.base, before.out);
+        if (p.ok) pushed = p.head;
+        else verdict = { ...verdict, handled: false, note: `Covey did not push ${wt.branch}: ${scrub(p.why)}.${p.undone ? " The command's commits are undone." : ""}`, unread: null };
+      }
+    } finally {
+      if (wt) { this.holds.delete(wt.thread); void this.startQueued(wt.thread); }
+    }
+    this.tellVerdict(call, ev, verdict, label);
+    const detail = verdict.unread ? `not handled: ${verdict.unread}` : `${verdict.handled ? "handled" : "not handled"}${pushed ? `, pushed ${pushed}` : ""}`;
+    return { handled: verdict.handled, detail: detail.slice(0, 200) };
+  }
+
+  /** The worktree a `worktree` run works in, or why it does not run. */
+  private worktreeOf(t: Thread | null | undefined): { thread: string; cwd: string; branch: string; base: string } | { skip: string } {
+    if (!t || t.movedTo || t.archivedAt || !t.worktreePath) return { skip: "the event's thread has no worktree on this machine" };
+    if (threadIsBusy(t) || this.holds.has(t.id)) return { skip: "the thread is working, and its worktree is its own" };
+    const p = this.db.getProject(t.projectId);
+    const branch = t.reviewOf?.branch ?? t.pullRequest?.branch ?? t.branch ?? "";
+    const base = t.reviewOf?.base ?? t.pullRequest?.base ?? p?.baseBranch ?? "";
+    return { thread: t.id, cwd: t.worktreePath, branch, base };
+  }
+
+  /**
+   * Tell the reader what a `handles` run decided. A handled event always
+   * writes a note; a note that a held event wrote on the poll before is not
+   * written again. A `turn` line goes under the heading of the turn.
+   */
+  private tellVerdict(call: ActionCall<Shared | undefined>, ev: JournalEvent, v: Verdict, label: string): void {
+    if (!ev.thread) {
+      if (v.unread) this.warnAbout("", `The rule ${call.rule} could not decide about ${ev.kind}: ${v.unread}. Covey goes on as before.`, ev);
+      return;
+    }
+    const ext = call.planned.source?.extension ?? "an extension";
+    const text = v.handled
+      ? v.note ?? `The rule ${call.rule} of the extension ${ext} handled ${ev.kind}, so covey sends no turn for it.`
+      : v.unread ? `The rule ${call.rule} of the extension ${ext} could not decide about ${ev.kind} (${label}): ${v.unread}. Covey goes on as before.` : v.note;
+    if (text) {
+      const key = `${ev.thread}/${call.rule}`;
+      if (this.handledNotes.get(key) !== text) {
+        this.handledNotes.set(key, text);
+        const t = this.db.getThread(ev.thread);
+        const tone = v.unread ? "warning" : "info";
+        for (const id of [ev.thread, t?.hidden ? t.reviewOf?.authorThreadId : undefined]) if (id && this.db.getThread(id)) this.note(id, tone, text);
+      }
+    }
+    if (!v.handled && v.turn) call.shared?.lead?.(v.turn);
   }
 
   /**
@@ -1894,7 +1999,7 @@ export class Engine {
         // end: somebody has more for this thread, so the merge no longer puts
         // it away. A turn covey raised itself says nothing about that.
         if (!cmd.system) this.archivePending.delete(t.id);
-        const running = t.latestTurn?.state === "running";
+        const running = t.latestTurn?.state === "running" || this.holds.has(t.id);
         // Write any inline bytes to disk and strip them, so the persisted item
         // (and every snapshot that replays it) stays small.
         let attachments: Attachment[];
@@ -3296,7 +3401,9 @@ export class Engine {
     if (facts.state === "OPEN" && r.ready.ready && (!r.wasReady || (live.merge === "auto" && live.cursor.mergeTried !== facts.headRefOid && !holding))) {
       drafts.push(draft("pr.ready", fresh.id, { role, policy: live.merge, head: facts.headRefOid, method: live.mergeMethod }, links));
     }
-    for (const e of r.events) drafts.push(eventOf(fresh.id, role, e, links));
+    // The finding behind each draft, by position: the batch keeps the drafts' order.
+    const findings: (WatchEvent | null)[] = drafts.map(() => null);
+    for (const e of r.events) { drafts.push(eventOf(fresh.id, role, e, links)); findings.push(e); }
     if (drafts.length === 0) { this.saveWatch(fresh, facts.comments, false); return; }
     const s: PollShared = {
       tell: r.events, text: "", ctx: null, end: undefined, finished: false, reviewerSpent: false, budgetNotes: [],
@@ -3309,8 +3416,18 @@ export class Engine {
         if (s.finished || s.tell.length === 0) return null;
         return { thread: fresh.id, text: withLead(s.text, r.lead), onError: (m) => `Could not deliver the news on pull request #${live.number} as a turn: ${m}` };
       },
+      lead: (text) => { r.lead = r.lead ? `${r.lead}\n${text}` : text; },
     };
-    await this.events.emit(drafts, { shared: s, settle: () => this.settlePoll(r, s) });
+    // A finding that a `handles` run handled (#313) leaves the poll's facts too,
+    // so the merge, the budget and the turn all read the batch without it.
+    const onHandled = (handled: JournalEvent[], batch: JournalEvent[]) => {
+      for (const e of handled) {
+        const f = findings[batch.indexOf(e)];
+        const at = f ? r.events.indexOf(f) : -1;
+        if (at >= 0) r.events.splice(at, 1);
+      }
+    };
+    await this.events.emit(drafts, { shared: s, settle: () => this.settlePoll(r, s), onHandled });
     // The reviewer's budget is spent: the watch ends blocked and the author is
     // told. The note has been written by its rule, so the order is the order of
     // old: the note, then the end of the watch, then the author.
@@ -3644,6 +3761,12 @@ export class Engine {
       delete (i as any).folded;
       this.persistItem(i);
     }
+    await this.startQueued(threadId);
+  }
+
+  /** Start the first message that waits in a thread's queue, or finish what waited for the thread to be idle. */
+  private async startQueued(threadId: string): Promise<void> {
+    if (this.holds.has(threadId)) return;
     const q = this.queues.get(threadId);
     const next = q?.shift();
     if (!next) {

@@ -1197,6 +1197,23 @@
   A held merge writes one `pr.ready` row when the hold starts and none while the turn runs
   (`WatchCursor.mergeHeld`); the merge's row is the one after it ends. Change `rule.ts`,
   `adminExtension.ts` and the skill's *The covey chat* section together.
+- **A rule can handle its event** (#313, slice 2). A `run` action with `handles: true` is not a
+  background action: the bus waits for it, `rankOf` puts it before `merge` and before every
+  other action, and its last line (`readVerdict`, `handlesRun.ts`) says whether it handled
+  the event. **A decision subtracts and never adds**: a handled event takes no more actions
+  (`skipHandled` writes `skipped (handled by <rule>)` once per action), and a poll's handled
+  finding leaves `r.events` through `EmitOptions.onHandled`, so the merge, the budget and the
+  turn read the batch without it. Nothing is handled in silence: `tellVerdict` writes the
+  command's note or covey's own, once per rule and thread while the text stays the same,
+  because a held `pr.ready` comes back every poll. A failure is "not handled" and a warning.
+  `worktree: true` needs `handles` and runs in the thread's worktree: covey starts it only on
+  an idle thread and **holds the thread** (`Engine.holds`), so `turn.send` queues behind it as
+  behind a turn and `startQueued` sends the queue when it ends. **Covey does the push**
+  (`pushBranch`): `HEAD:refs/heads/<branch>`, never the base, never `--force`, and a failed
+  push undoes the command's commits with `reset --keep`. A `handles` run has 5 minutes at
+  most (`HANDLES_MAX_TIMEOUT_MS`), because the poll and the held thread wait for it. The
+  command gets `COVEY_PORT` (`EngineOptions.port`) so that `covey decide` finds this daemon.
+  Change `handlesRun.ts`, `ruleConfig.ts` and the skill's rule bullets together.
 - A project's URL names the *repository*; how to reach it is each machine's own business
   (#157). The client sends one URL to the whole pool, and every daemon works out its own
   clone URL with `cloneUrlsFor` — two machines may be set up for different styles of
