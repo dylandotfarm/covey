@@ -29,7 +29,7 @@
     "packages/daemon/src/server.ts :: handleConnection > handle": 224,
     "packages/daemon/src/transcribe.test.ts :: describe(…)": 107,
     "packages/tui/src/components/Overlay.tsx :: OverlayView": 160,
-    "packages/tui/src/components/Sidebar.tsx :: Row": 292,
+    "packages/tui/src/components/Sidebar.tsx :: Row": 291,
     "packages/tui/src/lines.ts :: renderItem": 213,
     "packages/tui/src/store.ts :: sidebarRows": 310,
     "packages/tui/src/store.ts :: sidebarRows > pushProject": 163,
