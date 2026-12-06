@@ -9,6 +9,7 @@ import { daemonArgs } from "./daemonArgs.js";
 import { parseLoopArgs, runLoop, LOOP_USAGE } from "./loop.js";
 import { parseEnvArgs, runEnv, ENV_USAGE } from "./env.js";
 import { RULE_USAGE, parseRuleArgs, runRule } from "./rule.js";
+import { DECIDE_USAGE, parseDecideArgs, runDecide } from "./decide.js";
 import { FORGE_USAGE, parseForgeArgs, runForge } from "./forge.js";
 import { EVENTS_USAGE, parseEventsArgs, runEvents } from "./events.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
@@ -109,7 +110,7 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule":
+    case "threads": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule": case "decide":
       return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -137,7 +138,7 @@ async function main() {
 }
 
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
-function runAgentCommand(name: "threads" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule"): Promise<never> {
+function runAgentCommand(name: "threads" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide"): Promise<never> {
   switch (name) {
     // The other threads of this thread's project, wherever in the fleet they
     // run. This one dials the other machines itself, which is what a
@@ -168,6 +169,8 @@ function runAgentCommand(name: "threads" | "answer" | "timer" | "setup" | "admin
     case "events": return agentCommand(parseEventsArgs(argv), EVENTS_USAGE, (r) => runEvents(r, agentEnv()));
     // Which rules match an event, and what would run (#251, step 4). Runs nothing.
     case "rule": return agentCommand(parseRuleArgs(argv), RULE_USAGE, (r) => runRule(r, agentEnv()));
+    // The decision model (#313): the daemon holds the key and asks the host.
+    case "decide": return agentCommand(parseDecideArgs(argv), DECIDE_USAGE, (r) => runDecide(r, agentEnv()));
   }
 }
 
@@ -225,6 +228,7 @@ ${SHOW_USAGE}
 ${FORGE_USAGE}
 ${EVENTS_USAGE}
 ${RULE_USAGE}
+${DECIDE_USAGE}
 ${THREADS_USAGE}
 ${ANSWER_USAGE}
 ${TIMER_USAGE}

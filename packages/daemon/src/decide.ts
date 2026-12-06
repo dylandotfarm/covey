@@ -16,19 +16,19 @@
  * wrong answer - is `null` from `ask`, and the caller then sends the turn
  * covey sent before. Nothing here logs the key or a request.
  */
-import type { DecisionProvider, DecisionSettings } from "@covey/protocol";
+import type { DecisionAnswer, DecisionProvider, DecisionQuestion, DecisionSettings } from "@covey/protocol";
 
 /** A bound and not a budget: a decision that takes longer is a turn sent. */
 export const DECISION_TIMEOUT_MS = 20_000;
 
 
-export type Question =
-  | { type: "noul"; instructions: string; criteria?: { true: string; false: string } }
-  | { type: "choice"; instructions: string; criteria: Record<string, string> };
+export type Question = DecisionQuestion;
 
+/** An answer as the host gave it, checked against its question. */
 export type Answer =
   | { type: "noul"; noul: number }
-  | { type: "choice"; choice: string; confidence?: number; probabilities?: Record<string, number> };
+  | { type: "choice"; choice: string; confidence?: number; probabilities?: Record<string, number> }
+  | { type: "score"; score: number; confidence?: number; probabilities?: Record<string, number> };
 
 export interface Decision {
   state: unknown;
@@ -77,8 +77,8 @@ function answersOf(json: unknown): unknown {
 
 const CHAT_SYSTEM = [
   "You answer typed questions about a state, for a software tool.",
-  'The user message is JSON with "state" and "questions". Each question has a type: "noul" (answer a number from 0 to 1, the chance the answer is yes) or "choice" (answer one key of its criteria).',
-  'Reply with one JSON object and nothing else: {"answers":{"<question>":{"type":"choice","choice":"<key>","confidence":<0 to 1>}}} or {"answers":{"<question>":{"type":"noul","noul":<0 to 1>}}}.',
+  'The user message is JSON with "state" and "questions". Each question has a type: "noul" (answer a number from 0 to 1, the chance the answer is yes), "choice" (answer one key of its criteria) or "score" (its criteria is an ordered list; answer a number from 0, the first item, to 1, the last item).',
+  'Reply with one JSON object and nothing else, with one answer for each question: {"answers":{"<question>":{"type":"choice","choice":"<key>","confidence":<0 to 1>}}}, {"answers":{"<question>":{"type":"noul","noul":<0 to 1>}}} or {"answers":{"<question>":{"type":"score","score":<0 to 1>,"confidence":<0 to 1>}}}.',
 ].join(" ");
 
 interface ChatShape {
@@ -86,17 +86,26 @@ interface ChatShape {
   choices?: { message?: { content?: unknown } }[];
 }
 
+/**
+ * The reply budget of a chat model: a base for the wrapper, and room for each
+ * answer. One answer costs about 25 tokens, so a fixed 300 cut a reply of
+ * fifteen questions short, and the cut reply read as a wrong answer.
+ */
+export function chatBudget(d: Pick<Decision, "questions">): number {
+  return 200 + 60 * Object.keys(d.questions).length;
+}
+
 function chatRequest(cfg: DecisionSettings, key: string, d: Decision): { headers: Record<string, string>; body: unknown } {
   const user = JSON.stringify({ state: d.state, questions: d.questions });
   if (cfg.provider === "anthropic") {
     return {
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
-      body: { model: cfg.model, max_tokens: 300, temperature: 0, system: CHAT_SYSTEM, messages: [{ role: "user", content: user }] },
+      body: { model: cfg.model, max_tokens: chatBudget(d), temperature: 0, system: CHAT_SYSTEM, messages: [{ role: "user", content: user }] },
     };
   }
   return {
     headers: { authorization: `Bearer ${key}` },
-    body: { model: cfg.model, max_tokens: 300, temperature: 0, messages: [{ role: "system", content: CHAT_SYSTEM }, { role: "user", content: user }] },
+    body: { model: cfg.model, max_tokens: chatBudget(d), temperature: 0, messages: [{ role: "system", content: CHAT_SYSTEM }, { role: "user", content: user }] },
   };
 }
 
@@ -129,13 +138,17 @@ export function readAnswers(questions: Record<string, Question>, raw: unknown): 
   for (const [name, q] of Object.entries(questions)) {
     const a = (raw as Record<string, unknown>)[name] as Record<string, unknown> | undefined;
     if (!a || typeof a !== "object") return null;
+    const probabilities = a.probabilities && typeof a.probabilities === "object" ? (a.probabilities as Record<string, number>) : undefined;
+    const extra = { ...(num(a.confidence) && a.confidence >= 0 && a.confidence <= 1 ? { confidence: a.confidence } : {}), ...(probabilities ? { probabilities } : {}) };
     if (q.type === "noul") {
       if (!num(a.noul) || a.noul < 0 || a.noul > 1) return null;
       out[name] = { type: "noul", noul: a.noul };
+    } else if (q.type === "score") {
+      if (!num(a.score) || a.score < 0 || a.score > 1) return null;
+      out[name] = { type: "score", score: a.score, ...extra };
     } else {
       if (typeof a.choice !== "string" || !Object.hasOwn(q.criteria, a.choice)) return null;
-      const probabilities = a.probabilities && typeof a.probabilities === "object" ? (a.probabilities as Record<string, number>) : undefined;
-      out[name] = { type: "choice", choice: a.choice, ...(num(a.confidence) ? { confidence: a.confidence } : {}), ...(probabilities ? { probabilities } : {}) };
+      out[name] = { type: "choice", choice: a.choice, ...extra };
     }
   }
   return out;
@@ -193,7 +206,7 @@ export interface ReadChoice {
 export function readChoice(a: Answer | undefined, threshold: number): ReadChoice | null {
   if (!a || a.type !== "choice") return null;
   const fromTable = a.probabilities?.[a.choice];
-  const p = typeof fromTable === "number" && Number.isFinite(fromTable) ? fromTable : a.confidence ?? null;
+  const p = typeof fromTable === "number" && Number.isFinite(fromTable) && fromTable >= 0 && fromTable <= 1 ? fromTable : a.confidence ?? null;
   return { choice: a.choice, p, sure: p === null || p >= threshold };
 }
 
@@ -210,4 +223,84 @@ export async function askOrWhy(cfg: DecisionSettings, key: string, d: Decision, 
     const msg = String(err?.message ?? e).split("\n")[0] ?? "";
     return { why: msg.startsWith("the decision model") ? msg : `the decision model could not be reached: ${msg}` };
   }
+}
+
+/** A probability covey can read, or `null`. */
+const prob = (x: unknown): number | null => (num(x) && x >= 0 && x <= 1 ? x : null);
+
+/**
+ * One answer as covey reads it against the threshold (#313). `p` is the
+ * probability of the answer covey reads:
+ * - a choice: `probabilities[choice]`, else `confidence` (see `readChoice`);
+ * - a noul: the larger of `noul` and `1 - noul`, because a noul of 0.05 is a
+ *   sure no;
+ * - a score: the probability of the likeliest level, else `confidence`. The
+ *   level is the likeliest one, or the one nearest to `score` when the host
+ *   gave no table.
+ */
+export function readAnswer(q: Question, a: Answer, threshold: number): DecisionAnswer {
+  const sure = (p: number | null) => p === null || p >= threshold;
+  if (a.type === "noul") {
+    const p = Math.round(Math.max(a.noul, 1 - a.noul) * 1e6) / 1e6;
+    return { type: "noul", noul: a.noul, p, sure: sure(p) };
+  }
+  if (a.type === "choice") {
+    const read = readChoice(a, threshold)!;
+    return { type: "choice", choice: a.choice, p: read.p, sure: read.sure, ...(a.probabilities ? { probabilities: a.probabilities } : {}) };
+  }
+  const levels = q.type === "score" ? q.criteria : [];
+  let best: number | null = null;
+  let p: number | null = null;
+  for (const [k, v] of Object.entries(a.probabilities ?? {})) {
+    const i = Number(k);
+    const pv = prob(v);
+    if (!Number.isInteger(i) || i < 0 || i >= levels.length || pv === null) continue;
+    if (p === null || pv > p) { p = pv; best = i; }
+  }
+  if (best === null) {
+    best = Math.round(a.score * Math.max(0, levels.length - 1));
+    p = prob(a.confidence);
+  }
+  return { type: "score", score: a.score, level: levels[best] ?? "", p, sure: sure(p), ...(a.probabilities ? { probabilities: a.probabilities } : {}) };
+}
+
+/** The most questions one ask may hold, and the most bytes of its state. */
+export const MAX_QUESTIONS = 20;
+export const MAX_STATE_BYTES = 64 * 1024;
+const NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const text = (x: unknown, max = 4000): x is string => typeof x === "string" && x.trim() !== "" && x.length <= max;
+
+/**
+ * Why a request is not one covey sends, or `null`. Every fault is named, with
+ * the question it is in: a caller writes these by hand.
+ */
+export function decisionRequestError(state: unknown, questions: unknown): string | null {
+  if (state === undefined) return "the request has no \"state\"";
+  let size: number;
+  try { size = Buffer.byteLength(JSON.stringify(state) ?? "", "utf8"); } catch { return "the state is not JSON"; }
+  if (size > MAX_STATE_BYTES) return `the state is ${size} bytes, and the most is ${MAX_STATE_BYTES}`;
+  if (!questions || typeof questions !== "object" || Array.isArray(questions)) return "\"questions\" must be one object, a name for each question";
+  const names = Object.keys(questions);
+  if (names.length === 0) return "the request has no question";
+  if (names.length > MAX_QUESTIONS) return `the request has ${names.length} questions, and the most is ${MAX_QUESTIONS}`;
+  for (const name of names) {
+    if (!NAME.test(name)) return `the question name ${JSON.stringify(name)} must start with a letter and hold only letters, digits, _ and -`;
+    const q = (questions as Record<string, unknown>)[name] as Record<string, unknown> | null;
+    if (!q || typeof q !== "object") return `the question ${name} must be an object`;
+    if (!text(q.instructions)) return `the question ${name} needs "instructions", one string of 4000 characters or less`;
+    const c = q.criteria;
+    if (q.type === "noul") {
+      if (c !== undefined && (!c || typeof c !== "object" || !text((c as Record<string, unknown>).true) || !text((c as Record<string, unknown>).false))) return `the criteria of the noul question ${name} must be {"true": "…", "false": "…"}`;
+    } else if (q.type === "choice") {
+      if (!c || typeof c !== "object" || Array.isArray(c)) return `the choice question ${name} needs "criteria", an object of two answers or more`;
+      const keys = Object.keys(c);
+      if (keys.length < 2) return `the choice question ${name} needs two answers or more in its criteria`;
+      for (const k of keys) if (!text((c as Record<string, unknown>)[k])) return `the answer ${k} of the choice question ${name} needs a description`;
+    } else if (q.type === "score") {
+      if (!Array.isArray(c) || c.length < 2 || !c.every((x) => text(x))) return `the score question ${name} needs "criteria", a list of two levels or more, from the lowest to the highest`;
+    } else {
+      return `the question ${name} has the type ${JSON.stringify(q.type)}; the types are noul, choice and score`;
+    }
+  }
+  return null;
 }

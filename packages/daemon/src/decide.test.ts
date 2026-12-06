@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DECISION_PROVIDERS, type DecisionSettings } from "@covey/protocol";
-import { ask, askDecision, decisionReady, endpointOf, readAnswers, readChoice, type Decision, type Question } from "./decide.js";
+import { MAX_QUESTIONS, ask, askDecision, decisionReady, decisionRequestError, endpointOf, readAnswer, readAnswers, readChoice, type Decision, type Question } from "./decide.js";
 
 const QUESTION: Question = { type: "choice", instructions: "merge?", criteria: { do: "yes", wake: "no" } };
 const D: Decision = { state: { base: "main" }, questions: { action: QUESTION } };
@@ -119,4 +119,44 @@ test("a record with an empty field is not ready", () => {
   assert.equal(decisionReady(cfg("aimlapi", "http://x")), true);
   assert.equal(decisionReady({ ...cfg("aimlapi", "http://x"), model: "" }), false);
   assert.equal(decisionReady(null), false);
+});
+
+test("a score is read on its ordered list, and a noul near either end is sure", () => {
+  const q = { type: "score" as const, instructions: "how big?", criteria: ["tiny", "medium", "huge"] };
+  assert.deepEqual(readAnswer(q, { type: "score", score: 0.14, confidence: 0.72, probabilities: { 0: 0.86, 1: 0.14 } }, 0.7), { type: "score", score: 0.14, level: "tiny", p: 0.86, sure: true, probabilities: { 0: 0.86, 1: 0.14 } });
+  assert.deepEqual(readAnswer(q, { type: "score", score: 1, confidence: 0.4 }, 0.7), { type: "score", score: 1, level: "huge", p: 0.4, sure: false }, "with no table, the nearest level and the confidence");
+  const n = { type: "noul" as const, instructions: "risky?" };
+  assert.deepEqual(readAnswer(n, { type: "noul", noul: 0.5 }, 0.7), { type: "noul", noul: 0.5, p: 0.5, sure: false });
+  assert.equal(readAnswers({ s: q }, { s: { type: "score", score: 2 } }), null, "a score out of 0 to 1 is a wrong answer");
+});
+
+test("a request is checked before it goes, and each fault is named", () => {
+  assert.equal(decisionRequestError({}, { a: QUESTION }), null);
+  assert.match(decisionRequestError({}, {})!, /no question/);
+  assert.match(decisionRequestError({}, { "1x": QUESTION })!, /must start with a letter/);
+  assert.match(decisionRequestError({}, { a: { type: "choice", instructions: "x", criteria: { only: "one" } } })!, /two answers or more/);
+  assert.match(decisionRequestError({}, { a: { type: "choice", instructions: "", criteria: { a: "1", b: "2" } } })!, /needs "instructions"/);
+  assert.match(decisionRequestError({ big: "x".repeat(70_000) }, { a: QUESTION })!, /bytes, and the most is/);
+});
+
+test("a chat model is told the score type", async (t) => {
+  const h = await host(() => ({ json: { choices: [{ message: { content: '{"answers":{"s":{"type":"score","score":0.9,"confidence":0.8}}}' } }] } }));
+  t.after(h.close);
+  const out = await askDecision(cfg("openai", h.base), "k", { state: {}, questions: { s: { type: "score", instructions: "how big?", criteria: ["small", "big"] } } });
+  assert.deepEqual(out, { s: { type: "score", score: 0.9, confidence: 0.8 } });
+  assert.match(String(h.seen[0]!.body.messages![0]!.content), /"score"/);
+});
+
+test("a chat model gets room to answer every question a request may hold", async (t) => {
+  const h = await host(() => ({ json: { choices: [{ message: { content: "{}" } }] } }));
+  t.after(h.close);
+  const questions = Object.fromEntries(Array.from({ length: MAX_QUESTIONS }, (_, i) => [`q${i}`, QUESTION]));
+  await askDecision(cfg("openai", h.base), "k", { state: {}, questions }).catch(() => {});
+  await askDecision(cfg("anthropic", h.base), "k", { state: {}, questions }).catch(() => {});
+  for (const s of h.seen) assert.ok(Number(s.body.max_tokens) >= 25 * MAX_QUESTIONS + 100, `max_tokens ${String(s.body.max_tokens)} holds ${MAX_QUESTIONS} answers`);
+});
+
+test("a probability out of 0 to 1 is not read", () => {
+  assert.deepEqual(readChoice({ type: "choice", choice: "do", probabilities: { do: 7 } }, 0.7), { choice: "do", p: null, sure: true });
+  assert.equal((readAnswers({ a: QUESTION }, { a: { type: "choice", choice: "do", confidence: 3 } })!.a as { confidence?: number }).confidence, undefined);
 });

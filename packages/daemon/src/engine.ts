@@ -38,7 +38,7 @@ import { ShellRun, shellTurnText } from "./shellRun.js";
 import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
-import { DECISION_PROVIDERS, DECISION_THRESHOLD_MIN, decisionThresholdOf, type DecisionPatch, type DecisionProvider } from "@covey/protocol";
+import { DECISION_PROVIDERS, DECISION_THRESHOLD_MIN, decisionThreshold, decisionThresholdOf, type DecisionAnswer, type DecisionPatch, type DecisionProvider, type DecisionReport } from "@covey/protocol";
 import type { DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
@@ -55,7 +55,7 @@ import { mergeMember } from "./integrate/merge.js";
 import { unwrapMarkdown } from "./integrate/reflow.js";
 import { attemptBehind } from "./behind.js";
 import { attemptReviewPass } from "./reviewPass.js";
-import { decisionReady } from "./decide.js";
+import { askOrWhy, decisionReady, decisionRequestError, readAnswer, type Question } from "./decide.js";
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
 import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, noChecksSettled, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
 import { signComment } from "./integrate/sign.js";
@@ -378,6 +378,35 @@ export class Engine {
    */
   private decisionKey(name: string, projectId: string): string | undefined {
     return this.db.secretValues("machine", "")[name] ?? this.db.secretValues("project", projectId)[name];
+  }
+
+  /**
+   * `covey decide` (#313): ask the machine's decision model, for an extension
+   * command or an agent. The daemon holds the key and calls the host, so the
+   * caller gets the answers and never the key. Every failure is one sentence
+   * that names the cause, and none of them holds the key or a body.
+   */
+  async decisionAsk(callerThread: string, state: unknown, questions: unknown): Promise<DecisionReport> {
+    const cfg = this.machine.settings.decisions;
+    const fail = (why: string): never => {
+      this.opts.log?.(`decision.ask refused thread=${callerThread.slice(0, 8) || "-"}: ${why}`);
+      throw new EngineError("decision", why);
+    };
+    if (!cfg) return fail("this machine has no decision model; the covey chat sets one with covey admin decisions");
+    if (!decisionReady(cfg)) { const d: DecisionSettings = cfg; return fail(`the decision model of this machine is not set up (${!d.baseUrl ? "no base URL" : !d.model ? "no model" : "no key name"})`); }
+    const bad = decisionRequestError(state, questions);
+    if (bad) return fail(bad);
+    const t = callerThread ? this.db.getThread(callerThread) : null;
+    const key = this.decisionKey(cfg.secret, t?.projectId ?? "");
+    if (!key) return fail(`the key ${cfg.secret} is not set on this machine${t ? " or on this thread's project" : ""}`);
+    const qs = questions as Record<string, Question>;
+    const asked = await askOrWhy(cfg, key, { state, questions: qs }, this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {});
+    if ("why" in asked) return fail(redactKey(asked.why, key));
+    const threshold = decisionThreshold(cfg);
+    const answers: Record<string, DecisionAnswer> = {};
+    for (const [name, q] of Object.entries(qs)) answers[name] = readAnswer(q, asked.answers[name]!, threshold);
+    this.opts.log?.(`decision.ask thread=${callerThread.slice(0, 8) || "-"} questions=${Object.keys(qs).length} model=${cfg.model}`);
+    return { model: cfg.model, threshold, answers };
   }
 
   /** Whether the key the decision model names is set on the machine or on any project, for the clients to say so. */
