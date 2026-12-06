@@ -12,7 +12,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, truncateSync, readdirSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, truncateSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -62,7 +62,7 @@ function setup(decisionFetch?: typeof fetch) {
       38: { number: 38, title: "Release a session after an idle hour", url: "https://github.com/o/r/issues/38", state: "OPEN" },
     },
   });
-  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), forge: () => host, ...(decisionFetch ? { decisionFetch } : {}) });
+  const make = (database: Db) => new Engine(database, { ...MACHINE }, { now: () => clock, spawn: autoReply(cli), forge: () => host, extensionsDir: join(dir, "extensions"), ...(decisionFetch ? { decisionFetch } : {}) });
   const engines: Engine[] = [];
   let engine = make(db);
   engines.push(engine);
@@ -1085,4 +1085,98 @@ test("a threshold out of range is refused by name, and null clears it back to th
   assert.throws(() => mergeDecisions(cur, { threshold: 1.2 }), /from 0\.5 to 1, not 1\.2/);
   assert.equal(mergeDecisions(cur, { behind: false }).threshold, 0.8, "a patch that names no threshold keeps it");
   assert.equal("threshold" in mergeDecisions(cur, { threshold: null }), false);
+});
+
+/** Install one extension at covey's scope, approved, in a test's engine. */
+function installExtension(s: ReturnType<typeof setup>, name: string, files: Record<string, string>) {
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(join(s.dir, "extensions", name), { recursive: true });
+    writeFileSync(join(s.dir, "extensions", name, f), text);
+  }
+  const saved = s.engine.extensionSave({ name, scope: { kind: "covey" }, rev: null });
+  return s.engine.extensionApprove({ name, hash: saved.hash!, rev: saved.rev }, "");
+}
+
+const MERGE_BASE_SH = `#!/bin/sh
+cat > /dev/null
+git fetch --quiet origin "$COVEY_BASE" || exit 1
+git merge --quiet --no-edit "origin/$COVEY_BASE" >/dev/null || exit 1
+sleep \${HOLD_FOR:-0}
+echo '{"handled": true, "push": true, "note": "The sample merged the base."}'
+`;
+
+test("a worktree run merges the base on a behind verdict, covey pushes the branch, and no turn goes (#313)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const { work, remote } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  installExtension(s, "mergebase", {
+    "covey-extension.json": JSON.stringify({ name: "mergebase", rules: [{ id: "behind.merge", on: "pr.checks", match: { role: "author", block: "behind" }, do: [{ run: ["./merge.sh"], handles: true, worktree: true, timeout: "1m" }] }] }),
+    "merge.sh": MERGE_BASE_SH,
+  });
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const mainBefore = gitIn(remote, "rev-parse", "main");
+  const turns = s.turns("t1").length;
+  await s.poll();
+  assert.equal(s.turns("t1").length - turns, 0, "no turn went");
+  assert.ok(s.notes("t1").includes("The sample merged the base."), s.notes("t1").join("\n"));
+  assert.equal(gitIn(remote, "rev-parse", "covey/t1"), gitIn(work, "rev-parse", "HEAD"), "covey pushed the branch");
+  assert.equal(gitIn(remote, "log", "-1", "--format=%P", "covey/t1").split(" ").length, 2, "a merge commit is on the branch");
+  assert.equal(gitIn(remote, "rev-parse", "main"), mainBefore, "the base did not move");
+});
+
+test("a worktree run holds the thread: a message sent meanwhile waits and goes after it (#313)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const { work } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  installExtension(s, "mergebase", {
+    "covey-extension.json": JSON.stringify({ name: "mergebase", rules: [{ id: "behind.merge", on: "pr.checks", match: { role: "author", block: "behind" }, do: [{ run: ["sh", "-c", "HOLD_FOR=1 exec \"$0\"", "./merge.sh"], handles: true, worktree: true, timeout: "1m" }] }] }),
+    "merge.sh": MERGE_BASE_SH,
+  });
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const polled = s.poll();
+  await new Promise((r) => setTimeout(r, 500));
+  await s.command({ type: "turn.send", threadId: "t1", turnId: "held-1", text: "a word from the reader" });
+  const item = s.engine.threadSnapshot("t1").items.find((i) => i.id === "u:held-1") as { queued?: boolean } | undefined;
+  assert.equal(item?.queued, true, "the message waits behind the command");
+  await polled;
+  await settle();
+  assert.equal(s.thread("t1").latestTurn?.turnId, "held-1", "the message went when the command ended");
+});
+
+test("an archive, a move and a clear never take a worktree a rule's command works in (#313)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const { work } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  installExtension(s, "mergebase", {
+    "covey-extension.json": JSON.stringify({ name: "mergebase", rules: [{ id: "behind.merge", on: "pr.checks", match: { role: "author", block: "behind" }, do: [{ run: ["sh", "-c", "HOLD_FOR=1 exec \"$0\"", "./merge.sh"], handles: true, worktree: true, timeout: "1m" }] }] }),
+    "merge.sh": MERGE_BASE_SH,
+  });
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const polled = s.poll();
+  await new Promise((r) => setTimeout(r, 500));
+  const held = (e: EngineError) => e.code === "busy" && /a rule's command works in this thread's worktree/.test(e.message);
+  await assert.rejects(s.command({ type: "thread.archive", threadId: "t1", archived: true }), held);
+  await assert.rejects(s.command({ type: "thread.clear", threadId: "t1" }), held);
+  await assert.rejects(s.engine.exportThread("t1"), held);
+  // The archive a merge asks for waits for the command, as it waits for a turn.
+  await (s.engine as unknown as { archiveWhenIdle(id: string): Promise<void> }).archiveWhenIdle("t1");
+  assert.equal(s.thread("t1").archivedAt, null, "not archived under the command");
+  await polled;
+  await settle();
+  assert.ok(s.thread("t1").archivedAt, "archived once the command ended");
 });
