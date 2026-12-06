@@ -8,6 +8,7 @@ import type {
 } from "@covey/protocol";
 import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
+import type { AskRelay, AskRelayAnswer, PeerMachine } from "@covey/protocol";
 import type { ClaudeInstall, ForgeLinks, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
@@ -30,7 +31,8 @@ import { keepFilePaths, redactDeep, redactor, unredactor } from "./redact.js";
 import { threadFileTarget } from "./threadFiles.js";
 import { normaliseRemote, projectSlug, repositoryNames, publishDirectory, listRemoteBranches, remoteUrl, currentBranch, createWorktree, removeWorktree, restoreWorktree, isGitRepo, gitInfo, defaultBranchRef, baseBranchRef, remoteHasBranch, isBranchName, cleanStartBase, cleanStartNote, cloneBare, fetchBranch, trackBranch, worktreePath, captureCheckpoint, diffCheckpoints, patchBetween, deleteCheckpointRefs, restoreTree, type CleanStart } from "./git.js";
 import { materialiseAttachments, attachmentsDir, keepAttachmentFile, removeThreadFiles, reserveUploadPath, storeShownFiles, threadFilesDir, type ShownFile } from "./attachments.js";
-import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, defaultLiveSessionLimit, DEFAULT_SESSION_IDLE_MINUTES, SESSION_MEMORY_BYTES, fleetSetting, projectsDir, savePeers } from "./config.js";
+import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, defaultLiveSessionLimit, DEFAULT_SESSION_IDLE_MINUTES, SESSION_MEMORY_BYTES, fleetSetting, projectsDir, readPeers, savePeers } from "./config.js";
+import { peerFor, relayAsk } from "./peerRelay.js";
 import { generateTitle, fallbackTitle, issueTitle } from "./title.js";
 import { ChainTracker, summariseActivity } from "./activity.js";
 import { ThreadTerminal, TerminalError } from "./terminal.js";
@@ -66,7 +68,7 @@ import { mergeRules } from "./ruleConfig.js";
 import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
-import { askTurnText, escalatedNote, escalatedTurnText, reminderTurnText, routeNeedsReminder, supervisorOf, type AskItem } from "./routeAsk.js";
+import { askTurnText, escalatedNote, escalatedTurnText, goneReason, reminderTurnText, routeNeedsReminder, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
 import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
@@ -104,6 +106,8 @@ const SWEEP_INTERVAL_MS = 30_000;
 
 /** How often the daemon looks for a pull request watch that is due a poll. */
 const WATCH_TICK_MS = 15_000;
+/** How many relayed requests the supervisor's daemon remembers, to make one turn of a relay sent twice (#306). */
+const RELAYED_MAX = 1000;
 
 /**
  * The last of a token's life, in which covey treats it as gone.
@@ -127,6 +131,10 @@ const EXPIRY_MARGIN_MS = 5 * 60_000;
 const EXPIRED_NOTE = "This thread's session held an access token that is about to expire, and a resumed session cannot refresh one, so covey stopped it before it failed.";
 
 export interface EngineOptions {
+  /** The peer list (#306). With none, the list on disk (`readPeers`). A test hands in its own. */
+  peers?: () => PeerMachine[];
+  /** How a request reaches a supervisor on another machine (#306). With none, `relayAsk` over the peer list. */
+  relay?: (machineId: string, params: AskRelay) => Promise<AskRelayAnswer>;
   /** The `fetch` the decision model is asked through (#206). A test hands in a stand-in. */
   decisionFetch?: typeof fetch;
   /** The agent that does the work (#246). With none, the engine builds the
@@ -1642,7 +1650,7 @@ export class Engine {
         // The command's parent wins over the connection's, and both are checked
         // against this database: a link to a thread nobody can paint loses the
         // child, and `run.create` has never taken one on trust either.
-        const origin = threadOrigin(cmd.origin, client, this.knownThread(cmd.origin?.parentThreadId ?? caller, cmd.threadId));
+        const origin = threadOrigin(cmd.origin, client, this.knownThread(cmd.origin?.parentThreadId ?? caller, cmd.threadId), this.knownPeerParent(cmd.origin?.remoteParent));
         const t: Thread = {
           id: cmd.threadId, projectId: p.id, title: cmd.title ?? "New thread", ...createdTitle(cmd.title), ...providerOf(cmd.agent),
           ...(origin ? { origin } : {}),
@@ -2107,6 +2115,23 @@ export class Engine {
   private knownThread(id: string | undefined, self?: string): string | undefined {
     if (!id || id === self) return undefined;
     return this.db.getThread(id) ? id : undefined;
+  }
+
+  /**
+   * A parent on another machine that this daemon can reach (#306): a peer it
+   * knows by id, and not itself. Everything else becomes `undefined`, as
+   * `knownThread` drops an unknown parent, so the thread asks the reader as
+   * before rather than wait on a supervisor nobody can reach.
+   */
+  private knownPeerParent(remote: ThreadOrigin["remoteParent"] | undefined): ThreadOrigin["remoteParent"] | undefined {
+    if (!remote || typeof remote.machineId !== "string" || typeof remote.threadId !== "string" || !remote.threadId) return undefined;
+    if (remote.machineId === this.machine.machineId) return undefined;
+    return peerFor(this.peers(), remote.machineId) ? { machineId: remote.machineId, threadId: remote.threadId } : undefined;
+  }
+
+  /** The peer list the TUI gave this daemon. A test hands in its own. */
+  private peers(): PeerMachine[] {
+    return this.opts.peers?.() ?? readPeers();
   }
 
   private requireRun(runId: string): Run {
@@ -5300,25 +5325,35 @@ export class Engine {
     if (stored) return { item: stored.route ? { ...item, route: stored.route } : item, sendTo: null };
     if (item.status !== "pending") return { item, sendTo: null };
     const member = this.db.getThread(item.threadId);
-    const sup = supervisorOf(member, (id) => this.db.getThread(id));
+    const sup = supervisorOf(member, (id) => this.db.getThread(id), (id) => this.peerName(id));
     const at = new Date().toISOString();
     if ("none" in sup) {
       // Only a thread that has a supervisor can be escalated from one.
-      return { item: member?.origin?.parentThreadId && !member.reviewOf ? { ...item, route: { to: member.origin.parentThreadId, state: "escalated", at, reason: sup.none } } : item, sendTo: null };
+      const to = member?.origin?.parentThreadId ?? member?.origin?.remoteParent?.threadId;
+      return { item: to && !member!.reviewOf ? { ...item, route: { to, state: "escalated", at, reason: sup.none } } : item, sendTo: null };
     }
-    return { item: { ...item, route: { to: sup.to, state: "supervisor", at } }, sendTo: sup.to };
+    const remote = sup.machineId ? { machineId: sup.machineId, machineName: sup.machineName } : {};
+    return { item: { ...item, route: { to: sup.to, state: "supervisor", at, ...remote } }, sendTo: sup.to };
+  }
+
+  /** The name of a peer, or null when this daemon no longer knows it (#306). */
+  private peerName(machineId: string): string | null {
+    const p = peerFor(this.peers(), machineId);
+    return p ? p.name : null;
   }
 
   /**
    * The pending request an answer is for. A thread that speaks for itself
-   * answers only what it supervises (#54); a client that names no thread is
-   * the reader, and may answer all.
+   * answers only what it supervises (#54), on this machine or from another
+   * machine of the fleet (#306); a client that names no thread is the reader,
+   * and may answer all.
    */
   private pendingFor(s: AgentSession, threadId: string, requestId: string, caller: string): () => void {
     if (!s.pendingItem(requestId)) throw new EngineError("not_found", "request no longer pending");
     if (!caller) return () => {};
     const member = this.db.getThread(threadId);
-    if (!member || member.reviewOf || member.origin?.parentThreadId !== caller) {
+    const parent = member?.origin?.parentThreadId ?? member?.origin?.remoteParent?.threadId;
+    if (!member || member.reviewOf || parent !== caller) {
       throw new EngineError("forbidden", "only the thread that spawned this one may answer its request");
     }
     // The reader holds an escalated request, so a late supervisor must not race them.
@@ -5328,8 +5363,16 @@ export class Engine {
     return () => this.note(threadId, "info", "The thread that spawned this one answered the request.");
   }
 
-  /** Send the request to the supervisor as a turn. A failure escalates it. */
-  private sendAsk(item: AskItem, to: string) {
+  /**
+   * Send the request to the supervisor as a turn. A failure escalates it.
+   *
+   * The item comes raw from the session, so it is redacted here with the
+   * member's own secrets before it goes anywhere. The supervisor's redactor
+   * does not know them, and on another machine (#306) nothing does.
+   */
+  private sendAsk(raw: AskItem, to: string) {
+    const item = this.redact(raw.threadId, raw);
+    if (item.route?.machineId) { this.relayOut(item, "ask"); return; }
     const member = this.db.getThread(item.threadId);
     if (!member) return;
     void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: to, turnId: randomUUID(), text: askTurnText(member, item), system: true })
@@ -5337,16 +5380,22 @@ export class Engine {
   }
 
   /** Move a request from the supervisor to the reader, and say so in both threads. */
-  private escalateAsk(threadId: string, itemId: string, reason: string) {
+  private escalateAsk(threadId: string, itemId: string, reason: string, tellSupervisor = true) {
     const item = this.db.getItem(itemId) as AskItem | null;
     if (!item || item.status !== "pending" || item.route?.state !== "supervisor") return;
     const to = item.route.to;
-    this.upsertItem({ ...item, route: { ...item.route, state: "escalated", reason }, updatedAt: new Date().toISOString() } as AskItem);
+    const { away: _away, ...route } = item.route;
+    const escalated = { ...item, route: { ...route, state: "escalated", reason }, updatedAt: new Date().toISOString() } as AskItem;
+    this.upsertItem(escalated);
     this.recountPending(threadId);
     this.note(threadId, "warning", escalatedNote(reason));
     const member = this.db.getThread(threadId);
+    if (!tellSupervisor || !member) return;
+    // A remote supervisor is told only when it took the request: one that
+    // never read it has nothing to stop answering.
+    if (route.machineId) { if (route.deliveredAt) this.relayOut(escalated, "escalated", reason); return; }
     const sup = this.db.getThread(to);
-    if (member && sup && !sup.archivedAt && !sup.movedTo) {
+    if (sup && !sup.archivedAt && !sup.movedTo) {
       void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: to, turnId: randomUUID(), text: escalatedTurnText(member, item, reason), system: true }).catch(() => {});
     }
   }
@@ -5386,6 +5435,7 @@ export class Engine {
         this.recountPending(item.threadId);
         continue;
       }
+      if (item.route!.machineId) { if (this.fireRemoteRoute(item)) fired.push(item.id); continue; }
       const sup = this.db.getThread(item.route!.to);
       const gone = !sup || sup.archivedAt || sup.movedTo;
       if (gone) this.escalateAsk(item.threadId, item.id, "its supervisor is gone");
@@ -5397,6 +5447,113 @@ export class Engine {
       fired.push(item.id);
     }
     return fired;
+  }
+
+  // ---- the same, with the supervisor on another machine (#306) -------------
+
+  /** The requests whose relay is in flight, so a tick does not send a second one. */
+  private relaying = new Set<string>();
+
+  /**
+   * One tick for a request whose supervisor is on another machine. True when
+   * covey acted. A machine that left the peer list escalates; a request not
+   * yet delivered is sent again; a delivered one gets its one reminder. A
+   * machine that is away is never a reason to move the request to the reader.
+   */
+  private fireRemoteRoute(item: AskItem): boolean {
+    const route = item.route!;
+    if (!this.peerName(route.machineId!)) {
+      this.escalateAsk(item.threadId, item.id, "its supervisor's machine is no longer in this machine's list of the fleet", false);
+      return true;
+    }
+    if (!route.deliveredAt) { this.relayOut(item, "ask"); return true; }
+    if (routeNeedsReminder(route, this.now())) { this.relayOut(item, "remind"); return true; }
+    return false;
+  }
+
+  /**
+   * Send one relay to the supervisor's machine and write down what came back.
+   * The record goes on the item only after the far side took it, so a machine
+   * that is away is tried again on the next tick and the reminder is never
+   * lost. `away` is written only when it changes, so a laptop asleep for a
+   * night does not repaint the row every fifteen seconds.
+   */
+  private relayOut(item: AskItem, kind: AskRelay["kind"], reason?: string) {
+    const route = item.route;
+    const member = this.db.getThread(item.threadId);
+    if (!route?.machineId || !member || this.relaying.has(`${item.id}:${kind}`)) return;
+    const key = `${item.id}:${kind}`;
+    this.relaying.add(key);
+    const params: AskRelay = {
+      // Redacted again here: every caller hands a stored copy or a redacted
+      // one, and a value of the member's secrets must never leave this machine.
+      kind, to: route.to, item: this.redact(item.threadId, { ...item, route: undefined } as AskItem),
+      from: { machineId: this.machine.machineId, machineName: this.machine.name, threadId: member.id, title: member.title },
+      ...(reason ? { reason } : {}),
+    };
+    const send = this.opts.relay ?? ((id: string, p: AskRelay) => relayAsk({ machineId: this.machine.machineId, fleet: this.machine.settings.fleet }, this.peers(), id, p));
+    void send(route.machineId, params).then((answer) => {
+      if (kind === "escalated") return;
+      if ("gone" in answer) { this.escalateAsk(item.threadId, item.id, answer.gone, false); return; }
+      if ("busy" in answer) return;
+      const now = this.db.getItem(item.id) as AskItem | null;
+      if (!now?.route || now.status !== "pending" || now.route.state !== "supervisor") return;
+      const { away: _away, ...rest } = now.route;
+      const at = new Date(this.now()).toISOString();
+      this.upsertItem({ ...now, route: { ...rest, ...(kind === "ask" ? { deliveredAt: at } : { remindedAt: at }) }, updatedAt: new Date().toISOString() } as AskItem);
+      this.opts.log?.(`ask ${kind === "ask" ? "relayed" : "reminded"} to=${route.machineName ?? route.machineId} thread=${route.to.slice(0, 8)} member=${item.threadId.slice(0, 8)}`);
+    }, (e) => {
+      if (kind === "escalated") return;
+      const why = e instanceof Error ? e.message : String(e);
+      const now = this.db.getItem(item.id) as AskItem | null;
+      if (!now?.route || now.status !== "pending" || now.route.state !== "supervisor" || now.route.away === why) return;
+      this.upsertItem({ ...now, route: { ...now.route, away: why }, updatedAt: new Date().toISOString() } as AskItem);
+    }).finally(() => this.relaying.delete(key));
+  }
+
+  /** What the supervisor's daemon has delivered, by request and kind, so a relay sent twice makes one turn. */
+  private relayed = new Set<string>();
+
+  /**
+   * `ask.relay`: a daemon of the fleet puts a spawned thread's request in its
+   * supervisor's thread here (#306). The turn text is made here from the
+   * fields, never taken from the sender. A supervisor that is gone says so,
+   * and the sender moves the request to the reader.
+   */
+  async relayIn(p: AskRelay): Promise<AskRelayAnswer> {
+    const kinds = ["ask", "remind", "escalated"];
+    if (!p || !kinds.includes(p.kind) || typeof p.to !== "string" || !p.from || typeof p.from.machineId !== "string" || typeof p.from.threadId !== "string" || typeof p.from.machineName !== "string"
+      || !p.item || (p.item.kind !== "question" && p.item.kind !== "approval") || typeof p.item.requestId !== "string") {
+      throw new EngineError("bad_body", "ask.relay needs a kind, a supervisor thread, the thread that asked and its request");
+    }
+    const sup = this.db.getThread(p.to);
+    if (!sup) return { gone: "its supervisor was deleted" };
+    const gone = goneReason(sup);
+    if (gone) return { gone: gone.none };
+    const key = `${p.from.machineId}:${p.item.requestId}:${p.kind}`;
+    if (this.relayed.has(key)) return { delivered: true };
+    // The reminder waits for an idle supervisor, as on one machine.
+    if (p.kind === "remind" && threadIsBusy(sup)) return { busy: true };
+    const asker = { id: p.from.threadId, title: String(p.from.title ?? ""), machine: p.from.machineName };
+    const item = p.item as AskItem;
+    const text = p.kind === "ask" ? askTurnText(asker, item)
+      : p.kind === "remind" ? reminderTurnText(asker, item)
+      : escalatedTurnText(asker, item, String(p.reason ?? "the reader holds it now"));
+    // Kept before the turn goes, so a second relay that arrives meanwhile (a
+    // sender whose try ran out of time) makes no second turn. Taken back when
+    // the turn fails, and the failure goes back to the sender, which keeps the
+    // request and tries again on its next tick. The oldest keys go first past
+    // `RELAYED_MAX`.
+    this.relayed.add(key);
+    if (this.relayed.size > RELAYED_MAX) this.relayed.delete(this.relayed.values().next().value!);
+    try {
+      await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: sup.id, turnId: randomUUID(), text, system: true });
+    } catch (e) {
+      this.relayed.delete(key);
+      this.opts.log?.(`ask.relay turn failed thread=${sup.id.slice(0, 8)}: ${e instanceof Error ? e.message : String(e)}`);
+      throw new EngineError("relay", `the supervisor's turn could not start: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return { delivered: true };
   }
 
   // ---- move between machines ----------------------------------------------
@@ -5683,17 +5840,17 @@ function clampSetting(v: number | null, min: number): number | null {
  * knows which thread a program speaks for. Whatever `explicit` says about a
  * parent is ignored here, because it is what the caller resolved.
  */
-export function threadOrigin(explicit: ThreadOrigin | undefined, client: string, parent = ""): ThreadOrigin | undefined {
-  const from = parent ? { parentThreadId: parent } : {};
+export function threadOrigin(explicit: ThreadOrigin | undefined, client: string, parent = "", remote?: ThreadOrigin["remoteParent"]): ThreadOrigin | undefined {
+  const from = { ...(parent ? { parentThreadId: parent } : {}), ...(remote ? { remoteParent: remote } : {}) };
   if (explicit) {
-    const { parentThreadId: _asked, ...rest } = explicit;
+    const { parentThreadId: _asked, remoteParent: _remote, ...rest } = explicit;
     const name = rest.client ?? client;
     // `parent` is the answer to what the command asked for, not a second
     // opinion beside it: the caller resolved the id the command named against
     // the threads this daemon holds, and an id that named nothing is gone.
     return { ...rest, ...(name ? { client: name } : {}), ...from };
   }
-  if (!client && !parent) return undefined;
+  if (!client && !parent && !remote) return undefined;
   // A connection that named a parent thread is a program by that fact alone:
   // the one client a person types into never names one.
   return { by: isUserClient(client) ? "user" : "agent", ...(client ? { client } : {}), ...from };
