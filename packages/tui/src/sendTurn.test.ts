@@ -26,6 +26,9 @@ function harness(pending: TaggedAttachment[], held: PastedText[] = []) {
   return { store, sent };
 }
 
+/** The store's connections, for a test that swaps one. */
+const clientsOf = (store: object) => (store as unknown as { clients: Map<string, unknown> }).clients;
+
 const tagged = (name: string, tag: string): TaggedAttachment => ({ name, path: `/a/${name}`, mimeType: "image/png", tag });
 
 test("a file whose tag the user deleted does not go with the turn", async () => {
@@ -71,4 +74,37 @@ test("a chip is a whole turn on its own", async () => {
   const { store, sent } = harness([], [{ tag: "[pasted 3 lines]", text: LOG }]);
   await store.sendTurn("[pasted 3 lines]");
   assert.equal(sent[0]!.text, LOG);
+});
+
+test("a send that fails keeps the files and the held text, and says so in one line (#335)", async () => {
+  const { store } = harness([tagged("shot.png", "[shot.png]")], [{ tag: "[pasted 3 lines]", text: LOG }]);
+  clientsOf(store).set("m", { command: async () => { throw new Error("not connected"); } });
+  const ok = await store.sendTurn("look at [shot.png] and [pasted 3 lines]");
+  assert.equal(ok, false, "the caller keeps the draft");
+  assert.equal(store.attachments("t").length, 1);
+  assert.equal(store.pastes("t").length, 1);
+  assert.equal(store.state.notice?.text, "Not sent: not connected. Your message is still here.");
+});
+
+test("a send to a machine with no connection keeps the draft and says so", async () => {
+  const { store } = harness([]);
+  clientsOf(store).delete("m");
+  assert.equal(await store.sendTurn("hello"), false);
+  assert.equal(store.state.notice?.text, "Not sent: not connected. Your message is still here.");
+});
+
+test("a confirmed send answers true, so the caller empties the draft", async () => {
+  const { store } = harness([]);
+  assert.equal(await store.sendTurn("hello"), true);
+});
+
+test("a second enter while the first send waits sends nothing", async () => {
+  const { store, sent } = harness([]);
+  let answer!: () => void;
+  clientsOf(store).set("m", { command: (c: Sent) => { sent.push(c); return new Promise<void>((r) => { answer = r; }); } });
+  const first = store.sendTurn("hello");
+  assert.equal(await store.sendTurn("hello"), false);
+  answer();
+  assert.equal(await first, true);
+  assert.equal(sent.length, 1);
 });

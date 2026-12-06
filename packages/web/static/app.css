@@ -278,6 +278,9 @@ video.media { min-width: 160px; }
 .attach-chip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-chip.failed { border-color: var(--danger); color: #f2b8b5; }
 .attach-chip .x { background: none; border: none; padding: 0 8px; min-height: 24px; color: var(--subtle); font-size: 15px; }
+/* What happened to the last send: going, or failed with the draft kept (#335). */
+.send-line { padding: 2px 4px; font-size: 13px; color: var(--muted); }
+.send-line.failed { color: #f2b8b5; }
 .attach-busy { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 /* A drag anywhere over the open thread attaches; the page says where it lands. */
 .thread.dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
