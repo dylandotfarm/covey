@@ -1036,6 +1036,18 @@ export async function sendDraft(
 }
 
 /**
+ * Empty a composer that covey itself sent: a `/clear` the daemon took, or a
+ * `!` command that started. The draft and its chips go, and `draftRev` moves,
+ * so a composer that holds its own copy of the text reads it again.
+ */
+export function takeDraft(s: State, machine: string, threadId: string): void {
+  s.drafts.delete(composerKey(machine, threadId));
+  setPendingAttachments(s, machine, threadId, []);
+  s.outbox.delete(composerKey(machine, threadId));
+  s.draftRev++;
+}
+
+/**
  * Say why a send did not go, and keep the draft: the composer refused it
  * before anything went over the wire, for example while a file uploads.
  */

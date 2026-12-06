@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { TaggedAttachment } from "@covey/client";
 import type { Attachment } from "@covey/protocol";
-import { composerKey, draftEdited, emptyState, isSending, outgoingLine, pendingAttachments, refuseSend, sendDraft, setPendingAttachments } from "./state.js";
+import { composerKey, draftEdited, takeDraft, emptyState, isSending, outgoingLine, pendingAttachments, refuseSend, sendDraft, setPendingAttachments } from "./state.js";
 
 const M = "ws://pi:3790";
 const T = "t1";
@@ -73,4 +73,15 @@ test("a send refused during an upload keeps the draft, and the line goes when th
   assert.equal(draftEdited(s, M, T, "hi there"), false);
   assert.equal(draftEdited(s, M, T, ""), true);
   assert.equal(outgoingLine(s, M, T), null);
+});
+
+test("a `/clear` or a `!` command that covey ran empties the composer, and the composer is told", () => {
+  const s = withDraft("!pnpm test", [shot]);
+  refuseSend(s, M, T, "not connected");
+  const rev = s.draftRev;
+  takeDraft(s, M, T);
+  assert.equal(s.drafts.has(key), false);
+  assert.deepEqual(pendingAttachments(s, M, T), []);
+  assert.equal(outgoingLine(s, M, T), null);
+  assert.equal(s.draftRev, rev + 1);
 });

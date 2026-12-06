@@ -66,7 +66,9 @@ export function useDraft(p: DraftProps) {
   useEffect(() => {
     if (rev.current === p.draftRev) return;
     rev.current = p.draftRev;
-    reread();
+    // The counter is one for every composer: another thread's send moves it
+    // too, and then this draft is unchanged and the caret stays where it is.
+    if (p.initial !== textRef.current) reread();
   }, [p.draftRev, p.initial]);
 
   const change = (next: string) => {

@@ -8,7 +8,7 @@
 import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, sendDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -288,8 +288,7 @@ const actions: Actions = {
       // a running turn — and a reader who loses the files they picked to a
       // refusal has lost them for nothing.
       clients.get(machine)?.command({ type: "thread.clear", threadId }).then(() => {
-        state.drafts.delete(composerKey(machine, threadId));
-        setPendingAttachments(state, machine, threadId, []);
+        takeDraft(state, machine, threadId);
         schedule();
       }).catch(fail);
       return;
@@ -300,7 +299,12 @@ const actions: Actions = {
     if (command !== null) {
       if (!command) { fail(new Error("write a command after the !")); return; }
       const size = runPanel.sizeFor(renderer.timeline);
-      clients.get(machine)?.rpc("shell.run", { threadId, command, ...size }).then((r) => runPanel.started(r.terminalId, size)).catch((e: Error) => fail(new Error(`!${command}: ${e.message}`)));
+      // The command stays in the box until it has started, as a message does (#335).
+      clients.get(machine)?.rpc("shell.run", { threadId, command, ...size }).then((r) => {
+        takeDraft(state, machine, threadId);
+        schedule();
+        runPanel.started(r.terminalId, size);
+      }).catch((e: Error) => fail(new Error(`!${command}: ${e.message}`)));
       return;
     }
     // The draft and its chips stay in the composer until the daemon has the
@@ -366,7 +370,7 @@ const actions: Actions = {
     // against, and it is read now and not at the pick: the reader types
     // through an upload (#336).
     const now = state.drafts.get(composerKey(machine, threadId)) ?? draft;
-    const drop = applyDrop(now, now.length, attachments, held, failed);
+    const drop = applyDrop(now, now.length, attachments, pendingAttachments(state, machine, threadId), failed);
     setPendingAttachments(state, machine, threadId, drop.attachments);
     schedule();
     const before = new Set(held.map((a) => a.tag));

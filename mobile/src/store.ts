@@ -33,7 +33,7 @@ import {
 } from "@covey/protocol";
 import {
   CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, composerKey, emptyState,
-  draftEdited, isSending, machineHttpBase, openView, outgoingLine, pendingAttachments, pendingBytes, primaryMachine, refuseSend, sendDraft,
+  draftEdited, isSending, machineHttpBase, openView, outgoingLine, pendingAttachments, pendingBytes, primaryMachine, refuseSend, sendDraft, takeDraft,
   setPendingAttachments, syncAttachments, type MachineSlot, type SheetTarget, type State, type View,
 } from "@covey/web";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel, type PickedFile } from "@covey/web/attach";
@@ -638,12 +638,10 @@ class Store {
 
   private runShell(machine: string, threadId: string, client: MachineClient, command: string): void {
     if (!command) { this.fail(new Error("write a command after the !")); return; }
-    this.state.drafts.delete(composerKey(machine, threadId));
-    this.state.draftRev++;
-    this.schedule();
     const size = { ...this.run.size };
+    // The command stays in the box until it has started, as a message does (#335).
     this.whenMade(machine, threadId, () => client.rpc("shell.run", { threadId, command, ...size }))
-      .then((r) => this.run.started(r.terminalId, size))
+      .then((r) => { takeDraft(this.state, machine, threadId); this.schedule(); this.run.started(r.terminalId, size); })
       .catch((e: Error) => this.fail(new Error(`!${command}: ${e.message}`)));
   }
 
@@ -668,9 +666,7 @@ class Store {
       // as they do in the TUI: `thread.clear` is refused under a running turn,
       // and a reader must not lose the files they picked to a refusal.
       this.whenMade(machine, threadId, () => client.command({ type: "thread.clear", threadId })).then(() => {
-        this.state.drafts.delete(composerKey(machine, threadId));
-        setPendingAttachments(this.state, machine, threadId, []);
-        this.state.draftRev++;
+        takeDraft(this.state, machine, threadId);
         this.schedule();
       }).catch(this.fail);
       return;
