@@ -263,7 +263,8 @@ uses package versions that have been public for at least 7 days, enforced by pnp
   Any pnpm ≥ 10 honours that field and switches to the pinned version automatically, so no
   corepack is needed (corepack is deprecated and gone from Node 25).
 
-Override the window for the npm audit with `COVEY_PKG_MIN_DAYS`; the pnpm setting is the source of truth.
+Override the window for the npm audit with `COVEY_PKG_MIN_DAYS`; the pnpm setting is the
+source of truth.
 
 ## Layout
 
