@@ -8,6 +8,9 @@ import { fmtMs } from "../lines.js";
 import { cutTo, padTo, width as textWidth } from "../width.js";
 import { caretToVisual, clusterAt, type VisualLine } from "../editor.js";
 import { menuWindowStart, MENU_ROWS, type MenuView } from "../composerMenu.js";
+import { composerLines, editorWindow } from "../composerSelection.js";
+import { applySelection } from "./Transcript.js";
+import type { Selection } from "../store.js";
 
 export interface ComposerProps {
   thread: Thread | null;
@@ -26,6 +29,8 @@ export interface ComposerProps {
   answerDraft: string;
   /** The prefix menu — `/` commands, `@` files — while one is open. */
   menu: MenuView | null;
+  /** The mouse selection; the composer paints it when its pane is `composer`. */
+  selection?: Selection | null;
 }
 
 /**
@@ -44,9 +49,9 @@ export function turnStats(turn: Thread["latestTurn"] | undefined): string {
 }
 
 /** Renders the multi-line editor. Editing state lives in App (useInput). */
-export function Composer({ thread, value, cursor, focused, width, pending, machineName, model, rows, maxRows, answerDraft, menu }: ComposerProps) {
+export function Composer({ thread, value, cursor, focused, width, pending, machineName, model, rows, maxRows, answerDraft, menu, selection = null }: ComposerProps) {
   const running = thread?.latestTurn?.state === "running";
-  const lines = editorLines(rows, value, cursor, focused, maxRows);
+  const lines = draftLines(rows, value, cursor, focused, maxRows, selection);
   const borderColor = pending ? T.warning : focused ? T.accentDim : T.border;
   const mode = thread?.permissionMode ?? "default";
   const bypass = mode === "bypassPermissions";
@@ -173,9 +178,7 @@ function editorLines(rows: VisualLine[], value: string, cursor: number, focused:
     return [<Text key="ph">{focused ? <Text inverse> </Text> : null}<Text color={T.subtle}>{focused ? "Message Claude…" : " Message Claude…"}</Text></Text>];
   }
   const { row: caretRow, col: caretCol } = caretToVisual(rows, cursor);
-  let first = Math.max(0, rows.length - maxRows);
-  if (caretRow < first) first = caretRow;
-  else if (caretRow >= first + maxRows) first = caretRow - maxRows + 1;
+  const first = editorWindow(rows, cursor, maxRows);
   return rows.slice(first, first + maxRows).map((l, i) => {
     const idx = first + i;
     if (focused && idx === caretRow) {
@@ -186,4 +189,27 @@ function editorLines(rows: VisualLine[], value: string, cursor: number, focused:
     }
     return <Text key={idx}>{l.text.length > 0 ? l.text : " "}</Text>;
   });
+}
+
+/** The draft's rows: with the mouse selection when it is in the composer, else with the caret. */
+function draftLines(rows: VisualLine[], value: string, cursor: number, focused: boolean, maxRows: number, selection: Selection | null): React.ReactNode[] {
+  if (selection?.pane === "composer" && value.length > 0) return selectedLines(rows, cursor, maxRows, selection);
+  return editorLines(rows, value, cursor, focused, maxRows);
+}
+
+/**
+ * Paint the rows with a mouse selection over them (#3).
+ *
+ * The same window as `editorLines`, and no caret: any key clears the
+ * selection, so the caret cannot move while one is on the screen, and a caret
+ * painted inside the selection would hide the character under it.
+ */
+function selectedLines(rows: VisualLine[], cursor: number, maxRows: number, selection: Selection): React.ReactNode[] {
+  const first = editorWindow(rows, cursor, maxRows);
+  const painted = applySelection(composerLines(rows).slice(first, first + maxRows), first, selection, "composer");
+  return painted.map((l, i) => (
+    <Text key={first + i}>
+      {l.length === 0 ? " " : l.map((s, j) => <Text key={j} color={s.color} backgroundColor={s.bg}>{s.text}</Text>)}
+    </Text>
+  ));
 }

@@ -401,6 +401,43 @@ covey events --since 2h --json      the last two hours, as JSON
 
 It reads and never writes, and rows are kept for 72 hours.
 
+## Ask the decision model: `covey decide`
+
+A machine may have a small **decision model** (the covey chat sets it with `covey admin decisions`). `covey decide` asks it typed questions about a state and prints typed answers. An extension command calls it, and so may you. The daemon holds the key and calls the model, so you never see the key.
+
+```
+covey decide < request.json
+```
+
+The request is one JSON object:
+
+```json
+{"state": {"commitsBehind": 3, "filesChangedOnBoth": []},
+ "questions": {
+   "action": {"type": "choice", "instructions": "Merge the base now?", "criteria": {"do": "merge now", "wake": "wake the author"}},
+   "risky":  {"type": "noul",   "instructions": "Is this change risky?"},
+   "size":   {"type": "score",  "instructions": "How big is it?", "criteria": ["tiny", "medium", "huge"]}}}
+```
+
+- `noul`: a number from 0 to 1, the chance that the answer is yes.
+- `choice`: one key of `criteria`, two keys or more.
+- `score`: a place on the ordered list `criteria`, from the first item (0) to the last (1).
+
+The answer is one JSON line. Each answer has `p`, the probability of the answer covey read, and `sure`, which is true when `p` meets the machine's threshold. Act only on an answer that is `sure`. An answer with `p: null` is `sure` only because the host gave no number; a command that must not act on a guess checks `p` too:
+
+```json
+{"model": "jev-latest", "threshold": 0.7, "answers": {
+  "action": {"type": "choice", "choice": "do", "p": 0.93, "sure": true, "probabilities": {"do": 0.93, "wake": 0.07}},
+  "risky":  {"type": "noul", "noul": 0.06, "p": 0.94, "sure": true},
+  "size":   {"type": "score", "score": 0.0, "level": "tiny", "p": 1.0, "sure": true}}}
+```
+
+The rules:
+
+- **Put every fact in `state`** that you checked yourself, and only those. The model decides better with more facts, and it never checks one. The most is 64 KB.
+- **A failure is exit code 1** and one line on stderr that says why: no model set, no key, a time-out, or an answer that does not fit the questions. Treat a failure as "no": do the safe thing.
+- **The key is the machine secret**, or the secret of this thread's project, that the decision model names. A name you need that is not there is the reader's to set.
+
 ## Answer a thread you spawned: `covey answer`
 
 A thread you spawned may ask a question or ask permission. Covey does not send that to the reader. It sends it to you, as a turn that starts `covey ask:`. The member waits until somebody answers. The turn names the thread, the request and the question, or the tool and its input.
@@ -917,6 +954,8 @@ covey threads get <id> <path> [--out F]
                               one file out of it
 covey events [--mine] [--kind K] [--batch B] [--since 2h] [--limit N] [--json]
                               the journal of events on this machine, and what each rule did
+covey decide [request.json]   ask the machine's decision model typed questions about a state;
+                              the answer is JSON, with the probability of each answer
 covey rule test <event.json>  which rules match one event ({"kind":"timer.fired","data":{}}) and which
                               actions would run, for this thread's project. It runs nothing
 covey env                     the secrets this thread can use, by name
