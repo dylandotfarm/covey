@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DecisionSettings } from "@covey/protocol";
@@ -53,7 +53,7 @@ test("a conflict never reaches the model", async () => {
   let asked = false;
   const spy = (async () => { asked = true; return new Response("{}"); }) as unknown as typeof fetch;
   const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: spy } });
-  assert.deepEqual(out, { kind: "wake", why: "the merge would conflict" });
+  assert.deepEqual(out, { kind: "wake", why: "the merge would conflict", asked: false });
   assert.equal(asked, false);
   assert.equal(git(work, "status", "--porcelain"), "");
 });
@@ -64,12 +64,58 @@ test("a model that is down wakes the thread, and the base branch is refused outr
   const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: down } });
   assert.equal(out.kind, "wake");
   const same = await attemptBehind({ cwd: work, base: "main", branch: "main", cfg, key: "k", ask: { fetch: says("do") } });
-  assert.deepEqual(same, { kind: "wake", why: "the branch is the base branch" });
+  assert.deepEqual(same, { kind: "wake", why: "the branch is the base branch", asked: false });
 });
 
 test("uncommitted work is the thread's, so the daemon does not touch it", async () => {
   const { work } = setup(false);
   writeFileSync(join(work, "b.txt"), "dirty\n");
   const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: says("do") } });
+  assert.deepEqual(out, { kind: "wake", why: "the worktree has changes that are not committed", asked: false });
+});
+
+test("an edit made while the model answers stops the merge", async () => {
+  const { work } = setup(false);
+  const head = git(work, "rev-parse", "HEAD");
+  const editing = (async () => {
+    writeFileSync(join(work, "b.txt"), "the agent's edit\n");
+    return says("do")("" as unknown as URL);
+  }) as unknown as typeof fetch;
+  const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: editing } });
+  assert.deepEqual(out, { kind: "wake", why: "the worktree changed while the decision model answered", asked: true });
+  assert.equal(git(work, "rev-parse", "HEAD"), head, "nothing was merged");
+  assert.equal(readFileSync(join(work, "b.txt"), "utf8"), "the agent's edit\n");
+});
+
+test("a commit made while the model answers stops the merge, and the commit stays", async () => {
+  const { work } = setup(false);
+  let made = "";
+  const committing = (async () => {
+    writeFileSync(join(work, "b.txt"), "a new commit\n");
+    git(work, "commit", "-qam", "made meanwhile");
+    made = git(work, "rev-parse", "HEAD");
+    return says("do")("" as unknown as URL);
+  }) as unknown as typeof fetch;
+  const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: committing } });
+  assert.deepEqual(out, { kind: "wake", why: "the branch moved while the decision model answered", asked: true });
+  assert.equal(git(work, "rev-parse", "HEAD"), made);
+});
+
+test("a turn that starts while the model answers stops the merge", async () => {
+  const { work } = setup(false);
+  const head = git(work, "rev-parse", "HEAD");
+  const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", idle: () => false, ask: { fetch: says("do") } });
+  assert.deepEqual(out, { kind: "wake", why: "a turn started while the decision model answered", asked: true });
+  assert.equal(git(work, "rev-parse", "HEAD"), head);
+});
+
+test("a push that fails undoes the merge and keeps an edit made during the push", async () => {
+  const { work, remote } = setup(false);
+  const head = git(work, "rev-parse", "HEAD");
+  // The remote refuses the push, and the agent edits a tracked file while it does.
+  writeFileSync(join(remote, "hooks", "pre-receive"), `#!/bin/sh\nprintf 'the agent\\047s edit\\n' > '${join(work, "b.txt")}'\nexit 1\n`, { mode: 0o755 });
+  const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: says("do") } });
   assert.equal(out.kind, "wake");
+  assert.equal(readFileSync(join(work, "b.txt"), "utf8"), "the agent's edit\n", "reset --hard would have wiped this");
+  assert.equal(git(work, "rev-parse", "HEAD"), head, "the merge is undone");
 });
