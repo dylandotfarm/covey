@@ -72,6 +72,23 @@ export function isAuthFailure(text: string | null | undefined): boolean {
   return CREDENTIAL.test(text) && REFUSED.test(text);
 }
 
+/** Claude Code's own words for "log in": `/login`, which a covey session cannot run. */
+const LOGIN_COMMAND = /(^|[^!\w])\/login\b/;
+
+/** The sentence covey adds under a failure that tells the reader to run `/login`. */
+export const LOGIN_HINT = "In covey, type !claude /login in this conversation to log in.";
+
+/**
+ * Claude Code says "Please run /login", and an SDK session has no `/login`.
+ * The command that works in covey is `!claude /login`, so covey adds it under
+ * the text. Covey does not change the text itself: those are Claude Code's
+ * words. Text that names no `/login` comes back as it was.
+ */
+export function withLoginHint(text: string): string {
+  if (!LOGIN_COMMAND.test(text) || text.includes(LOGIN_HINT)) return text;
+  return `${text}\n${LOGIN_HINT}`;
+}
+
 /** Where Claude Code keeps its settings, and its credentials on Linux. */
 function configDir(): string {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");

@@ -262,6 +262,14 @@ export class Engine {
   /** Title queries in flight, so a requeue cannot start a second and a
    *  shutdown can cancel the one already running. */
   private titling = new Map<string, AbortController>();
+  /**
+   * The turn that gave each thread its title, and the text it was named from,
+   * until that turn ends. A turn that fails gives the title back
+   * (`unnameFailedTurn`), so the next turn names the thread. A failure is
+   * never a name: "Not logged in · Please run /login" stayed on a thread
+   * after the reader had logged in and the next turn had worked (#318).
+   */
+  private namedBy = new Map<string, { turnId: string; text: string }>();
   /** Which activity chain each item belongs to (#149). See `activity.ts`. */
   private chains = new ChainTracker();
   /** Chain sentences in flight, so a close cannot start a second query. */
@@ -3787,10 +3795,35 @@ export class Engine {
     // (`takeIssue`). The first line stands in at once; a weak model improves
     // on it a few seconds later.
     const nameIt = titleIsAuto(fresh) && (firstMessage || fresh.title === "New thread");
-    if (nameIt) { fresh.title = fallbackTitle(titleText); fresh.titleAuto = true; fresh.titleSource = "auto"; }
+    // A thread whose first turn failed is still named from that first
+    // message, and never from the sentence covey sends to start again.
+    const nameFrom = nameIt ? this.namedBy.get(threadId)?.text ?? titleText : titleText;
+    const derived = fallbackTitle(nameFrom);
+    if (nameIt) { fresh.title = derived; fresh.titleAuto = true; fresh.titleSource = "auto"; this.namedBy.set(threadId, { turnId, text: nameFrom }); }
     const seq = this.putThreadAndEmit(fresh);
-    if (nameIt) void this.autoTitle(threadId, titleText, cwd);
+    if (nameIt) void this.autoTitle(threadId, nameFrom, cwd, derived);
     return seq;
+  }
+
+  /**
+   * The end of a turn, for the title. A turn that named the thread and then
+   * failed gives the title back, so the thread reads "New thread" and the next
+   * turn names it again. Call it before the emit, on the thread that goes out.
+   *
+   * A turn the usage limit refused is not a failure here: covey holds it and
+   * sends it again at the reset, maybe hours later, and maybe after a daemon
+   * restart that forgets `namedBy`. The thread keeps the name from the
+   * reader's message, which is not the refusal (the title query refuses an
+   * error), so the restart sentence never names it.
+   */
+  private settleTitle(t: Thread, turnId: string | undefined, failed: boolean) {
+    const named = this.namedBy.get(t.id);
+    if (!named || named.turnId !== turnId) return;
+    if (!failed) { this.namedBy.delete(t.id); return; }
+    // The text stays in `namedBy`, so the next turn names the thread from it.
+    named.turnId = "";
+    this.titling.get(t.id)?.abort();
+    if (titleIsAuto(t)) t.title = "New thread";
   }
 
   /**
@@ -3798,21 +3831,22 @@ export class Engine {
    * Runs beside the turn: the thread already shows the derived title, so a
    * slow or failed query costs nothing but the improvement.
    */
-  private async autoTitle(threadId: string, text: string, cwd: string) {
-    if (this.titling.has(threadId)) return;
+  private async autoTitle(threadId: string, text: string, cwd: string, derived: string) {
+    this.titling.get(threadId)?.abort();
     const abort = new AbortController();
     this.titling.set(threadId, abort);
     try {
       const title = await generateTitle(text, cwd, abort);
       const t = this.db.getThread(threadId);
-      // The user may have renamed the thread while the model was thinking.
-      if (!title || !t || !titleIsAuto(t)) return;
+      // The user may have renamed the thread while the model was thinking,
+      // and a turn that failed has given the title back (`settleTitle`).
+      if (!title || !t || !titleIsAuto(t) || t.title !== derived) return;
       t.title = title;
       this.putThreadAndEmit(t);
     } catch {
       /* the derived title stands */
     } finally {
-      this.titling.delete(threadId);
+      if (this.titling.get(threadId) === abort) this.titling.delete(threadId);
     }
   }
 
@@ -4094,6 +4128,7 @@ export class Engine {
     // A title query in flight reads the message of a conversation that has
     // gone, and on an auto-titled thread it would land on the empty one.
     this.titling.get(t.id)?.abort();
+    this.namedBy.delete(t.id);
     this.emitThread(t.id, { kind: "thread.cleared" });
     return this.mutateThread(t.id, (x) => {
       x.sessionId = randomUUID();
@@ -5360,7 +5395,7 @@ export class Engine {
     t.status = status;
     t.lastError = error ?? null;
     const wasRunning = t.latestTurn?.state === "running";
-    if (status === "error" && wasRunning) { t.latestTurn!.state = "error"; t.latestTurn!.completedAt = new Date().toISOString(); }
+    if (status === "error" && wasRunning) { t.latestTurn!.state = "error"; t.latestTurn!.completedAt = new Date().toISOString(); this.settleTitle(t, t.latestTurn!.turnId, !this.isLimitRefusal(threadId, error)); }
     // Before the emit: the record has to ride on the frame that carries
     // the failed turn, or the clients ring a bell for a thread covey is
     // already coming back to. `wasRunning`, because what covey holds is
@@ -5399,6 +5434,7 @@ export class Engine {
       t.latestTurn.state = info.isError ? "error" : "completed";
       t.latestTurn.completedAt = new Date().toISOString();
     }
+    this.settleTitle(t, t.latestTurn?.turnId, info.isError && !this.isLimitRefusal(threadId, info.result));
     if (t.latestTurn) {
       // These are this turn's own figures, not the session's running total.
       // An agent that reports no usage leaves the turn without figures, so a

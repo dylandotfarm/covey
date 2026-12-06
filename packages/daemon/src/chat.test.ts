@@ -24,7 +24,7 @@ import { Updater } from "./update.js";
 import { ClaudeUpdater } from "./claudeUpdate.js";
 import { AppBuilder } from "./appBuild.js";
 import { COVEY_CHAT_PREAMBLE, COVEY_LOCAL_PREAMBLE, preambleFor } from "./plugin.js";
-import { describeDestructive } from "./chat.js";
+import { CHAT_READ_COMMANDS, describeDestructive } from "./chat.js";
 import type { DaemonConfig } from "./config.js";
 
 /** What an rpc that failed rejects with: the daemon's code and its sentence. */
@@ -363,4 +363,14 @@ test("an approval the daemon asked before a restart expires, with nothing behind
   const ask = again.threadSnapshot(chat.threadId).items.find((x) => x.kind === "approval") as ApprovalItem;
   assert.equal(ask.status, "expired");
   assert.equal(s.db.getThread(chat.threadId)!.pendingApprovals, 0);
+});
+
+test("the chat's preamble names the commands that run with no approval (#320)", () => {
+  for (const c of CHAT_READ_COMMANDS) {
+    if (c === "covey help") continue;
+    const stem = c.replace(/:\*$/, "").replace(/ (--all|--fleet|read|files)\b.*$/, "");
+    assert.ok(COVEY_CHAT_PREAMBLE.includes(`\`${stem}\``), `the preamble does not name ${stem}`);
+  }
+  assert.match(COVEY_CHAT_PREAMBLE, /no `covey web` and no `covey url`/);
+  assert.match(COVEY_CHAT_PREAMBLE, /Web server: off/);
 });
