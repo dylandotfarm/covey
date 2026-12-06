@@ -6,6 +6,7 @@ import { liveThreads, byRecency, tallyThreads, permissionModeLabel, projectGroup
 import { threadIsHidden, threadShownStatus } from "@covey/protocol";
 import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
+import { padTo } from "../width.js";
 import { buildLine, buildSkew } from "../build.js";
 import { fitHint } from "../titleBar.js";
 import { projectKeyForms } from "../summaryKeys.js";
@@ -122,7 +123,7 @@ function ProjectSummary({ state, pool, archived, width, height, tick }: { state:
 function PoolLine({ state, x, tally, width }: { state: AppState; x: PoolMember; tally: ThreadTally; width: number }) {
   const m = state.machines.get(x.machine);
   if (!m) return null;
-  const name = machineLabel(state, x.machine).padEnd(12);
+  const name = padTo(machineLabel(state, x.machine), 12);
   const count = (tally.total ? `${tally.total} thread${tally.total === 1 ? "" : "s"}` : "no threads").padEnd(12);
   const busy = (tally.running ? `${tally.running} running  ` : "") + (tally.waiting ? `${tally.waiting} waiting` : "");
   const busyW = busy ? 18 : 0;
@@ -159,7 +160,7 @@ function MachinesSummary({ state, fleet, height }: { state: AppState; fleet?: st
       <Box height={1} />
       {shown.map((k) => {
         const m = state.machines.get(k)!;
-        const name = machineLabel(state, k).padEnd(12);
+        const name = padTo(machineLabel(state, k), 12);
         const meta = m.conn === "connected" ? [m.info?.os ?? "", m.info?.daemonVersion ? `daemon ${m.info.daemonVersion}` : ""].filter(Boolean).join("  ·  ") : m.conn === "offline" ? (m.error ?? "offline") : m.conn;
         return (
           <Text key={k} wrap="truncate">
@@ -278,7 +279,7 @@ function ThreadLine({ t, width, tick }: { t: Thread; width: number; tick: number
   return (
     <Text wrap="truncate">
       <Text color={statusColor(st, tick % 2 === 0)}>{st === "idle" ? (t.pinnedAt ? "⋆ " : "· ") : "● "}</Text>
-      <Text color={T.text}>{truncate(t.title, titleW).padEnd(titleW)}</Text>
+      <Text color={T.text}>{padTo(truncate(t.title, titleW), titleW)}</Text>
       <Text color={st === "error" ? T.danger : st === "waiting" ? T.awaiting : T.subtle}>{label.padEnd(STATUS_W)}</Text>
       <Text>{" ".repeat(Math.max(0, DIFF_W - diff.length))}</Text>
       {diff && <Text><Text color={T.success}>+{d!.additions}</Text><Text color={T.danger}> −{d!.deletions}</Text></Text>}
@@ -296,7 +297,7 @@ function ProjectLine({ m, p, width, showHidden }: { m: MachineState; p: Project;
   return (
     <Text wrap="truncate">
       <Text color={tally.waiting ? T.awaiting : tally.running ? T.working : T.subtle}>{tally.waiting || tally.running ? "● " : "· "}</Text>
-      <Text color={T.text}>{truncate(p.title, titleW).padEnd(titleW)}</Text>
+      <Text color={T.text}>{padTo(truncate(p.title, titleW), titleW)}</Text>
       <Text color={T.subtle}>{count}</Text>
       <Text color={tally.waiting ? T.awaiting : T.working}>{busy.padEnd(18)}</Text>
       {rest > 12 && <Text color={T.faint}>{truncate(p.workspaceRoot, rest)}</Text>}

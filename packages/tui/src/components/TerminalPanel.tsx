@@ -4,6 +4,7 @@ import type { AppState, Selection } from "../store.js";
 import { type Line } from "../lines.js";
 import { applySelection } from "./Transcript.js";
 import { exitLabel, promptLead, shellPrompt } from "../shell.js";
+import { clusterAt } from "../editor.js";
 import { T } from "../theme.js";
 
 /**
@@ -30,8 +31,9 @@ export function TerminalPanel({ view, width, height, lines, selection }: { view:
   // the character it is before rather than between two of them. At the end of
   // the line there is no character, so it is painted on a space.
   const before = view.draft.slice(0, view.caret);
-  const at = view.draft.slice(view.caret, view.caret + 1) || " ";
-  const after = view.draft.slice(view.caret + 1);
+  const cell = clusterAt(view.draft, view.caret);
+  const at = cell || " ";
+  const after = view.draft.slice(view.caret + cell.length);
   return (
     /* `100%`, not `width`: see the root box in `app/view.tsx`. */
     <Box flexDirection="column" width="100%" height={height} paddingX={1}>

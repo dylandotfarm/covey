@@ -5,6 +5,7 @@ import { DEFAULT_FLEET } from "@covey/client";
 import type { SidebarCell } from "../sidebar.js";
 import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
+import { padTo } from "../width.js";
 import { hyperlinksEnabled, osc8, webUrl } from "../links.js";
 import { runMemberStateLabel, runState, tallyRun, threadOnLimit, threadOnTimer, threadReviewing, threadShownStatus, type Thread } from "@covey/protocol";
 import { buildSkew } from "../build.js";
@@ -474,7 +475,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       return (
         <Box paddingLeft={indent} paddingRight={1} height={1} backgroundColor={bg}>
           <Text color={tint}>{mem.state === "working" ? "●" : mem.state === "blocked" ? "◼" : mem.state === "merged" ? "✓" : mem.state === "withdrawn" ? "–" : "·"}</Text>
-          <Text color={mem.state === "withdrawn" ? T.faint : T.muted}> {truncate(`${mem.task.key} ${mem.task.title}`, titleW).padEnd(titleW)}</Text>
+          <Text color={mem.state === "withdrawn" ? T.faint : T.muted}> {padTo(truncate(`${mem.task.key} ${mem.task.title}`, titleW), titleW)}</Text>
           <Text color={tint}>{shownRight ? ` ${shownRight}` : ""}</Text>
         </Box>
       );
@@ -521,7 +522,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       // and on a terminal that knows OSC 8 it is one (#108). The link wraps
       // the number only, after the cut, so the row keeps its one line.
       const title = t.issue ? `#${t.issue.number} ${t.title}` : t.title;
-      const shown = truncate(title, titleW).padEnd(titleW);
+      const shown = padTo(truncate(title, titleW), titleW);
       const ref = t.issue ? `#${t.issue.number}` : "";
       const linked = ref && t.issue?.url && webUrl(t.issue.url) && HYPERLINKS && shown.startsWith(ref) ? osc8(t.issue.url, ref) + shown.slice(ref.length) : shown;
       return (
