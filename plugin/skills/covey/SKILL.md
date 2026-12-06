@@ -699,6 +699,14 @@ The rules:
   <id>` of a thread of that project. A project's own approved preset replaces the built-in
   GitHub one; an unapproved or changed one is refused by name and is never replaced in
   silence.
+- **A forge preset gives the links of `#N` and `!N`** (`"links"` in the `"forge"` key).
+  `issue` is the address of `#N`, and `change` is the address of `!N`. Write `{n}` where
+  the number goes, and `{host}` and `{path}` for the project's repository: for GitLab,
+  `"links": {"issue": "https://{host}/{path}/-/issues/{n}", "change":
+  "https://{host}/{path}/-/merge_requests/{n}"}`. An address with a literal host links
+  only a project on that host. Leave a key out and that token stays text: the local forge
+  gives no links, so `#N` there opens nothing. Every client reads the links of the
+  approved preset only.
 - **Rules are part of an extension.** A `"rules"` list in `covey-extension.json` (or a `rules.json`)
   says what covey does when an event happens: `{"id": "mail", "on": "pr.merged", "do": [{"run":
   ["./mail.sh"], "timeout": "30s"}]}`. A project's own extension takes the project's rules; a

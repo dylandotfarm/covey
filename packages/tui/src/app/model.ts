@@ -18,8 +18,9 @@ import { SIDEBAR_W } from "./shared.js";
 import { commandToken, commandMenu, LOCAL_COMMANDS, commandRows } from "../commands.js";
 import { mentionAt, mentionDir, filterEntries, mentionLeaf, entryRows } from "../mentions.js";
 import { type MenuView, menuHeight } from "../composerMenu.js";
-import { fleetOf, liveActions, projectPool, referenceForms } from "@covey/client";
-import { repoUrlOf, httpBaseFor, type LinkContext } from "../links.js";
+import { fleetOf, forgeForms, liveActions, projectPool, referenceForms } from "@covey/client";
+import type { ForgeLinks } from "@covey/protocol";
+import { httpBaseFor, type LinkContext } from "../links.js";
 import { ItemLines, activityLine, diffToLines } from "../lines.js";
 import { themeGeneration } from "../theme.js";
 import { layoutTranscript } from "../components/Transcript.js";
@@ -283,10 +284,7 @@ function useTranscriptLayout(m: M6) {
   // machine is the loopback one; a URL is openable from any machine.
   const viewMachine = state.view?.machine ?? null;
   const viewHome = viewMachine ? (state.machines.get(viewMachine)?.info?.homeDir ?? undefined) : undefined;
-  // A `#N` links to the project's repository on GitHub (#108), which is the
-  // same from every machine.
   const viewProjectId = state.view?.thread?.projectId ?? null;
-  const viewRepoUrl = viewMachine && viewProjectId ? repoUrlOf(state.machines.get(viewMachine)?.projects.get(viewProjectId)?.repositoryIdentity) : undefined;
   // Where the thread's own daemon answers over HTTP, so a file covey is
   // showing opens in a browser (#160). The same host, port and token the
   // client already dials, because the daemon serves both on one listener.
@@ -296,9 +294,12 @@ function useTranscriptLayout(m: M6) {
   const viewFleet = viewMachine ? fleetOf(state.machines.get(viewMachine)?.info?.settings?.fleet, state.machines.get(viewMachine)?.saved.fleet) : "";
   const viewProject = viewMachine && viewProjectId ? state.machines.get(viewMachine)?.projects.get(viewProjectId) : undefined;
   const viewPool = viewProject ? projectPool(viewProject) : null;
-  const viewReferences = useMemo(() => referenceForms(viewExtensions, { fleet: viewFleet, pool: viewPool }), [viewExtensions, viewFleet, viewPool]);
+  // A `#N` and a `!N` link to the addresses the project's forge gives (#282),
+  // and the reference forms of the extensions that reach this thread (#277).
+  const viewLinks = JSON.stringify(viewProject?.links ?? {});
+  const viewReferences = useMemo(() => [...forgeForms(JSON.parse(viewLinks) as ForgeLinks), ...referenceForms(viewExtensions, { fleet: viewFleet, pool: viewPool })], [viewLinks, viewExtensions, viewFleet, viewPool]);
   const viewActions = useMemo(() => liveActions(viewExtensions, { fleet: viewFleet, pool: viewPool }), [viewExtensions, viewFleet, viewPool]);
-  const linkCtx = useMemo<LinkContext>(() => ({ localFiles: !!viewMachine && isLoopbackUrl(viewMachine), homeDir: viewHome, repoUrl: viewRepoUrl, fileBase: viewFileBase, references: viewReferences, actions: viewActions.size ? viewActions : undefined }), [viewMachine, viewHome, viewRepoUrl, viewFileBase, viewReferences, viewActions]);
+  const linkCtx = useMemo<LinkContext>(() => ({ localFiles: !!viewMachine && isLoopbackUrl(viewMachine), homeDir: viewHome, fileBase: viewFileBase, references: viewReferences, actions: viewActions.size ? viewActions : undefined }), [viewMachine, viewHome, viewFileBase, viewReferences, viewActions]);
   // The lines of every item that did not change. A streamed reply replaces one
   // item and leaves the rest alone, so without this the client lays out the
   // whole transcript sixteen times a second to follow a single paragraph.
@@ -344,7 +345,7 @@ function useTranscriptLayout(m: M6) {
   const mediaRows = useMemo(() => [...layout.media.entries()].sort((a, b) => a[0] - b[0]), [layout.media]);
   /** The same list, as the preview walks it with the arrow keys (#165). */
   const mediaRefs = useMemo<MediaRef[]>(() => mediaRows.map(([, ref]) => ref), [mediaRows]);
-  return { viewMachine, viewHome, viewProjectId, viewRepoUrl, viewFileBase, linkCtx, itemLines, themeGen, baseLayout, layout, mediaRows, mediaRefs };
+  return { viewMachine, viewHome, viewProjectId, viewFileBase, linkCtx, itemLines, themeGen, baseLayout, layout, mediaRows, mediaRefs };
 }
 
 type M7 = M6 & ReturnType<typeof useTranscriptLayout>;

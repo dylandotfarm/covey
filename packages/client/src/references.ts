@@ -7,11 +7,38 @@
  *
  * Pure, and it imports no node module: the page and the phone load it too.
  */
-import type { ExtensionScope, ExtensionSummary, ReferenceForm } from "@covey/protocol";
+import type { ExtensionScope, ExtensionSummary, ForgeLinks, ReferenceForm } from "@covey/protocol";
 import { fleetKey } from "./fleets.js";
 
 /** Most digits a reference holds. */
 export const MAX_REFERENCE_DIGITS = 9;
+
+/** Most digits of `#N` and `!N`: five, so a colour such as `#123456` stays text. */
+export const MAX_FORGE_DIGITS = 5;
+
+/**
+ * A form as the finder reads it. An extension's form is a `ReferenceForm`; a
+ * form of the project's forge (#282) also says which of its two links it is,
+ * and takes fewer digits.
+ */
+export interface LinkForm extends ReferenceForm {
+  /** `issue` for `#N` and `change` for `!N`. Absent on an extension's form. */
+  forge?: "issue" | "change";
+  /** Most digits; `MAX_REFERENCE_DIGITS` when absent. */
+  maxDigits?: number;
+}
+
+/**
+ * The forms of a project's forge (#282): `#N` when it gives an issue address,
+ * and `!N` when it gives a change address. None when it gives none, so `#N` in
+ * a project of the local forge stays text and never opens GitHub.
+ */
+export function forgeForms(links: ForgeLinks | undefined): LinkForm[] {
+  const out: LinkForm[] = [];
+  if (links?.issue) out.push({ prefix: "#", then: "digits", url: links.issue, forge: "issue", maxDigits: MAX_FORGE_DIGITS });
+  if (links?.change) out.push({ prefix: "!", then: "digits", url: links.change, forge: "change", maxDigits: MAX_FORGE_DIGITS });
+  return out;
+}
 
 export interface ReferenceHit {
   /** Offsets into the text that was scanned. */
@@ -21,20 +48,24 @@ export interface ReferenceHit {
   text: string;
   /** The address it opens. */
   url: string;
+  /** Set for a hit of the forge's own forms (#282): which link it is, and its number. */
+  forge?: "issue" | "change";
+  number?: number;
 }
 
-/** A character that means a token is the tail of a longer word, a path or an address. */
+/** A character that means a token is the tail of a longer word, a path, an address or an HTML entity such as `&#39;`. */
 function joinsWord(c: string): boolean {
-  return (c >= "0" && c <= "9") || (c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || c === "_" || c === "-" || c === "/" || c === "." || c === "@" || c === "%" || c === "~";
+  return (c >= "0" && c <= "9") || (c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || c === "_" || c === "-" || c === "/" || c === "." || c === "@" || c === "%" || c === "~" || c === "&";
 }
 
 const isDigit = (c: string | undefined) => c !== undefined && c >= "0" && c <= "9";
 
 /** Every reference of `forms` in one piece of text, in order and never overlapping. */
-export function findReferences(text: string, forms: readonly ReferenceForm[]): ReferenceHit[] {
+export function findReferences(text: string, forms: readonly LinkForm[]): ReferenceHit[] {
   const hits: ReferenceHit[] = [];
   for (const form of forms) {
     if (!form.prefix || !form.url.includes("{n}")) continue;
+    const max = form.maxDigits ?? MAX_REFERENCE_DIGITS;
     let from = 0;
     for (;;) {
       const start = text.indexOf(form.prefix, from);
@@ -43,9 +74,9 @@ export function findReferences(text: string, forms: readonly ReferenceForm[]): R
       if (start > 0 && joinsWord(text[start - 1]!)) continue;
       let end = start + form.prefix.length;
       const digitsAt = end;
-      while (end < text.length && isDigit(text[end]) && end - digitsAt <= MAX_REFERENCE_DIGITS) end++;
+      while (end < text.length && isDigit(text[end]) && end - digitsAt <= max) end++;
       const count = end - digitsAt;
-      if (count === 0 || count > MAX_REFERENCE_DIGITS) continue;
+      if (count === 0 || count > max) continue;
       const next = text[end];
       // A letter, a digit or `_` or `-` after it means a longer word. `.` and
       // the like end a sentence and are fine.
@@ -58,7 +89,7 @@ export function findReferences(text: string, forms: readonly ReferenceForm[]): R
       // A cutter ended this line (#276): the digits may be the start of more.
       if (next === "…" || text.startsWith("...", end)) continue;
       const digits = text.slice(digitsAt, end);
-      hits.push({ start, end, text: text.slice(start, end), url: form.url.split("{n}").join(digits) });
+      hits.push({ start, end, text: text.slice(start, end), url: form.url.split("{n}").join(digits), ...(form.forge ? { forge: form.forge, number: Number(digits) } : {}) });
     }
   }
   hits.sort((a, b) => a.start - b.start || b.end - a.end);

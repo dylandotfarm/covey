@@ -42,5 +42,5 @@ function readBuiltin(dir: string, name: ForgeKind, file: string): Preset {
   if (!forge || "error" in forge) throw new Error(`the built-in ${name} extension is broken: ${forge ? forge.error : "it has no forge"}`);
   const verbs: Preset["verbs"] = {};
   for (const [verb, argv] of Object.entries(forge.verbs) as [VerbName, string[]][]) verbs[verb] = argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a));
-  return { name, kind: forge.kind, source: "built-in", verbs, env: {} };
+  return { name, kind: forge.kind, source: "built-in", verbs, env: {}, links: forge.links };
 }

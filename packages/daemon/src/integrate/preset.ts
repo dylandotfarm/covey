@@ -21,6 +21,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ForgeLinks } from "@covey/protocol";
 import type { Forge, ForgeKind, ForgeOptions, ItemKind } from "./forge.js";
 import { UploadRefused } from "./forge.js";
 import { summariseCheck } from "./checks.js";
@@ -43,6 +44,8 @@ export interface Preset {
   verbs: Partial<Record<VerbName, string[]>>;
   /** What every command gets beside the daemon's environment: the secrets the manifest names. */
   env: Record<string, string>;
+  /** The addresses of `#N` and `!N` (#282), as templates; `resolveLinks` puts a project's repository in. A refused preset gives none. */
+  links?: ForgeLinks;
   /** Set when the extension that provides this forge may not run here. Every verb then fails with this sentence. */
   refused?: string;
 }

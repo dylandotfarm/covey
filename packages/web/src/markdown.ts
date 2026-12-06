@@ -3,9 +3,8 @@
  * inline code, bold, and links. The same subset the TUI paints. Everything is
  * escaped first, so a reply cannot put markup on the page.
  */
-import { findActionLinks, findReferences, tableAt, type LiveAction, type Table } from "@covey/client";
-import type { ReferenceForm } from "@covey/protocol";
-import { REF, mediaKind } from "./state.js";
+import { findActionLinks, findReferences, tableAt, type LinkForm, type LiveAction, type Table } from "@covey/client";
+import { mediaKind } from "./state.js";
 
 /**
  * How the page loads a piece of media. The renderer hands in a mapper that
@@ -14,8 +13,12 @@ import { REF, mediaKind } from "./state.js";
  */
 export interface MarkdownOptions {
   media?: (url: string) => string;
-  /** The reference forms of this conversation (#277): `ABC-123` becomes a link. */
-  references?: readonly ReferenceForm[];
+  /**
+   * The forms of this conversation: `#N` and `!N` of the project's forge
+   * (#282), and the reference forms of its extensions (#277), so `ABC-123`
+   * becomes a link. Without a forge form, `#N` stays text.
+   */
+  references?: readonly LinkForm[];
   /** The live actions of this conversation (#277), for the agent's own reply only: `[label](covey:run/<id>)` becomes a link to click. */
   actions?: ReadonlyMap<string, LiveAction>;
 }
@@ -60,9 +63,6 @@ export function inline(s: string, o: MarkdownOptions = {}): string {
     // The sentence's own punctuation may follow the mark, so the test reads past it.
     t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => /(?:…|\.{3,})(?:[.,;:!?]|&quot;|&#39;)*$/.test(url) ? pre + url : `${pre}<a href="${url}" target="_blank" rel="noreferrer">${url}</a>`);
     t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    // A `#N` opens the issue or the pull request in the page (#108). The
-    // renderer catches the click; the anchor carries only the number.
-    t = t.replace(REF, (_, pre, n) => `${pre}<a class="ref" href="#" data-number="${n}">#${n}</a>`);
     if (o.references?.length) t = linkReferences(t, o.references);
     t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => tags[Number(i)]!);
     out += t;
@@ -88,11 +88,15 @@ export function linkActions(t: string, actions: ReadonlyMap<string, LiveAction>)
 }
 
 /**
- * The reference forms of an extension in a piece of html (#277). Only text
- * outside a tag and outside an anchor is read, so a token inside a link's label
- * or address is left alone and no anchor holds another.
+ * The forms of the forge (#282) and of an extension (#277) in a piece of html.
+ * Only text outside a tag and outside an anchor is read, so a token inside a
+ * link's label or address is left alone and no anchor holds another.
+ *
+ * A `#N` of the forge opens the issue or the pull request in the page (#108):
+ * the renderer catches the click, and the anchor carries only the number.
+ * Every other hit is an address.
  */
-export function linkReferences(html: string, forms: readonly ReferenceForm[]): string {
+export function linkReferences(html: string, forms: readonly LinkForm[]): string {
   let depth = 0;
   return html.split(/(<[^>]*>)/).map((piece) => {
     if (piece.startsWith("<")) {
@@ -104,7 +108,9 @@ export function linkReferences(html: string, forms: readonly ReferenceForm[]): s
     let out = "";
     let at = 0;
     for (const r of findReferences(piece, forms)) {
-      out += piece.slice(at, r.start) + `<a class="reference" href="${escapeHtml(r.url)}" target="_blank" rel="noreferrer">${r.text}</a>`;
+      out += piece.slice(at, r.start) + (r.forge === "issue"
+        ? `<a class="ref" href="#" data-number="${r.number}">${r.text}</a>`
+        : `<a class="reference" href="${escapeHtml(r.url)}" target="_blank" rel="noreferrer">${r.text}</a>`);
       at = r.end;
     }
     return out + piece.slice(at);

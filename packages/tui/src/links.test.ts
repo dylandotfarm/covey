@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cutTargets, findTargets, httpBaseFor, hyperlinksEnabled, linkSpans, openCommand, openGesture, osc8, repoUrlOf, safeUri, targetUri, threadFileUri, toolLink, type LinkContext } from "./links.js";
+import { cutTargets, findTargets, httpBaseFor, hyperlinksEnabled, linkSpans, openCommand, openGesture, issueUrl, osc8, safeUri, targetUri, threadFileUri, toolLink, type LinkContext } from "./links.js";
 import { linkAt, markdownToLines, renderItem, wrapSpans, width } from "./lines.js";
 import type { TimelineItem } from "@covey/protocol";
+import { forgeForms } from "@covey/client";
 
 const ESC = "\u001b";
 const local: LinkContext = { localFiles: true, homeDir: "/Users/d" };
@@ -183,23 +184,28 @@ test("linkSpans returns the same array when it finds nothing", () => {
   assert.equal(linkSpans(spans, local), spans, "identity, so React.memo can skip the row");
 });
 
-test("a #N links to the issue route of the project's repository, and stays text without one (#108)", () => {
-  const repo: LinkContext = { ...remote, repoUrl: "https://github.com/o/r" };
+test("a #N links to the address the forge gives, and stays text without one (#108, #282)", () => {
+  const repo: LinkContext = { ...remote, references: forgeForms({ issue: "https://github.com/o/r/issues/{n}" }) };
   assert.deepEqual(findTargets("Took #94 and (#95).", repo).map((h) => [h.uri, h.start, h.end]), [["https://github.com/o/r/issues/94", 5, 8], ["https://github.com/o/r/issues/95", 14, 17]]);
-  assert.deepEqual(findTargets("Took #94.", remote), [], "no repository, no link");
+  assert.deepEqual(findTargets("Took #94.", remote), [], "a forge with no links, such as the local forge: no link");
+  assert.deepEqual(findTargets("Took #94.", { ...remote, references: forgeForms({}) }), [], "no issue address, no link");
   assert.deepEqual(findTargets("colour #123456, item#7, #-1", repo), [], "a hex colour and a suffix are not references");
   assert.deepEqual(findTargets("https://github.com/o/r/pull/12#issuecomment-1", repo).map((h) => h.uri), ["https://github.com/o/r/pull/12#issuecomment-1"], "the fragment of a URL is part of the URL");
   const spans = linkSpans([{ text: "see #12 now" }], repo);
   assert.deepEqual(spans.map((s) => [s.text, s.link ?? null]), [["see ", null], ["#12", "https://github.com/o/r/issues/12"], [" now", null]]);
 });
 
-test("repoUrlOf reads a GitHub identity and nothing else", () => {
-  assert.equal(repoUrlOf("github.com/dylandotfarm/covey"), "https://github.com/dylandotfarm/covey");
-  assert.equal(repoUrlOf("github.com/o/r.git"), "https://github.com/o/r");
-  assert.equal(repoUrlOf("GitHub.com/o/r/"), "https://github.com/o/r");
-  assert.equal(repoUrlOf("gitlab.com/o/r"), undefined);
-  assert.equal(repoUrlOf(null), undefined);
-  assert.equal(repoUrlOf("github.com/o"), undefined);
+test("a !N links to the change address, so a GitLab preset links its merge requests (#282)", () => {
+  const lab: LinkContext = { ...remote, references: forgeForms({ issue: "https://gitlab.com/g/r/-/issues/{n}", change: "https://gitlab.com/g/r/-/merge_requests/{n}" }) };
+  assert.deepEqual(findTargets("Fixes #3 in !12.", lab).map((h) => [h.uri, h.start, h.end]), [["https://gitlab.com/g/r/-/issues/3", 6, 8], ["https://gitlab.com/g/r/-/merge_requests/12", 12, 15]]);
+  assert.deepEqual(findTargets("Done!12 and ![x](y)", lab), [], "a word before the mark, or an image, is not a reference");
+  assert.deepEqual(findTargets("see !12", { ...remote, references: forgeForms({ issue: "https://github.com/o/r/issues/{n}" }) }), [], "GitHub gives no change address, so !N stays text");
+});
+
+test("issueUrl fills the number into the forge's issue address, and gives nothing without one (#282)", () => {
+  assert.equal(issueUrl({ issue: "https://github.com/o/r/issues/{n}" }, 7), "https://github.com/o/r/issues/7");
+  assert.equal(issueUrl({}, 7), undefined);
+  assert.equal(issueUrl(undefined, 7), undefined);
 });
 
 // ---------------------------------------------------------------------------

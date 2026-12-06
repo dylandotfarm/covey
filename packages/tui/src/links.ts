@@ -33,8 +33,8 @@
  * route, so a ctrl+click opens a screenshot made on a machine anywhere in the
  * reader's own browser.
  */
-import { findReferences, type LiveAction } from "@covey/client";
-import type { ReferenceForm } from "@covey/protocol";
+import { findReferences, type LinkForm, type LiveAction } from "@covey/client";
+import type { ForgeLinks } from "@covey/protocol";
 import type { Span } from "./lines.js";
 import { T } from "./theme.js";
 
@@ -47,12 +47,6 @@ export interface LinkContext {
   /** Home directory of the thread's machine, to expand a leading `~`. */
   homeDir?: string;
   /**
-   * The repository on GitHub, `https://github.com/owner/repo`, so that a
-   * `#N` in the transcript links to its issue or pull request (#108).
-   * Absent, a `#N` stays text.
-   */
-  repoUrl?: string;
-  /**
    * Where the thread's own daemon answers over HTTP, as an origin with the
    * token it needs: `http://box:3790` or `…?token=…`. `threadFileUri` builds
    * the link that opens a file covey is showing (#160).
@@ -64,10 +58,12 @@ export interface LinkContext {
    */
   fileBase?: string;
   /**
-   * The reference forms of the approved extensions that reach this thread
-   * (#277), so `ABC-123` links to the address its extension builds.
+   * The forms of the project's forge (#282), so `#N` and `!N` link to the
+   * addresses the forge gives, and then the reference forms of the approved
+   * extensions that reach this thread (#277), so `ABC-123` links to the
+   * address its extension builds. With no forge form, `#N` stays text.
    */
-  references?: ReferenceForm[];
+  references?: LinkForm[];
   /**
    * The actions an agent's reply may offer as a link (#277), by id. Absent
    * for every item but the agent's own reply, so a `covey:run/<id>` anywhere
@@ -113,32 +109,20 @@ export function webUrl(url: string | null | undefined): string | undefined {
   return url && /^https?:\/\//i.test(url) ? url : undefined;
 }
 
-/** The web URL of a project's repository, from its normalised remote, or undefined when it is not on GitHub. */
-export function repoUrlOf(identity: string | null | undefined): string | undefined {
-  if (!identity) return undefined;
-  const m = /^github\.com\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(identity);
-  return m ? `https://github.com/${m[1]}/${m[2]}` : undefined;
+/** The address of issue `n` from the links of a project's forge (#282), or undefined when the forge gives none. */
+export function issueUrl(links: ForgeLinks | undefined, n: number): string | undefined {
+  return links?.issue ? links.issue.split("{n}").join(String(n)) : undefined;
 }
 
 /**
- * The link for `#N`: the issues route, which GitHub answers with the pull
- * request when the number is one. Five digits at most, so a hex colour such
- * as `#123456` stays text.
- */
-export function refUri(hit: string, ctx: LinkContext): string | null {
-  const m = /^#(\d{1,5})$/.exec(hit);
-  return m && ctx.repoUrl ? `${ctx.repoUrl}/issues/${m[1]}` : null;
-}
-
-/**
- * A web URL, an absolute path, or a `#N` reference.
+ * A web URL or an absolute path. A `#N` is a form of the project's forge
+ * (#282), and `findReferences` reads it with the extensions' forms.
  *
  * The URL branch comes first so that the path inside `https://host/a/b` never
- * matches on its own, and the `#issuecomment-1` in one never reads as a
- * reference. The path branch allows a leading `~`; the callers below reject
- * a bare one-segment match such as the `/or` in `and/or`.
+ * matches on its own. The path branch allows a leading `~`; the callers below
+ * reject a bare one-segment match such as the `/or` in `and/or`.
  */
-const TARGET = /https?:\/\/[^\s<>"'`()[\]{}]+|~?(?:\/[A-Za-z0-9._+@%~-]+)+\/?|#\d{1,5}(?![\w-])/g;
+const TARGET = /https?:\/\/[^\s<>"'`()[\]{}]+|~?(?:\/[A-Za-z0-9._+@%~-]+)+\/?/g;
 
 /** Trailing punctuation belongs to the sentence, not to the target. */
 const TRAILING = /[.,;:!?'"`)\]}>]+$/;
@@ -180,8 +164,8 @@ export function findTargets(text: string, ctx: LinkContext): Target[] {
   return ctx.references?.length ? withReferences(text, out, ctx.references) : out;
 }
 
-/** The reference forms of an extension (#277), merged with the targets found: an address or a path that holds one keeps its own link. */
-function withReferences(text: string, targets: Target[], forms: ReferenceForm[]): Target[] {
+/** The forms of the forge (#282) and of an extension (#277), merged with the targets found: an address or a path that holds one keeps its own link. */
+function withReferences(text: string, targets: Target[], forms: LinkForm[]): Target[] {
   const all = [...targets];
   for (const r of findReferences(text, forms)) {
     if (targets.some((t) => r.start < t.end && t.start < r.end)) continue;
@@ -211,7 +195,6 @@ export function cutTargets(shown: string, full: string, ctx: LinkContext): Targe
 /** The URI for one matched piece of text, or null when it is not a target. */
 export function targetUri(hit: string, ctx: LinkContext): string | null {
   if (/^https?:\/\//.test(hit)) return safeUri(hit);
-  if (hit.startsWith("#")) return refUri(hit, ctx);
   if (!ctx.localFiles) return null;
   let path = hit;
   if (path.startsWith("~")) {

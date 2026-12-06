@@ -3,6 +3,9 @@
   "description": "The GitHub forge, through the gh command line: the verbs that covey's loop reads and writes a pull request with.",
   "forge": {
     "kind": "github",
+    "links": {
+      "issue": "https://github.com/{path}/issues/{n}"
+    },
     "verbs": {
       "pullRequest": ["node", "./forge/github.mjs", "pullRequest"],
       "pullRequestByNumber": ["node", "./forge/github.mjs", "pullRequestByNumber"],

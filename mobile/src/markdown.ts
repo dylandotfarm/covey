@@ -18,9 +18,8 @@
  * is the one thing this file gets for free that `markdownToHtml` has to work
  * for.
  */
-import { findActionLinks, findReferences, tableAt, type Table } from "@covey/client";
-import type { ReferenceForm } from "@covey/protocol";
-import { REF, mediaKind } from "@covey/web";
+import { findActionLinks, findReferences, tableAt, type LinkForm, type Table } from "@covey/client";
+import { mediaKind } from "@covey/web";
 
 /** A run of text inside a paragraph, a heading, a list item or a cell. */
 export type Span =
@@ -31,7 +30,7 @@ export type Span =
   | { kind: "link"; spans: Span[]; url: string }
   /** An action a reply offers (#277). It is live only for an id the caller named, and a tap asks first. */
   | { kind: "action"; spans: Span[]; id: string }
-  /** `#12`, which opens the issue or the pull request (#108). */
+  /** `#12` of the project's forge (#282), which opens the issue or the pull request on this device (#108). */
   | { kind: "ref"; text: string; number: number }
   | { kind: "image"; url: string; alt: string };
 
@@ -70,7 +69,7 @@ const SRC = /^https?:\/\/[^\s<>"']+$/;
  * leaving the content in place for the patterns after it. `treeOf` turns the
  * markers into spans at the end.
  */
-export function inlineSpans(src: string, references: readonly ReferenceForm[] = [], actions: ActionIds = NO_ACTIONS): Span[] {
+export function inlineSpans(src: string, references: readonly LinkForm[] = [], actions: ActionIds = NO_ACTIONS): Span[] {
   const out: Span[] = [];
   for (const part of src.split(/(`[^`]*`)/)) {
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
@@ -83,11 +82,12 @@ export function inlineSpans(src: string, references: readonly ReferenceForm[] = 
 }
 
 /**
- * The reference forms of an extension in a run of spans (#277), the page's
- * `linkReferences` over the same tree: plain text and bold text are read, and
- * a link, a code span and an image are left alone.
+ * The forms of the forge (#282) and of an extension (#277) in a run of spans,
+ * the page's `linkReferences` over the same tree: plain text and bold text are
+ * read, and a link, a code span and an image are left alone. A `#N` of the
+ * forge opens the item on this device, and every other hit is an address.
  */
-function withReferences(spans: Span[], forms: readonly ReferenceForm[]): Span[] {
+function withReferences(spans: Span[], forms: readonly LinkForm[]): Span[] {
   const out: Span[] = [];
   for (const sp of spans) {
     if (sp.kind === "bold") { out.push({ ...sp, spans: withReferences(sp.spans, forms) }); continue; }
@@ -95,7 +95,7 @@ function withReferences(spans: Span[], forms: readonly ReferenceForm[]): Span[] 
     let at = 0;
     for (const r of findReferences(sp.text, forms)) {
       if (r.start > at) out.push({ kind: "text", text: sp.text.slice(at, r.start) });
-      out.push({ kind: "link", url: r.url, spans: [{ kind: "text", text: r.text }] });
+      out.push(r.forge === "issue" ? { kind: "ref", text: r.text, number: r.number! } : { kind: "link", url: r.url, spans: [{ kind: "text", text: r.text }] });
       at = r.end;
     }
     if (at === 0) out.push(sp);
@@ -113,7 +113,6 @@ const CLOSE = "\u0003";
 /** What a marker stands for, before the text inside it is known. */
 type Mark =
   | { kind: "code"; text: string }
-  | { kind: "ref"; text: string; number: number }
   | { kind: "image"; url: string; alt: string }
   | { kind: "bold" }
   | { kind: "link"; url: string }
@@ -148,8 +147,6 @@ function spansOf(part: string, actions: ActionIds): Span[] {
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_m, pre: string, url: string) =>
     /(?:…|\.{3,})[.,;:!?'"]*$/.test(url) ? pre + url : `${pre}${wrap({ kind: "link", url }, url)}`);
   s = s.replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => wrap({ kind: "bold" }, inner));
-  s = s.replace(new RegExp(REF.source, REF.flags), (_m, pre: string, n: string) =>
-    `${pre}${self({ kind: "ref", text: `#${n}`, number: Number(n) })}`);
 
   return treeOf(s, marks);
 }
@@ -237,7 +234,7 @@ function merge(spans: Span[]): Span[] {
  * every structural decision: a fence before a table, a table before a heading,
  * a heading before a list, and a bare media URL only after all of them.
  */
-export function markdownBlocks(text: string, references: readonly ReferenceForm[] = [], actions: ActionIds = NO_ACTIONS): Block[] {
+export function markdownBlocks(text: string, references: readonly LinkForm[] = [], actions: ActionIds = NO_ACTIONS): Block[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const out: Block[] = [];
   let para: string[] = [];
