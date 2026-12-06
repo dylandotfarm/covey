@@ -22,7 +22,21 @@ export const ACTION_NAMES: readonly ActionName[] = ["turn", "note", "archive", "
  * and its arguments are a list, and covey never joins them into a string for
  * a shell. An argument that starts `./` names a file of the extension.
  */
-export interface RunAction { run: string[]; timeoutMs?: number }
+export interface RunAction {
+  run: string[];
+  timeoutMs?: number;
+  /**
+   * A run that may take its event out of the batch (#313). The batch waits
+   * for it, it runs before every other action, and its last line of output
+   * says whether it handled the event. A handled event takes no more actions.
+   */
+  handles?: boolean;
+  /**
+   * A `handles` run that works in the thread's worktree. Covey starts it only
+   * on an idle thread, holds the thread while it runs, and does the push.
+   */
+  worktree?: boolean;
+}
 
 /**
  * The `newThread` action (#248, step 5): a thread in a named project, with
@@ -155,6 +169,21 @@ export function phaseOf(action: ActionName | "run" | "newThread" | "refresh"): 0
 }
 
 /**
+ * Where a planned act runs: a `handles` run first of all, because it may take
+ * events out of the batch (#313); then `merge`, which decides; then the rest.
+ * The first two are the phase before the settle step.
+ */
+export function rankOf(p: Pick<PlannedAction, "action" | "run">): 0 | 1 | 2 {
+  if (p.action === "run" && p.run?.handles) return 0;
+  return p.action === "merge" ? 1 : 2;
+}
+
+/** The phase of a planned act: 0 before the settle step, 1 after it. */
+export function planPhase(p: Pick<PlannedAction, "action" | "run">): 0 | 1 {
+  return rankOf(p) === 2 ? 1 : 0;
+}
+
+/**
  * The actions a batch calls for, in the order they run: decisions first, then
  * the table's order. `ran` holds the `rule/action` pairs that already ran, so
  * the plan can be made again after an action adds events to the batch.
@@ -173,7 +202,7 @@ export function planBatch(rules: readonly Rule[], batch: readonly JournalEvent[]
       const p: PlannedAction = typeof act === "string"
         ? { rule: h.rule.id, action: act, key, keys: [key], label: act, events: h.events }
         : isRun(act)
-          ? { rule: h.rule.id, action: "run", key, keys: [key], label: `run ${act.run.join(" ")}`, events: h.events, run: act, ...from }
+          ? { rule: h.rule.id, action: "run", key, keys: [key], label: `run ${act.run.join(" ")}${act.handles ? ` (handles${act.worktree ? ", in the worktree" : ""})` : ""}`, events: h.events, run: act, ...from }
           : isRefresh(act)
             ? { rule: h.rule.id, action: "refresh", key, keys: [key], label: `refresh ${act.refresh}`, events: h.events, refresh: act.refresh, ...from }
             : { rule: h.rule.id, action: "newThread", key, keys: [key], label: `newThread ${act.newThread.project}`, events: h.events, newThread: act.newThread, ...from };
@@ -185,7 +214,7 @@ export function planBatch(rules: readonly Rule[], batch: readonly JournalEvent[]
     });
   }
   // `sort` is stable, so the table's order holds inside a phase.
-  return planned.sort((a, b) => phaseOf(a.action) - phaseOf(b.action));
+  return planned.sort((a, b) => rankOf(a) - rankOf(b));
 }
 
 /** The name a planned act is journaled under and remembered by: a run has an index, because a rule may hold several. */

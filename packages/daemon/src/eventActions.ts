@@ -38,6 +38,8 @@ export interface Shared {
   archive?: (ev: CoveyEvent) => string | null;
   merge?: (call: ActionCall<Shared | undefined>) => Promise<ActionOutcome>;
   review?: (call: ActionCall<Shared | undefined>) => Promise<ActionOutcome>;
+  /** A line a `handles` run gave for the agent (#313), put under the heading of the batch's turn. */
+  lead?: (text: string) => void;
 }
 
 /** What the engine lends the actions. Each one is an act covey already had. */

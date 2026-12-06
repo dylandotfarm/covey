@@ -107,7 +107,7 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
     return { host: h, opened };
   };
   const engine = new Engine(db, machine, {
-    log,
+    log, port: config.port,
     // Which models this machine offers. Read from the Claude Code installed
     // here, so a machine on a newer Claude Code offers newer models without a
     // covey release, and a fleet where the installs differ says so per machine.

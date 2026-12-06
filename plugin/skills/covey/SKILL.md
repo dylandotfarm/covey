@@ -763,6 +763,25 @@ The rules:
   refused by name. Prove a rule with `covey rule test event.json` before you ask the reader to
   approve it; nothing runs until a person approves the hash, and a changed file suspends it.
   A command that fails changes no decision of covey: the thread gets a note that names the rule.
+- **A rule can handle its event** (`"handles": true` on a `run` action). Covey then waits for
+  the command, runs it before every other action of the batch, and reads the last line it
+  prints: `{"handled": true, "note": "…"}` or `{"handled": false, "note": "…", "turn": "…"}`.
+  A handled event takes no more actions, so covey sends no turn for it. Covey always writes a
+  note for a handled event, the command's `note` or a sentence of its own. `turn` is one line
+  for the agent under the heading of its turn, when the event was not handled. Any other
+  output, and any failure, is "not handled", and the batch goes on as before. The time limit
+  is 30s by default and 5m at most. **A decision subtracts and never adds**: a command can
+  stop a turn or a merge for its event, and it can never make covey merge a pull request.
+- **`"worktree": true` runs a `handles` command in the thread's worktree.** Covey starts it
+  only on an idle thread, and holds the thread while it runs: a message for the thread waits
+  as it waits behind a turn. The command gets `COVEY_THREAD_ID`, `COVEY_WORKTREE`,
+  `COVEY_BRANCH`, `COVEY_BASE` and `COVEY_PORT`, and git asks for no password. It may run
+  local git (`fetch`, `merge-tree`, `merge`, `diff`). **Covey does the push, not the
+  command:** print `"push": true`, and covey pushes `HEAD` to the thread's own branch and to
+  no other ref. Covey refuses when the branch is the base or the worktree is on another
+  branch. A push that fails undoes the command's commits with `git reset --keep`, and the
+  event is not handled. Never run `git push` or `gh pr merge` from a command: covey cannot
+  stop a command that does, because the command is the reader's own code.
 - **A source is a command that prints events** (`"sources": [{"id": "files", "run":
   ["./sources/files.sh", "/some/folder"], "every": "1m"}]` in the manifest). It prints a JSON
   array and covey checks every event: `{"kind": "new", "key": "a.txt", "links": [...], "data":

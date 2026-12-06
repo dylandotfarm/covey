@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CoveyEventKind, EventActionRecord, EventDataMap, EventLink, JournalEvent as CoveyEvent } from "@covey/protocol";
 import type { Db } from "./db.js";
-import { planBatch, type ActionName, type PlannedAction, type Rule } from "./rules.js";
+import { planBatch, planPhase, type ActionName, type PlannedAction, type Rule } from "./rules.js";
 
 /** The name an action handler is found by: the built-in actions, `run` and `newThread`. */
 export type HandlerName = ActionName | "run" | "newThread" | "refresh";
@@ -76,6 +76,11 @@ export interface ActionOutcome {
   state: "done" | "skipped" | "failed";
   detail?: string;
   emit?: EventDraft[];
+  /**
+   * The ids of the events this action handled (#313): a `handles` run said so.
+   * Every later action of the batch leaves them out.
+   */
+  handled?: string[];
 }
 
 export interface ActionCall<S> {
@@ -137,6 +142,12 @@ export interface EmitOptions<S> {
    * hand, and may add events — the budget is one.
    */
   settle?: (batch: CoveyEvent[], shared: S) => EventDraft[] | void;
+  /**
+   * Told when an action handles events of the batch (#313), before the next
+   * action runs. A decider that holds facts beside the events (the poll's
+   * findings) takes the handled ones out of those facts here.
+   */
+  onHandled?: (events: CoveyEvent[], batch: CoveyEvent[]) => void;
 }
 
 /** The state of one `emit`. */
@@ -149,6 +160,11 @@ interface Run<S> {
   shared: S;
   /** The background actions of this batch, one after another. */
   tail: Promise<void> | null;
+  /** The events a `handles` run handled, and the rule that did (#313). */
+  handled: Map<string, string>;
+  /** `<key>/<event>`: the skips the journal already holds for a handled event. */
+  skipped: Set<string>;
+  onHandled?: (events: CoveyEvent[], batch: CoveyEvent[]) => void;
 }
 
 export class EventBus<S = undefined> {
@@ -176,7 +192,7 @@ export class EventBus<S = undefined> {
    * synchronous before this step (`armUsageLimit`) must stay so.
    */
   emit(drafts: (EventDraft | SourceDraft)[], opts: EmitOptions<S> = {}): Promise<CoveyEvent[]> {
-    const c: Run<S> = { batchId: randomUUID(), batch: [], records: new Map(), ran: new Set(), stopped: new Set(), shared: opts.shared as S, tail: null };
+    const c: Run<S> = { batchId: randomUUID(), batch: [], records: new Map(), ran: new Set(), stopped: new Set(), shared: opts.shared as S, tail: null, handled: new Map(), skipped: new Set(), onHandled: opts.onHandled };
     this.journal(drafts, c);
     if (c.batch.length === 0) return Promise.resolve(c.batch);
     const finish = () => { this.prune(false); return c.batch; };
@@ -209,6 +225,7 @@ export class EventBus<S = undefined> {
       for (const k of next.keys) c.ran.add(k);
       const out = this.run(next, c);
       const added = (o: ActionOutcome) => {
+        if (o.handled?.length) this.markHandled(c, next, o.handled);
         if (o.emit?.length) this.journal(o.emit.map((d) => ({ ...d, cause: d.cause ?? next.events[0]!.id })), c);
       };
       if (out instanceof Promise) return out.then((o) => { added(o); return this.drive(c, phase); });
@@ -220,12 +237,37 @@ export class EventBus<S = undefined> {
   private nextAction(c: Run<S>, phase: 0 | 1): PlannedAction | null {
     const plan = planBatch(this.o.rules(c.batch[0]!.thread, c.batch[0]!), c.batch, c.ran);
     for (const p of plan) {
-      const live = p.events.filter((e) => !this.tooDeep(e, c.stopped, p));
+      if (planPhase(p) !== phase) continue;
+      const live = p.events.filter((e) => !this.tooDeep(e, c.stopped, p) && !this.skipHandled(c, p, e));
       if (live.length === 0) { for (const k of p.keys) c.ran.add(k); continue; }
-      if ((p.action === "merge" ? 0 : 1) !== phase) continue;
       return { ...p, events: live };
     }
     return null;
+  }
+
+  /** Record the events a `handles` run handled, and tell the decider. */
+  private markHandled(c: Run<S>, by: PlannedAction, ids: string[]): void {
+    const events = c.batch.filter((e) => ids.includes(e.id) && !c.handled.has(e.id));
+    for (const e of events) c.handled.set(e.id, by.rule);
+    if (events.length) c.onHandled?.(events, c.batch);
+  }
+
+  /**
+   * True when a `handles` run handled this event. The journal row of the
+   * event then says, once for each action, that the action left it out.
+   */
+  private skipHandled(c: Run<S>, p: PlannedAction, e: CoveyEvent): boolean {
+    const by = c.handled.get(e.id);
+    if (!by) return false;
+    const mark = `${p.key}/${e.id}`;
+    if (!c.skipped.has(mark)) {
+      c.skipped.add(mark);
+      const list = c.records.get(e.id) ?? [];
+      list.push({ rule: p.rule, action: p.label, state: "skipped", detail: `handled by ${by}`, at: new Date(this.o.now()).toISOString() });
+      c.records.set(e.id, list);
+      this.o.db.setEventActions(e.id, list);
+    }
+    return true;
   }
 
   private tooDeep(e: CoveyEvent, stopped: Set<string>, p: PlannedAction): boolean {
@@ -299,7 +341,8 @@ export class EventBus<S = undefined> {
     };
     const scope = { cause: p.events[0]!.id, active: true };
     const call = () => running.run(scope, () => handler({ rule: p.rule, action: p.action, planned: p, events: p.events, batch: c.batch, shared: c.shared }));
-    if (this.o.background?.includes(p.action)) {
+    // A `handles` run is waited for: what it says decides the rest of the batch (#313).
+    if (this.o.background?.includes(p.action) && !p.run?.handles) {
       this.later(c, async () => {
         try { settle(await call()); } catch (e) { fail(e); } finally { scope.active = false; }
       });
