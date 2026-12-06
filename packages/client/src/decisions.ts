@@ -27,7 +27,7 @@ export const DECISION_HOSTS: { id: DecisionProvider; label: string; hint: string
   { id: "anthropic", label: "Anthropic-compatible chat", hint: "POST /v1/messages, asked the same questions", baseUrl: "https://api.anthropic.com", model: "" },
 ];
 
-export type DecisionRowId = "provider" | "baseUrl" | "model" | "secret" | "key" | "threshold" | "behind" | "reviewPass";
+export type DecisionRowId = "provider" | "baseUrl" | "model" | "secret" | "key" | "threshold";
 
 export interface DecisionRow {
   id: DecisionRowId;
@@ -49,7 +49,6 @@ export function decisionMissing(d: DecisionSettings | null | undefined, keySet: 
 }
 
 export function decisionRows(d: DecisionSettings | null | undefined, keySet: boolean | undefined): DecisionRow[] {
-  const missing = decisionMissing(d, keySet);
   return [
     { id: "provider", label: "API", value: decisionProviderLabel(d?.provider), hint: "which API shape the model speaks" },
     { id: "baseUrl", label: "Base URL", value: d?.baseUrl || "not set", hint: "without the path" },
@@ -57,19 +56,7 @@ export function decisionRows(d: DecisionSettings | null | undefined, keySet: boo
     { id: "secret", label: "Key name", value: d?.secret || DEFAULT_DECISION_SECRET, hint: "the machine secret that holds the key" },
     { id: "key", label: "Key", value: keySet === true ? "set" : keySet === false ? "not set" : "unknown", hint: "kept on this machine only" },
     { id: "threshold", label: "Act when sure to at least", value: thresholdLabel(decisionThreshold(d)), hint: "the probability of the model's answer; below it, the thread gets a turn" },
-    { id: "behind", label: "Merge the base when behind", value: d?.behind ? "on" : "off", hint: d?.behind ? "the daemon does it; a note says so" : missing ?? "a branch that is behind gets a turn" },
-    { id: "reviewPass", label: "Skip a review pass with no new diff", value: d?.reviewPass ? "on" : "off", hint: d?.reviewPass ? "a note says so" : missing ?? "every push wakes the reviewer" },
   ];
-}
-
-/** The switches, in the order of the rows. Each is one decision. */
-export const DECISION_SWITCHES = ["behind", "reviewPass"] as const;
-export type DecisionSwitch = (typeof DECISION_SWITCHES)[number];
-
-/** The one line a client says after a switch is turned on. */
-export function decisionOnNote(name: string, which: DecisionSwitch = "behind"): string {
-  if (which === "reviewPass") return `${name}: when the author pushes and the diff of the pull request is the same, the reviewer is not woken. A push that changes the diff always wakes it.`;
-  return `${name}: when a branch is behind and the merge is clean, the daemon merges the base and pushes the branch. It never merges a pull request.`;
 }
 
 /** A threshold as a row says it: `0.70 (the default)`. */

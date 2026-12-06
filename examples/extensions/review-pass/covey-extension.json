@@ -1,0 +1,12 @@
+{
+  "name": "review-pass",
+  "description": "A sample rule: when the author pushes and the diff of the pull request is the same byte for byte, ask the decision model, and when it agrees, do not wake the reviewer.",
+  "rules": [
+    {
+      "id": "review.unchanged",
+      "on": "pr.pushed",
+      "match": { "role": "reviewer" },
+      "do": [{ "run": ["node", "./review-pass.mjs"], "handles": true, "worktree": true, "timeout": "2m" }]
+    }
+  ]
+}

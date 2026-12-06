@@ -55,8 +55,6 @@ import { buildQueue } from "./integrate/queue.js";
 import { findingFor } from "./integrate/audit.js";
 import { mergeMember } from "./integrate/merge.js";
 import { unwrapMarkdown } from "./integrate/reflow.js";
-import { attemptBehind } from "./behind.js";
-import { attemptReviewPass } from "./reviewPass.js";
 import { askOrWhy, decisionReady, decisionRequestError, readAnswer, type Question } from "./decide.js";
 import { DEFAULT_REVIEWS, MAX_REVIEWS, POSTED_KEPT, describeDropped, firstLine, reconcileReview, reviewBrief, reviewGate, tagComment, type ReviewVerdict } from "./integrate/review.js";
 import { news, emptyCursor, describeNews, describeArchive, type NewsContext, asksForWork, endsWatch, splitForBudget, mergeReadiness, noChecksSettled, pollDelayMs, WATCH_MAX_MS, DEFAULT_MAX_ROUNDS, type WatchEvent } from "./integrate/news.js";
@@ -3362,99 +3360,6 @@ export class Engine {
   }
 
   /**
-   * The first decision of #206. A `behind` verdict with a clean merge is three
-   * git commands, so when the machine has a decision model and the switch is on
-   * the daemon runs them itself and takes the event out of the batch. Every
-   * other outcome leaves the batch alone, and the turn goes as it always did.
-   *
-   * Once the switch is on and the batch holds a `behind` verdict, every
-   * outcome leaves a trace: a note to the reader, a log line, and the return
-   * value, which `deliverPoll` puts at the head of the turn. The agent reads
-   * no note, so without that line it told the reader no decision ran (#304).
-   */
-  private async decideBehind(fresh: Thread, role: WatchRole, base: string, events: WatchEvent[]): Promise<string | null> {
-    const cfg = this.machine.settings.decisions;
-    if (role !== "author" || !cfg?.behind) return null;
-    const at = events.findIndex((e) => e.kind === "checks" && e.block?.code === "behind");
-    if (at === -1) return null;
-    const ev = events[at] as Extract<WatchEvent, { kind: "checks" }>;
-    const model = cfg.model || "the decision model";
-    const branch = fresh.pullRequest?.branch ?? fresh.branch ?? "";
-    const into = `${base} into ${branch || "the branch"}`;
-    // A refusal before the model is asked. It says so, and never that it asked.
-    let key: string | undefined;
-    const skip = (cause: string): string => {
-      // The key, once found, is taken out of all three: a git error is the one
-      // outside text here.
-      const why = key ? redactKey(cause, key) : cause;
-      this.note(fresh.id, "info", `Covey did not merge ${into} itself, and did not ask ${model}: ${why}. It sends the turn instead.`);
-      this.opts.log?.(`decision behind skipped thread=${fresh.id.slice(0, 8)}: ${why}`);
-      return `Covey did not ask ${model} whether to merge ${base} itself: ${why}.`;
-    };
-    if (!decisionReady(cfg)) {
-      const d: DecisionSettings = cfg;
-      return skip(`the decision model is not set up (${!d.baseUrl ? "no base URL" : !d.model ? "no model" : "no key name"})`);
-    }
-    key = this.decisionKey(cfg.secret, fresh.projectId);
-    if (!key) return skip(`the key ${cfg.secret} is not set on this machine or on this project`);
-    if (!fresh.worktreePath) return skip("the thread has no worktree on this machine");
-    if (!branch) return skip("the thread's branch is not known");
-    // A thread that works owns its worktree. The turn is sent as before.
-    if (threadIsBusy(fresh)) return skip("the thread is working, and its worktree is its own");
-    let out: Awaited<ReturnType<typeof attemptBehind>>;
-    try {
-      const idle = () => { const now = this.db.getThread(fresh.id); return !!now && !threadIsBusy(now); };
-      out = await attemptBehind({ cwd: fresh.worktreePath, base, branch, cfg, key, idle, checksPass: ev.ci === "passing", ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
-    } catch (e: unknown) {
-      out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed", asked: false };
-    }
-    if (out.kind === "merged") {
-      events.splice(at, 1);
-      const sure = out.p === null ? "" : ` (p=${out.p.toFixed(2)})`;
-      this.note(fresh.id, "info", redactKey(`Covey merged ${into} and pushed ${branch} (${out.commits} commit${out.commits === 1 ? "" : "s"} from the base, now at ${out.head}), after ${model} said to${sure}. No turn was needed. The checks run again against the new base.`, key));
-      this.opts.log?.(`decision behind merged thread=${fresh.id.slice(0, 8)} head=${out.head}${sure}`);
-      return null;
-    }
-    if (!out.asked) return skip(out.why);
-    // Only an outcome that asked the model may say it did.
-    this.note(fresh.id, "info", redactKey(`Covey asked ${model} whether to merge ${into} itself, and sends the turn instead: ${out.why}.`, key));
-    this.opts.log?.(redactKey(`decision behind woke thread=${fresh.id.slice(0, 8)}: ${out.why}`, key));
-    return redactKey(`Covey asked ${model} whether to merge ${base} itself; ${out.why}.`, key);
-  }
-
-  /**
-   * The second decision of #206. A reviewer is woken for every push of the
-   * author. When the diff of the pull request is the same before and after the
-   * push — a merge of the base into the branch — the daemon takes the `head`
-   * event out of the batch, so no turn is sent and no round is spent. The note
-   * goes to the reviewer and to the author, because the reviewer is hidden.
-   */
-  private async decideReviewPass(fresh: Thread, role: WatchRole, events: WatchEvent[]): Promise<void> {
-    const cfg = this.machine.settings.decisions;
-    const of = fresh.reviewOf;
-    if (role !== "reviewer" || !cfg?.reviewPass || !decisionReady(cfg) || !of || !fresh.worktreePath) return;
-    const at = events.findIndex((e) => e.kind === "head");
-    const ev = events[at];
-    if (!ev || ev.kind !== "head") return;
-    const key = this.decisionKey(cfg.secret, fresh.projectId);
-    if (!key) { this.opts.log?.(`decision reviewPass skipped thread=${fresh.id.slice(0, 8)}: the key ${cfg.secret} is not set on this machine or on this project`); return; }
-    let out: Awaited<ReturnType<typeof attemptReviewPass>>;
-    try {
-      out = await attemptReviewPass({ cwd: fresh.worktreePath, base: of.base, branch: of.branch, was: ev.was, head: ev.head, cfg, key, ask: this.opts.decisionFetch ? { fetch: this.opts.decisionFetch } : {} });
-    } catch (e: unknown) {
-      out = { kind: "wake", why: String((e as Error)?.message ?? e).split("\n")[0] ?? "failed", asked: false };
-    }
-    if (out.kind === "wake" && !out.asked) { this.opts.log?.(`decision reviewPass woke thread=${fresh.id.slice(0, 8)} without asking: ${out.why}`); return; }
-    const short = ev.head.slice(0, 7);
-    const text = out.kind === "skip"
-      ? `Covey did not wake the reviewer for the push ${short} on ${of.branch}: the diff of pull request #${of.number} is the same as before the push, after ${cfg.model} said so. No turn was sent and no round was spent.`
-      : `Covey asked ${cfg.model} whether the reviewer needs to read the push ${short} again, and wakes it: ${out.why}.`;
-    for (const id of [fresh.id, of.authorThreadId]) if (this.db.getThread(id)) this.note(id, "info", redactKey(text, key));
-    if (out.kind === "skip") events.splice(at, 1);
-    this.opts.log?.(`decision reviewPass ${out.kind} thread=${fresh.id.slice(0, 8)} head=${short}`);
-  }
-
-  /**
    * What a poll found, as events, and what follows each one by the rule table.
    *
    * The poll decided every fact already (`news`, `mergeReadiness`). From here
@@ -3465,8 +3370,6 @@ export class Engine {
    */
   private async deliverPoll(r: PollRun): Promise<void> {
     const { fresh, live, facts, role } = r;
-    r.lead = await this.decideBehind(fresh, role, facts.baseRefName, r.events);
-    await this.decideReviewPass(fresh, role, r.events);
     const links = [pullLink(facts)];
     const drafts: EventDraft[] = [];
     // A ready pull request is news once, and again for an `auto` watch while it
@@ -6107,7 +6010,7 @@ interface PollRun {
   p: Project;
   nowIso: string;
   cwd: string;
-  /** The one line a decision that did not act puts at the head of the turn, after the heading. */
+  /** The lines a `handles` run that did not handle its event puts at the head of the turn, after the heading. */
   lead?: string | null;
 }
 
@@ -6156,14 +6059,12 @@ function thresholdPatch(next: unknown, cur: number | undefined): { threshold?: n
 }
 
 export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: DecisionPatch): DecisionSettings {
-  const base: DecisionSettings = cur ?? { provider: "typesafe", baseUrl: "", model: "", secret: "JEV_API_KEY", behind: false };
+  const base: DecisionSettings = cur ?? { provider: "typesafe", baseUrl: "", model: "", secret: "JEV_API_KEY" };
   return {
     provider: DECISION_PROVIDERS.includes(patch.provider as DecisionProvider) ? patch.provider as DecisionProvider : base.provider,
     baseUrl: typeof patch.baseUrl === "string" ? patch.baseUrl.trim().replace(/\/+$/, "") : base.baseUrl,
     model: typeof patch.model === "string" ? patch.model.trim() : base.model,
     secret: typeof patch.secret === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(patch.secret.trim()) ? patch.secret.trim() : base.secret,
-    behind: typeof patch.behind === "boolean" ? patch.behind : base.behind,
-    reviewPass: typeof patch.reviewPass === "boolean" ? patch.reviewPass : base.reviewPass === true,
     ...thresholdPatch(patch.threshold, base.threshold),
   };
 }

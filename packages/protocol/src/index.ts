@@ -273,10 +273,6 @@ export interface DecisionSettings {
   model: string;
   /** The name of the machine secret that holds the API key. */
   secret: string;
-  /** One switch for each decision. Off unless it is `true`. */
-  behind: boolean;
-  /** Skip waking a reviewer for a push that left the diff of the pull request as it was. */
-  reviewPass?: boolean;
   /**
    * The lowest probability of the chosen answer that covey acts on, from
    * `DECISION_THRESHOLD_MIN` to 1. Absent means `DECISION_THRESHOLD_DEFAULT`.

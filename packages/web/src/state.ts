@@ -17,7 +17,7 @@ import {
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
-import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, decisionMissing, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -1210,7 +1210,7 @@ export function machineSheetRows(m: MachineSlot): SheetRow[] {
   rows.push({ id: "idle", label: "Release when idle", value: idleValueLabel(g.sessionIdleMinutes, budget), choices: true });
   // The decision model (#206): the rows and their words are the shared ones.
   for (const r of decisionRows(g.decisions, m.info?.decisionKeySet)) {
-    rows.push({ id: `${DECISION_ROW}${r.id}`, label: `Decision model: ${r.label}`, value: r.value, ...(r.id === "provider" || r.id === "threshold" || r.id === "behind" || r.id === "reviewPass" ? { choices: true } : {}) });
+    rows.push({ id: `${DECISION_ROW}${r.id}`, label: `Decision model: ${r.label}`, value: r.value, ...(r.id === "provider" || r.id === "threshold" ? { choices: true } : {}) });
   }
   return rows;
 }
@@ -1256,8 +1256,6 @@ export function sheetChoices(s: State, sheet: SheetState): SheetChoice[] {
     case "idle": return budgetSheetChoices(idleChoices(g.sessionIdleMinutes, m?.info?.sessionBudget));
     case `${DECISION_ROW}provider`: return DECISION_HOSTS.map((p) => ({ id: p.id, label: p.label, hint: p.hint, current: p.id === g.decisions?.provider }));
     case `${DECISION_ROW}threshold`: return thresholdChoices(g.decisions).map((c) => ({ id: c.id, label: c.label, ...(c.hint ? { hint: c.hint } : {}), current: c.current }));
-    case `${DECISION_ROW}behind`: return onOffChoices(g.decisions?.behind === true, decisionMissing(g.decisions, m?.info?.decisionKeySet) ?? "the daemon merges the base into a branch that is behind", "a branch that is behind gets a turn");
-    case `${DECISION_ROW}reviewPass`: return onOffChoices(g.decisions?.reviewPass === true, decisionMissing(g.decisions, m?.info?.decisionKeySet) ?? "a push that leaves the diff as it was does not wake the reviewer", "every push wakes the reviewer");
     default: return [];
   }
 }

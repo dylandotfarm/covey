@@ -624,8 +624,6 @@ test("the machine sheet is the defaults new threads there inherit, and may hand 
     ["dec:secret", "JEV_API_KEY"],
     ["dec:key", "unknown"],
     ["dec:threshold", "0.70 (the default)"],
-    ["dec:behind", "off"],
-    ["dec:reviewPass", "off"],
   ]);
   assert.match(sheetNote(s, s.sheet), /Every new thread on box/, "a default is not what a running thread has");
   assert.equal(sheetNote(s, { target: { kind: "thread", machine: box.key, threadId: "t1" }, page: "" }), "", "a conversation's own settings need no caption");
@@ -653,7 +651,7 @@ test("the web server row is offered on a fleet machine and withheld from the one
   }
   const ids = (key: string) => sheetRows(s, { target: { kind: "machine", machine: key }, page: "" }).map((r) => r.id);
   assert.ok(!ids(here.key).includes("web"), "the page must not offer to close itself");
-  assert.deepEqual(ids(there.key), ["model", "mode", "streaming", "web", "archive", "live", "idle", "dec:provider", "dec:baseUrl", "dec:model", "dec:secret", "dec:key", "dec:threshold", "dec:behind", "dec:reviewPass"]);
+  assert.deepEqual(ids(there.key), ["model", "mode", "streaming", "web", "archive", "live", "idle", "dec:provider", "dec:baseUrl", "dec:model", "dec:secret", "dec:key", "dec:threshold"]);
 });
 
 test("the session limits name the number the daemon resolved them to, and price the memory", () => {

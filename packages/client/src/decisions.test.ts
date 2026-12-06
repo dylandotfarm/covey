@@ -3,16 +3,15 @@ import assert from "node:assert/strict";
 import type { DecisionSettings } from "@covey/protocol";
 import { decisionMissing, decisionRows, thresholdChoices } from "./decisions.js";
 
-const d: DecisionSettings = { provider: "openrouter", baseUrl: "https://m.example", model: "small", secret: "MY_KEY", behind: false };
+const d: DecisionSettings = { provider: "openrouter", baseUrl: "https://m.example", model: "small", secret: "MY_KEY" };
 
 test("a machine with no record shows every row and says what is missing", () => {
   const rows = decisionRows(null, undefined);
-  assert.deepEqual(rows.map((r) => r.id), ["provider", "baseUrl", "model", "secret", "key", "threshold", "behind", "reviewPass"]);
-  assert.equal(rows.find((r) => r.id === "behind")!.value, "off");
+  assert.deepEqual(rows.map((r) => r.id), ["provider", "baseUrl", "model", "secret", "key", "threshold"]);
   assert.equal(decisionMissing(null, undefined), "set the base URL");
 });
 
-test("the switch needs the URL, the model and the key, in that order", () => {
+test("the model needs the URL, the model and the key, in that order", () => {
   assert.equal(decisionMissing({ ...d, model: "" }, true), "set the model");
   assert.equal(decisionMissing(d, false), "set the key (MY_KEY)");
   assert.equal(decisionMissing(d, true), null);

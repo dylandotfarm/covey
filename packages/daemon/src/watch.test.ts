@@ -878,7 +878,7 @@ test("a comment goes on the thread's pull request with its media, and a thread w
   assert.deepEqual(s.host.comments.at(-1), { number: 7, body: signComment("Seen.", "t2"), kind: "pull" });
 });
 
-// ---- the decision model (#206) -------------------------------------------------
+// ---- the decision model (#206) and the `handles` rules (#313) -----------------
 
 function gitIn(cwd: string, ...a: string[]) { return execFileSync("git", a, { cwd, encoding: "utf8" }).trim(); }
 
@@ -900,190 +900,11 @@ function movedBase(root: string) {
   return { work, remote };
 }
 
-const answer = (action: string) => (async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ answers: { action: { type: "choice", choice: action, confidence: 0.95 } } }) } }] }))) as unknown as typeof fetch;
-
-async function behindCase(t: { after(f: () => void): void }, action: string | null, on = true) {
-  const s = setup(action ? answer(action) : undefined);
-  t.after(s.cleanup);
-  const { work, remote } = movedBase(s.dir);
-  s.newThread("t1", { worktreePath: work });
-  await s.open("t1");
-  s.engine.machine.settings.decisions = { provider: "openai", baseUrl: "http://model.test", model: "small-1", secret: "DECISION_API_KEY", behind: on };
-  s.db.putSecret("machine", "", "DECISION_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
-  s.host.options.base = BASE;
-  const facts = s.host.options.prs!["covey/t1"]!;
-  facts.checks = GREEN_ON_BASE;
-  facts.mergeStateStatus = "BEHIND";
-  const turns = s.turns("t1").length;
-  await s.poll();
-  return { s, work, remote, turns, sent: s.turns("t1").length - turns };
-}
-
-test("a behind branch with a clean merge is merged by the daemon, with a note and no turn", async (t) => {
-  const { s, remote, sent } = await behindCase(t, "do");
-  assert.equal(sent, 0, "no turn was sent");
-  assert.match(s.notes("t1").at(-1)!, /Covey merged main into covey\/t1 and pushed covey\/t1/);
-  assert.equal(gitIn(remote, "log", "-1", "--format=%P", "covey/t1").split(" ").length, 2, "a merge commit is on the branch");
-  assert.equal(s.thread("t1").watch?.rounds, 0);
-});
-
-test("a no from the model sends the turn as before, and says so in a note", async (t) => {
-  const { s, sent } = await behindCase(t, "wake");
-  assert.equal(sent, 1);
-  assert.match(s.notes("t1").at(-1)!, /sends the turn instead: it answered wake \(p=0\.95\)/);
-  assert.match(s.turns("t1").at(-1)!, /^covey watch: [^\n]*\n\nCovey asked small-1 whether to merge main itself; it answered wake \(p=0\.95\)\.\n\n- /, "the agent is told, under the heading");
-});
-
-test("a wake that never asked the model does not say it asked", async (t) => {
-  let asked = false;
-  const spy = (async () => { asked = true; return answer("do")("" as unknown as URL); }) as unknown as typeof fetch;
-  const s = setup(spy);
-  t.after(s.cleanup);
-  const { work } = movedBase(s.dir);
-  writeFileSync(join(work, "b.txt"), "uncommitted\n");
-  s.newThread("t1", { worktreePath: work });
-  await s.open("t1");
-  s.engine.machine.settings.decisions = { provider: "openai", baseUrl: "http://model.test", model: "small-1", secret: "DECISION_API_KEY", behind: true };
-  s.db.putSecret("machine", "", "DECISION_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
-  s.host.options.base = BASE;
-  const facts = s.host.options.prs!["covey/t1"]!;
-  facts.checks = GREEN_ON_BASE;
-  facts.mergeStateStatus = "BEHIND";
-  const before = s.turns("t1").length;
-  await s.poll();
-  assert.equal(s.turns("t1").length - before, 1);
-  assert.equal(asked, false);
-  assert.match(s.notes("t1").at(-1)!, /did not ask small-1: the worktree has changes that are not committed\. It sends the turn instead/);
-  assert.match(s.turns("t1").at(-1)!, /Covey did not ask small-1 whether to merge main itself: the worktree has changes that are not committed\./);
-  assert.doesNotMatch(s.notes("t1").at(-1)!, /Covey asked/);
-});
-
-test("with the switch off the turn goes and nothing is written", async (t) => {
-  const { s, sent } = await behindCase(t, "do", false);
-  assert.equal(sent, 1);
-  assert.doesNotMatch(s.notes("t1").join("\n"), /Covey merged|small-1/);
-});
-
-test("a model that does not answer falls back to the turn, and the note says why", async (t) => {
-  const down = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
-  const s = setup(down);
-  t.after(s.cleanup);
-  const { work } = movedBase(s.dir);
-  s.newThread("t1", { worktreePath: work });
-  await s.open("t1");
-  s.engine.machine.settings.decisions = { provider: "openai", baseUrl: "http://model.test", model: "small-1", secret: "DECISION_API_KEY", behind: true };
-  s.db.putSecret("machine", "", "DECISION_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
-  s.host.options.base = BASE;
-  const facts = s.host.options.prs!["covey/t1"]!;
-  facts.checks = GREEN_ON_BASE;
-  facts.mergeStateStatus = "BEHIND";
-  const before = s.turns("t1").length;
-  await s.poll();
-  assert.equal(s.turns("t1").length - before, 1);
-  assert.match(s.notes("t1").at(-1)!, /it gave no answer: the decision model could not be reached: down/);
-});
-
-test("the key may be a project's secret, which is where a reader who works in one project sets it", async (t) => {
-  const jev = (async () => new Response(JSON.stringify({ model: "jev-1.14.0", answers: { action: { type: "choice", choice: "do", confidence: 0.99, probabilities: { do: 0.99, wake: 0.01 } } }, usage: { input_tokens: 1, output_tokens: 1 } }))) as unknown as typeof fetch;
-  const s = setup(jev);
-  t.after(s.cleanup);
-  const { work } = movedBase(s.dir);
-  s.newThread("t1", { worktreePath: work });
-  await s.open("t1");
-  s.engine.machine.settings.decisions = { provider: "typesafe", baseUrl: "http://model.test", model: "jev-latest", secret: "JEV_API_KEY", behind: true };
-  s.db.putSecret("project", "p1", "JEV_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
-  s.host.options.base = BASE;
-  const facts = s.host.options.prs!["covey/t1"]!;
-  facts.checks = GREEN_ON_BASE;
-  facts.mergeStateStatus = "BEHIND";
-  const before = s.turns("t1").length;
-  await s.poll();
-  assert.equal(s.turns("t1").length - before, 0, "no turn: the project's key was found");
-  assert.match(s.notes("t1").at(-1)!, /Covey merged main into covey\/t1/);
-});
-
-// ---- the case of PR #304 -----------------------------------------------------
-
-/** What TypeSafe answers: a choice, a `confidence` that is the margin, and the probabilities. */
-const jevSays = (pDo: number, sent?: unknown[]) => (async (_u: unknown, init?: { body?: string }) => {
-  if (sent && init?.body) sent.push(JSON.parse(init.body));
-  const margin = Math.round(Math.abs(2 * pDo - 1) * 100) / 100;
-  return new Response(JSON.stringify({ model: "jev-1.14.0", answers: { action: { type: "choice", choice: pDo >= 0.5 ? "do" : "wake", confidence: margin, probabilities: { do: pDo, wake: Math.round((1 - pDo) * 100) / 100 } } }, usage: { input_tokens: 1, output_tokens: 1 } }));
-}) as unknown as typeof fetch;
-
-/** Box's settings on 2026-12-06: TypeSafe, the key on the project and not on the machine. */
-async function jevCase(t: { after(f: () => void): void }, fetcher: typeof fetch, opts: { threshold?: number; key?: boolean } = {}) {
-  const s = setup(fetcher);
-  t.after(s.cleanup);
-  const { work, remote } = movedBase(s.dir);
-  s.newThread("t1", { worktreePath: work });
-  await s.open("t1");
-  s.engine.machine.settings.decisions = { provider: "typesafe", baseUrl: "http://model.test", model: "jev-latest", secret: "JEV_API_KEY", behind: true, reviewPass: false, ...(opts.threshold !== undefined ? { threshold: opts.threshold } : {}) };
-  if (opts.key !== false) s.db.putSecret("project", "p1", "JEV_API_KEY", "sk-test-1234567890", "2026-01-01T00:00:00Z");
-  s.host.options.base = BASE;
-  const facts = s.host.options.prs!["covey/t1"]!;
-  facts.checks = GREEN_ON_BASE;
-  facts.mergeStateStatus = "BEHIND";
-  const before = s.turns("t1").length;
-  await s.poll();
-  return { s, remote, sent: s.turns("t1").length - before };
-}
-
-test("#304: do at 0.60 is not sure, and the note and the turn both say so with the number", async (t) => {
-  const { s, sent } = await jevCase(t, jevSays(0.6));
-  assert.equal(sent, 1);
-  assert.match(s.notes("t1").at(-1)!, /Covey asked jev-latest whether to merge main into covey\/t1 itself, and sends the turn instead: it was not sure \(p=0\.60 for do, below the threshold 0\.70\)\./);
-  assert.match(s.turns("t1").at(-1)!, /^covey watch: [^\n]*\n\nCovey asked jev-latest whether to merge main itself; it was not sure \(p=0\.60 for do, below the threshold 0\.70\)\.\n/);
-});
-
-test("#304: do at 0.74 merges, though TypeSafe's confidence (the margin) is only 0.48", async (t) => {
-  const asked: unknown[] = [];
-  const { s, remote, sent } = await jevCase(t, jevSays(0.74, asked));
-  assert.equal(sent, 0, "no turn was sent");
-  assert.match(s.notes("t1").at(-1)!, /Covey merged main into covey\/t1 and pushed covey\/t1 .*after jev-latest said to \(p=0\.74\)/);
-  assert.equal(gitIn(remote, "log", "-1", "--format=%P", "covey/t1").split(" ").length, 2);
-  const state = (asked[0] as { state: Record<string, unknown> }).state;
-  assert.deepEqual(state.filesChangedOnBase, ["a.txt"]);
-  assert.deepEqual(state.filesChangedOnBranch, ["b.txt"]);
-  assert.deepEqual(state.filesChangedOnBoth, []);
-  assert.equal(state.checksPassOnBranch, true);
-});
-
-test("the threshold is the reader's: at 0.80, do at 0.74 sends the turn", async (t) => {
-  const { s, sent } = await jevCase(t, jevSays(0.74), { threshold: 0.8 });
-  assert.equal(sent, 1);
-  assert.match(s.notes("t1").at(-1)!, /it was not sure \(p=0\.74 for do, below the threshold 0\.80\)/);
-});
-
-test("a skip before the model is asked leaves a note and a line in the turn", async (t) => {
-  let asked = false;
-  const { s, sent } = await jevCase(t, (async () => { asked = true; return new Response("{}"); }) as unknown as typeof fetch, { key: false });
-  assert.equal(sent, 1);
-  assert.equal(asked, false);
-  assert.match(s.notes("t1").at(-1)!, /did not ask jev-latest: the key JEV_API_KEY is not set on this machine or on this project\. It sends the turn instead\./);
-  assert.match(s.turns("t1").at(-1)!, /Covey did not ask jev-latest whether to merge main itself: the key JEV_API_KEY is not set/);
-});
-
-test("a switch that is on with no model set still says why nothing was asked", async (t) => {
-  const s = setup(jevSays(0.9));
-  t.after(s.cleanup);
-  const { work } = movedBase(s.dir);
-  s.newThread("t1", { worktreePath: work });
-  await s.open("t1");
-  s.engine.machine.settings.decisions = { provider: "typesafe", baseUrl: "http://model.test", model: "", secret: "JEV_API_KEY", behind: true };
-  s.host.options.base = BASE;
-  const facts = s.host.options.prs!["covey/t1"]!;
-  facts.checks = GREEN_ON_BASE;
-  facts.mergeStateStatus = "BEHIND";
-  await s.poll();
-  assert.match(s.notes("t1").at(-1)!, /the decision model is not set up \(no model\)/);
-});
-
 test("a threshold out of range is refused by name, and null clears it back to the default", async () => {
   const { mergeDecisions } = await import("./engine.js");
-  const cur = { provider: "typesafe" as const, baseUrl: "http://x", model: "m", secret: "K", behind: true, threshold: 0.8 };
+  const cur = { provider: "typesafe" as const, baseUrl: "http://x", model: "m", secret: "K", threshold: 0.8 };
   assert.throws(() => mergeDecisions(cur, { threshold: 1.2 }), /from 0\.5 to 1, not 1\.2/);
-  assert.equal(mergeDecisions(cur, { behind: false }).threshold, 0.8, "a patch that names no threshold keeps it");
+  assert.equal(mergeDecisions(cur, { model: "m-2" }).threshold, 0.8, "a patch that names no threshold keeps it");
   assert.equal("threshold" in mergeDecisions(cur, { threshold: null }), false);
 });
 
@@ -1136,7 +957,7 @@ test("a worktree run holds the thread: a message sent meanwhile waits and goes a
   s.newThread("t1", { worktreePath: work });
   await s.open("t1");
   installExtension(s, "mergebase", {
-    "covey-extension.json": JSON.stringify({ name: "mergebase", rules: [{ id: "behind.merge", on: "pr.checks", match: { role: "author", block: "behind" }, do: [{ run: ["sh", "-c", "HOLD_FOR=1 exec \"$0\"", "./merge.sh"], handles: true, worktree: true, timeout: "1m" }] }] }),
+    "covey-extension.json": JSON.stringify({ name: "mergebase", rules: [{ id: "behind.merge", on: "pr.checks", match: { role: "author", block: "behind" }, do: [{ run: ["sh", "-c", "HOLD_FOR=2 exec \"$0\"", "./merge.sh"], handles: true, worktree: true, timeout: "1m" }] }] }),
     "merge.sh": MERGE_BASE_SH,
   });
   s.host.options.base = BASE;
@@ -1144,7 +965,10 @@ test("a worktree run holds the thread: a message sent meanwhile waits and goes a
   facts.checks = GREEN_ON_BASE;
   facts.mergeStateStatus = "BEHIND";
   const polled = s.poll();
-  await new Promise((r) => setTimeout(r, 500));
+  // Wait for the hold itself, not for a time: under load the command starts late.
+  const holds = (s.engine as unknown as { holds: Set<string> }).holds;
+  for (let i = 0; i < 200 && !holds.has("t1"); i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(holds.has("t1"), "the command holds the thread");
   await s.command({ type: "turn.send", threadId: "t1", turnId: "held-1", text: "a word from the reader" });
   const item = s.engine.threadSnapshot("t1").items.find((i) => i.id === "u:held-1") as { queued?: boolean } | undefined;
   assert.equal(item?.queued, true, "the message waits behind the command");
