@@ -592,7 +592,9 @@ async function act(request: AdminVerb, here: Rpc, there: Reached | null): Promis
  * One command to another machine of the fleet. A delete asks the reader here
  * first, in words that name the machine, and goes only once they say yes.
  * What the chat makes there is filed as the chat's, as `admin.command` files
- * it on this machine.
+ * it on this machine, but with no parent: a request of a thread goes to its
+ * supervisor on the same daemon only, so the chat cannot supervise a thread
+ * on another machine (#310). Such a thread asks the reader, as before.
  */
 async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command: Command): Promise<void> {
   if ((ADMIN_DESTRUCTIVE as readonly string[]).includes(command.type)) {

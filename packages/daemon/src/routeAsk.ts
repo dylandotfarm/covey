@@ -7,8 +7,14 @@
  */
 import type { ApprovalItem, AskRoute, QuestionItem, Thread } from "@covey/protocol";
 
-/** How long a supervisor has to answer before the reader is asked. */
-export const ROUTE_ESCALATE_MS = 10 * 60_000;
+/**
+ * How long a supervisor has to answer before covey reminds it (#310). There is
+ * one reminder, and no time limit after it: the reader's rule is that a person
+ * who does not use the member thread gets no question box out of the blue, so
+ * a silence never moves the request to the reader. Only a supervisor that is
+ * gone does (`supervisorOf`, `Engine.fireRoutes`).
+ */
+export const ROUTE_REMIND_MS = 10 * 60_000;
 
 export type AskItem = ApprovalItem | QuestionItem;
 
@@ -32,9 +38,12 @@ export function shortRequest(requestId: string): string {
   return requestId.slice(0, 8);
 }
 
-/** True when this pending item waits on the supervisor and the time is up. */
-export function routeIsDue(route: AskRoute | undefined, nowMs: number): boolean {
-  return !!route && route.state === "supervisor" && nowMs - Date.parse(route.at) >= ROUTE_ESCALATE_MS;
+/**
+ * True when this pending item waits on the supervisor, the time is up, and
+ * covey has not reminded the supervisor yet. Covey reminds it once.
+ */
+export function routeNeedsReminder(route: AskRoute | undefined, nowMs: number): boolean {
+  return !!route && route.state === "supervisor" && !route.remindedAt && nowMs - Date.parse(route.at) >= ROUTE_REMIND_MS;
 }
 
 /** The most characters of a tool's input that the supervisor's turn shows. */
@@ -72,10 +81,30 @@ export function askTurnText(member: Thread, item: AskItem): string {
       `Tool: ${item.toolName}`, `What: ${item.summary}`, ...describeInput(item.input), "",
       "Decide with:", `  covey answer ${member.id.slice(0, 8)} ${id} --allow | --deny [--message "<why>"]`);
   }
-  lines.push("",
-    "If the decision is the reader's to make, ask the reader yourself, in this thread and in your own words, with the context they need. Then run covey answer with what they said. Do not forward the question as it is.",
-    `If nobody answers in ${ROUTE_ESCALATE_MS / 60_000} minutes, covey asks the reader directly.`);
+  lines.push("", ASK_THE_READER,
+    `Covey does not ask the reader for you. If you do not answer in ${ROUTE_REMIND_MS / 60_000} minutes, covey reminds you once. Only when this thread is archived, moved or deleted does the request go to the reader on the thread that asked.`);
   return lines.join("\n");
+}
+
+/** What a supervisor does when the choice is the reader's. Said in the first turn and in the reminder. */
+const ASK_THE_READER = "Answer it yourself when you can. If the decision is the reader's to make, ask the reader yourself, in this thread and in your own words, with the context they need. Then run covey answer with what they said. Do not forward the question as it is.";
+
+/**
+ * The one reminder (#310). It names the request again and the command, so a
+ * supervisor whose session was released and resumed can still answer it.
+ */
+export function reminderTurnText(member: Thread, item: AskItem): string {
+  const how = item.kind === "question"
+    ? `covey answer ${member.id.slice(0, 8)} ${shortRequest(item.requestId)} --choice "<label>" | --text "<words>" ...`
+    : `covey answer ${member.id.slice(0, 8)} ${shortRequest(item.requestId)} --allow | --deny [--message "<why>"]`;
+  return [
+    `covey ask: thread ${member.id.slice(0, 8)} "${member.title}", which you spawned, still waits for your answer to the request ${shortRequest(item.requestId)}. Run covey answer with no argument to read it again.`,
+    "",
+    ASK_THE_READER,
+    "If you already asked the reader, wait for what they say, and answer then. Covey sends no more reminders.",
+    "",
+    `  ${how}`,
+  ].join("\n");
 }
 
 /** The turn that tells the supervisor the reader holds the request now. */

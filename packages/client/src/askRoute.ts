@@ -11,5 +11,5 @@ export function askRouteLabel(route: AskRoute | undefined, supervisorTitle?: str
   const who = supervisorTitle ? `"${supervisorTitle}"` : "the thread that spawned this one";
   return route.state === "supervisor"
     ? `sent to ${who}; you can still answer it here`
-    : `escalated to you: ${route.reason ?? "its supervisor did not answer"}`;
+    : `escalated to you: ${route.reason ?? "its supervisor is gone"}`;
 }

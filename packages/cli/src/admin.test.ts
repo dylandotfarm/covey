@@ -197,6 +197,7 @@ test("--on sends the command to that machine, after the tier is asked here", asy
   assert.ok(order.indexOf("here:admin.check") < order.indexOf("box:hello"), order.join(" "));
   const sent = f.calls.filter(([who, m]) => who === "box" && m === "command").map(([, , p]) => p as Command & { commandId: string });
   assert.deepEqual(sent.map((c) => c.type), ["thread.create", "turn.send"]);
+  // No parent on another machine: a request goes to a supervisor on the same daemon only (#310).
   assert.deepEqual((sent[0] as { origin?: unknown }).origin, { by: "user", client: "covey chat" });
   assert.ok(sent.every((c) => typeof c.commandId === "string"));
   assert.ok(!f.calls.some(([who, m]) => who === "here" && m === "admin.command"), "nothing ran on the chat's machine");

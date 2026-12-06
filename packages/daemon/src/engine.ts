@@ -66,7 +66,7 @@ import { mergeRules } from "./ruleConfig.js";
 import { COMMAND_TIMEOUT_MS, firstLine as outputLine, runCommand } from "./extensionCommand.js";
 import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
-import { askTurnText, escalatedNote, escalatedTurnText, routeIsDue, supervisorOf, type AskItem } from "./routeAsk.js";
+import { askTurnText, escalatedNote, escalatedTurnText, reminderTurnText, routeNeedsReminder, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
 import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
@@ -1142,14 +1142,17 @@ export class Engine {
       });
       await this.adminAsk(caller, summary, cmd, signal);
     }
-    // What the chat makes is the reader's: they asked the chat for it. And it
-    // is not the chat's child, because it lives in another project, where a
-    // parent the sidebar cannot find would only be noise.
+    // What the chat makes is the reader's: they asked the chat for it. But the
+    // chat is its supervisor (#310), so a question of the new thread goes to
+    // the chat, which asks the reader in its own words. `caller` is the chat's
+    // thread, because only the chat holds the admin key. The sidebar does not
+    // nest the thread under the chat: the chat project is never painted, and
+    // a parent outside the thread's project leaves it a top-level row.
     //
     // And a message the chat sends is the chat's words: `system` is covey's
     // claim alone, and this route takes a raw command off the socket, so the
     // claim is refused here as the `command` route refuses it.
-    const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT } }
+    const sent: Command = cmd.type === "thread.create" ? { ...cmd, origin: { by: "user", client: CHAT_CLIENT, ...(caller ? { parentThreadId: caller } : {}) } }
       : cmd.type === "turn.send" ? { ...cmd, system: undefined } : cmd;
     return this.dispatch({ ...sent, commandId: randomUUID() }, CHAT_CLIENT, "");
   }
@@ -5319,7 +5322,26 @@ export class Engine {
     }
   }
 
-  /** On the watch tick: escalate each request whose supervisor is gone or silent. */
+  /**
+   * Send the supervisor its one reminder, and write down that covey sent it,
+   * before the turn goes: a tick that comes while the turn starts must not
+   * send a second one. A turn that cannot be sent escalates, as in `sendAsk`.
+   */
+  private remindSupervisor(item: AskItem) {
+    const member = this.db.getThread(item.threadId);
+    if (!member || !item.route) return;
+    this.upsertItem({ ...item, route: { ...item.route, remindedAt: new Date(this.now()).toISOString() }, updatedAt: new Date().toISOString() } as AskItem);
+    this.opts.log?.(`ask reminded thread=${item.route.to.slice(0, 8)} member=${item.threadId.slice(0, 8)}`);
+    void this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: item.route.to, turnId: randomUUID(), text: reminderTurnText(member, item), system: true })
+      .catch((e) => this.escalateAsk(item.threadId, item.id, `the reminder could not be sent to its supervisor: ${e?.message ?? e}`));
+  }
+
+  /**
+   * On the watch tick: escalate each request whose supervisor is gone, and
+   * remind a supervisor that is silent (#310). A silence never escalates: the
+   * reader does not use the member thread, so a question box there would come
+   * out of the blue. The supervisor asks the reader in its own words instead.
+   */
   fireRoutes(): string[] {
     const rows = this.db.sql.prepare(
       "SELECT json FROM items WHERE json_extract(json,'$.status') = 'pending' AND json_extract(json,'$.route.state') = 'supervisor'",
@@ -5338,7 +5360,10 @@ export class Engine {
       const sup = this.db.getThread(item.route!.to);
       const gone = !sup || sup.archivedAt || sup.movedTo;
       if (gone) this.escalateAsk(item.threadId, item.id, "its supervisor is gone");
-      else if (routeIsDue(item.route, this.now())) this.escalateAsk(item.threadId, item.id, "its supervisor did not answer in time");
+      // The reminder waits for an idle supervisor, as a timer does: one that
+      // works may be asking the reader right now, and the turn would land
+      // behind the words the reader is reading.
+      else if (routeNeedsReminder(item.route, this.now()) && !threadIsBusy(sup)) this.remindSupervisor(item);
       else continue;
       fired.push(item.id);
     }
