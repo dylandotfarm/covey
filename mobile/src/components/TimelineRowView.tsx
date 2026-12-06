@@ -18,7 +18,7 @@
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Image } from "expo-image";
-import { chainLabel, shellFailed, shellStatus, type TimelineRow } from "@covey/client";
+import { askRouteLabel, chainLabel, shellFailed, shellStatus, type TimelineRow } from "@covey/client";
 import { attachmentKind, relTime, rowSignature } from "@covey/web";
 import { questionAnswers, questionAsks, type ApprovalItem, type Attachment, type QuestionItem, type ShellRunItem, type TimelineItem } from "@covey/protocol";
 import { MONO, SIZE, T } from "../theme";
@@ -48,6 +48,7 @@ function ApprovalCard({ item, ctx }: { item: ApprovalItem; ctx: RowContext }) {
       <Text style={{ color: decided ? T.subtle : T.awaiting, fontSize: SIZE.small, fontWeight: "600" }}>
         {decided ? `${item.toolName} · ${APPROVAL_WORD[item.status]}` : `${item.toolName} wants permission`}
       </Text>
+      <RouteLine item={item} />
       <Text style={st.toolName} numberOfLines={6}>{item.summary ?? JSON.stringify(item.input)}</Text>
       {decided ? null : (
         <View style={st.act}>
@@ -58,6 +59,19 @@ function ApprovalCard({ item, ctx }: { item: ApprovalItem; ctx: RowContext }) {
       )}
     </View>
   );
+}
+
+/**
+ * The line under a request of a spawned thread (#54): it went to the supervisor,
+ * or it came back to the reader and why. The words are `askRouteLabel`, which the
+ * terminal and the page also paint, so the three clients say one thing. Only a
+ * pending request has the line, because an answered one waits on nobody.
+ */
+function RouteLine({ item }: { item: ApprovalItem | QuestionItem }) {
+  const text = item.status === "pending" ? askRouteLabel(item.route) : null;
+  if (!text) return null;
+  const escalated = item.route?.state === "escalated";
+  return <Text style={{ color: escalated ? T.warning : T.subtle, fontSize: SIZE.small }}>{text}</Text>;
 }
 
 /** What a decided approval says it was. */
@@ -171,6 +185,7 @@ function QuestionCard({ item, ctx }: { item: QuestionItem; ctx: RowContext }) {
 
   return (
     <View style={[st.tool, { borderWidth: StyleSheet.hairlineWidth, borderColor: pending ? T.accent : T.border }]}>
+      <RouteLine item={item} />
       {asks.map((ask, i) => (
         <View key={i} style={{ gap: 4, marginBottom: 6 }}>
           {ask.header ? <Text style={{ color: T.accent, fontSize: 10 }}>{ask.header}</Text> : null}
