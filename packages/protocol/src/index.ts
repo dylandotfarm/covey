@@ -277,6 +277,30 @@ export interface DecisionSettings {
   behind: boolean;
   /** Skip waking a reviewer for a push that left the diff of the pull request as it was. */
   reviewPass?: boolean;
+  /**
+   * The lowest probability of the chosen answer that covey acts on, from
+   * `DECISION_THRESHOLD_MIN` to 1. Absent means `DECISION_THRESHOLD_DEFAULT`.
+   * Below it, covey reads the answer as "not sure" and sends the turn.
+   */
+  threshold?: number;
+}
+
+/** A change to the decision model. `threshold: null` clears the field, so the default applies. */
+export type DecisionPatch = Partial<Omit<DecisionSettings, "threshold">> & { threshold?: number | null };
+
+/** The threshold of a decision model that names none. */
+export const DECISION_THRESHOLD_DEFAULT = 0.7;
+/** The lowest threshold covey takes: below one half, the other answer is likelier. */
+export const DECISION_THRESHOLD_MIN = 0.5;
+
+/** A threshold covey accepts, or `null`. A value out of range is refused, never moved. */
+export function decisionThresholdOf(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= DECISION_THRESHOLD_MIN && value <= 1 ? value : null;
+}
+
+/** The threshold in force for a record. */
+export function decisionThreshold(d: Pick<DecisionSettings, "threshold"> | null | undefined): number {
+  return decisionThresholdOf(d?.threshold) ?? DECISION_THRESHOLD_DEFAULT;
 }
 
 /**
@@ -3143,7 +3167,7 @@ export type Command =
       /** Archive a thread when its pull request merges; `false` turns it off. */
       archiveOnMerge?: boolean | null;
       /** The decision model (#206). The fields given are changed, the others stay; `null` clears all. */
-      decisions?: Partial<DecisionSettings> | null;
+      decisions?: DecisionPatch | null;
       /** Which fleet this machine belongs to; `null` or the default name puts it back in the default fleet. */
       fleet?: string | null;
       /** Listen on these addresses from now on: `loopback`, `tailnet`, `all`, or one address. */

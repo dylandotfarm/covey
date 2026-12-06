@@ -18,9 +18,9 @@
  *   outcome that asked the model says so in a note (`asked`): a push that did
  *   change the diff is the ordinary case and needs no note.
  */
-import type { DecisionSettings } from "@covey/protocol";
+import { decisionThreshold, type DecisionSettings } from "@covey/protocol";
 import { gitTry, remoteEnv } from "./git.js";
-import { ask, sureChoice, type AskOptions, type Question } from "./decide.js";
+import { askOrWhy, pText, readChoice, type AskOptions, type Question } from "./decide.js";
 
 export type ReviewPassOutcome =
   | { kind: "skip"; files: string[] }
@@ -73,13 +73,15 @@ export async function attemptReviewPass(i: ReviewPassInput): Promise<ReviewPassO
   const pushed = await git(["diff", "--name-only", `${was}`, `${head}`]);
   const files = pushed.ok ? pushed.out.split("\n").filter(Boolean) : [];
   const count = await git(["rev-list", "--count", `${was}..${head}`]);
-  const answers = await ask(i.cfg, i.key, {
+  const asked = await askOrWhy(i.cfg, i.key, {
     state: { base, branch, diffIdenticalBeforeAndAfter: true, commitsPushed: count.ok ? Number(count.out) : null, filesTheCommitsTouched: files.slice(0, 50) },
     questions: { action: QUESTION },
   }, i.ask);
-  if (!answers) return wake("the decision model gave no answer", true);
-  const choice = sureChoice(answers.action);
-  if (choice === null) return wake("the decision model was not sure", true);
-  if (choice !== "skip") return wake("the decision model asked for a read", true);
+  if ("why" in asked) return wake(`it gave no answer: ${asked.why}`, true);
+  const threshold = decisionThreshold(i.cfg);
+  const read = readChoice(asked.answers.action, threshold);
+  if (!read) return wake("its answer was not a choice", true);
+  if (!read.sure) return wake(`it was not sure (${pText(read.p)} for ${read.choice}, below the threshold ${threshold.toFixed(2)})`, true);
+  if (read.choice !== "skip") return wake(`it asked for a read (${pText(read.p)})`, true);
   return { kind: "skip", files };
 }

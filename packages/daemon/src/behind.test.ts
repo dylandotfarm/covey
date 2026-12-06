@@ -82,7 +82,7 @@ test("an edit made while the model answers stops the merge", async () => {
     return says("do")("" as unknown as URL);
   }) as unknown as typeof fetch;
   const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: editing } });
-  assert.deepEqual(out, { kind: "wake", why: "the worktree changed while the decision model answered", asked: true });
+  assert.deepEqual(out, { kind: "wake", why: "the worktree changed while it answered", asked: true });
   assert.equal(git(work, "rev-parse", "HEAD"), head, "nothing was merged");
   assert.equal(readFileSync(join(work, "b.txt"), "utf8"), "the agent's edit\n");
 });
@@ -97,7 +97,7 @@ test("a commit made while the model answers stops the merge, and the commit stay
     return says("do")("" as unknown as URL);
   }) as unknown as typeof fetch;
   const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", ask: { fetch: committing } });
-  assert.deepEqual(out, { kind: "wake", why: "the branch moved while the decision model answered", asked: true });
+  assert.deepEqual(out, { kind: "wake", why: "the branch moved while it answered", asked: true });
   assert.equal(git(work, "rev-parse", "HEAD"), made);
 });
 
@@ -105,7 +105,7 @@ test("a turn that starts while the model answers stops the merge", async () => {
   const { work } = setup(false);
   const head = git(work, "rev-parse", "HEAD");
   const out = await attemptBehind({ cwd: work, base: "main", branch: "feat", cfg, key: "k", idle: () => false, ask: { fetch: says("do") } });
-  assert.deepEqual(out, { kind: "wake", why: "a turn started while the decision model answered", asked: true });
+  assert.deepEqual(out, { kind: "wake", why: "a turn started while it answered", asked: true });
   assert.equal(git(work, "rev-parse", "HEAD"), head);
 });
 

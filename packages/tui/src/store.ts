@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import type { RpcMethodName, DecisionSettings, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow, PanelView } from "@covey/protocol";
+import type { RpcMethodName, DecisionPatch, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow, PanelView } from "@covey/protocol";
 import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, threadShownStatus, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
 import { DEFAULT_FLEET, MachineClient, chatOpenError, moveChat, planChatMove, type ChatCall, type ChatMovePlan, type ChatSide, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
@@ -1602,7 +1602,7 @@ export class Store {
   }
 
   /** Change the decision model of one machine (#206). The fields given change; `null` clears it. */
-  async setMachineDecisions(machine: string, decisions: Partial<DecisionSettings> | null): Promise<string | null> {
+  async setMachineDecisions(machine: string, decisions: DecisionPatch | null): Promise<string | null> {
     return this.threadCommand({ type: "machine.settings", decisions }, machine);
   }
 

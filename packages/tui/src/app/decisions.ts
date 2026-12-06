@@ -6,7 +6,7 @@
  * Every write goes to the machine the panel is about, because the key lives
  * there and nowhere else.
  */
-import { DECISION_HOSTS, DEFAULT_DECISION_SECRET, decisionMissing, decisionOnNote, decisionRows, type DecisionRowId } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_DECISION_SECRET, decisionMissing, decisionOnNote, decisionRows, thresholdChoices, type DecisionRowId } from "@covey/client";
 import { secretKeyError, type DecisionProvider } from "@covey/protocol";
 import type { AppCtx } from "./model.js";
 import type { MachinePanelCtx } from "./settings.js";
@@ -38,6 +38,11 @@ function pickRow(app: AppCtx, ctx: MachinePanelCtx, id: DecisionRowId, done: (p:
       return openPick("Which API does the model speak?", DECISION_HOSTS.map((p) => ({ id: p.id, label: p.label, hint: p.id === d?.provider ? "current" : p.hint })), (pid) => {
         store.setOverlay(null);
         done(store.setMachineDecisions(machineKey, { provider: pid as DecisionProvider }));
+      }, undefined, again);
+    case "threshold":
+      return openPick("Act when the model is sure to at least", thresholdChoices(d).map((c) => ({ id: c.id, label: c.label, hint: c.current ? "current" : c.hint })), (tid) => {
+        store.setOverlay(null);
+        done(store.setMachineDecisions(machineKey, { threshold: Number(tid) }));
       }, undefined, again);
     case "baseUrl": return text("Base URL of the API, without the path", "baseUrl", d?.baseUrl ?? "", "https://api.example.com");
     case "model": return text("The model's name", "model", d?.model ?? "", "the model's own name");

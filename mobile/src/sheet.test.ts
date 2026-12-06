@@ -52,6 +52,7 @@ test("a page that names no setting is no command, on either kind of sheet", () =
 
 test("the decision model's choices become decisions patches", () => {
   assert.deepEqual(sheetCommand(machine, "dec:provider", "typesafe"), { type: "machine.settings", decisions: { provider: "typesafe" } });
+  assert.deepEqual(sheetCommand(machine, "dec:threshold", "0.8"), { type: "machine.settings", decisions: { threshold: 0.8 } });
   assert.deepEqual(sheetCommand(machine, "dec:behind", "on"), { type: "machine.settings", decisions: { behind: true } });
   assert.deepEqual(sheetCommand(machine, "dec:reviewPass", "off"), { type: "machine.settings", decisions: { reviewPass: false } });
 });
