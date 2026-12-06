@@ -26,7 +26,7 @@ export function describeSetup(rows: SetupRow[]): string[] {
   const todo = setupTodo(rows).filter((r) => r.need !== "optional");
   const last = todo.length === 0
     ? "Nothing required or recommended is missing."
-    : "A login is the reader's to do: they type the ! command in a covey thread, and the tool's own flow asks for the credential.";
+    : "A login is the reader's to do. Type the ! command in a covey thread, or the same command without the ! in a terminal on this machine. The tool's own flow asks for the credential.";
   return [...rows.map(setupLine), "", last];
 }
 
@@ -36,7 +36,7 @@ export async function runSetup(env: { port: number }, connect: (url: string) => 
   try {
     rpc = await connect(`ws://127.0.0.1:${env.port}`);
   } catch (e) {
-    return { ok: false, lines: [`no covey daemon answers on port ${env.port}: ${message(e)}`] };
+    return { ok: false, lines: [`no covey daemon answers on port ${env.port}: ${message(e)}`, "Start one with `covey`, which also opens the TUI, or with `covey daemon`."] };
   }
   try {
     await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: LOOP_CLIENT });

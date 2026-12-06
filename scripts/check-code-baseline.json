@@ -16,7 +16,7 @@
     "mobile/src/screens/ThreadScreen.tsx :: ThreadScreen": 159,
     "packages/cli/src/loop.ts :: parseLoopArgs": 122,
     "packages/cli/src/loop.ts :: runLoop": 104,
-    "packages/cli/src/main.ts :: main": 104,
+    "packages/cli/src/main.ts :: main": 95,
     "packages/client/src/device.test.ts :: describe(…)": 154,
     "packages/daemon/src/claude.ts :: handle": 193,
     "packages/daemon/src/engine.ts :: apply": 686,

@@ -159,7 +159,9 @@ function pathLine(dir) {
   const shell = (process.env.SHELL ?? "").split("/").pop();
   if (windows) return `setx PATH "%PATH%;${dir}"`;
   if (shell === "fish") return `fish_add_path ${tilde(dir)}`;
-  return `export PATH="${tilde(dir)}:$PATH"`;
+  // `~` does not expand inside double quotes, so the line names $HOME.
+  const posix = dir.startsWith(home + "/") ? "$HOME" + dir.slice(home.length) : dir;
+  return `export PATH="${posix}:$PATH"`;
 }
 
 /** Append the PATH line to the startup file of the shell that is running us. */
