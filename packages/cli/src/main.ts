@@ -140,7 +140,7 @@ async function printInfo() {
   const c = loadDaemonConfig({ port: flag("--port") ? portFlag() : process.env.COVEY_PORT ? localPort() : undefined, bind: flag("--bind") });
   console.log(`machine id : ${c.machineId}\nname       : ${c.name}\nport       : ${c.port}\nbind       : ${c.bind}\ntoken      : ${c.token}\ndata dir   : ${dataDir()}`);
   const ts = await tailscaleSelf();
-  const host = ts?.dnsName ?? "<this-machine>.<tailnet>.ts.net";
+  const host = ts?.dnsName || "<this-machine>.<tailnet>.ts.net";
   console.log(`\nFrom another machine on your tailnet (auto-authenticated, same tailscale user):\n  covey machines add ws://${host}:${c.port} --name ${c.name}\nOutside tailscale, add --token ${c.token}`);
   const addresses = webAddresses({ port: c.port, bind: c.bind, tailnetName: ts?.dnsName, tailnetIps: ts?.ips });
   const lines = addresses.map((a) => `  ${withToken(a, c.token).padEnd(60)} ${a.kind}${a.reachable ? "" : `  (not with --bind ${c.bind}; use --bind all)`}`);
