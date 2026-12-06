@@ -52,6 +52,20 @@ pnpm run setup                           # installs, builds, and puts `covey` on
 covey                                    # opens the TUI; starts a local daemon if none is running
 ```
 
+The first time the TUI meets a machine with no project, it opens the **covey chat** and
+shows the setup checklist of that machine: Claude Code, `gh`, Tailscale, and two optional
+tools. Each row that is not ready gives the `!` command that mends it, for example
+`!claude /login`. Type that command in the chat, and covey runs it there. `covey setup`
+prints the same checklist in a terminal.
+
+The covey chat is the thread that the `covey` title row at the top of the sidebar opens. Its
+subject is covey itself: ask it to make a project, to start a thread, or what your threads
+are doing.
+
+Then press `a` in the sidebar to add a project, and `n` to start a thread in it. A project
+is a clone of a repository, or a **local project**: a directory with no repository, where
+every thread of the project works.
+
 `pnpm run setup` links a small launcher (`bin/covey`) into a directory of yours that is
 already on your PATH — `$PNPM_HOME`, `~/.local/bin` or `~/bin`. If none of them is on the
 PATH it says so and prints the line to add. To have it write that line for you:
@@ -149,6 +163,11 @@ The gear on the page lists every machine with its build, where it listens, and t
 buttons: update from git and restart, or restart alone. Both ask first, because both end
 the turns that machine runs.
 
+There is also an Android app, in `mobile/`. It shows the same threads, and it updates itself
+from a machine of yours: run `pnpm run export` in `mobile/` on that machine first, or the
+`/updates` address answers 404. *Working on it* in [docs/MOBILE.md](docs/MOBILE.md) tells how to build
+the app, and [docs/DEVICE.md](docs/DEVICE.md) is the e-paper device that talks to it.
+
 Swipe a thread row to the left to show its Archive button; the TUI can bring an archived
 thread back.
 
@@ -184,8 +203,8 @@ when the daemon is somewhere else. Nothing goes to GitHub and nothing is committ
 | `ctrl+b` | anywhere | background the running tool calls — the turn moves on, they report back |
 | `ctrl+c` ×2 | anywhere | quit |
 | `j/k` `enter` | sidebar | move, open thread / fold project / machine control panel |
-| `n` / `N` | sidebar | new thread (asks worktree vs. checkout in a repo) / straight to a worktree from HEAD |
-| `a` | sidebar | add a project: pick a repository, the branch it works from, and the machines that clone it |
+| `n` | sidebar | new thread, in a worktree of its own in a repository. When the project is on more than one machine, covey asks which machine |
+| `a` | sidebar | add a project: a repository (pick one, give a URL, or make a new one), the branch it works from and the machines that clone it; or a local project, a directory with no repository |
 | `b` | sidebar | change the branch a project's threads start from and its pull requests target |
 | `e` | sidebar | secrets: the environment a project's threads work in, or one thread's own. The agent uses them by name and never reads a value |
 | `m` | sidebar | move thread to another machine |
@@ -224,7 +243,7 @@ Press `e` on a thread to set one for that thread alone.
 
 `covey env` prints the names the thread can use. No client and no command prints a value:
 covey puts it in the session's environment, and takes it back out of anything the session
-says, so a stray `printenv` writes `[secret STRIPE_KEY]` in the transcript. It is not a
+says, so a stray `printenv` writes `[secret]` in the transcript. It is not a
 sandbox — an agent told to print a value can still print it to its own screen — but covey
 does not write it down.
 
@@ -275,8 +294,9 @@ packages/protocol   wire types shared by the daemon and every client
 packages/client     the MachineClient and the rules every client shares (node and browser)
 packages/daemon     per-machine daemon: SQLite, Claude SDK sessions, WebSocket server, tailscale auth
 packages/tui        Ink (React) terminal client
-packages/cli        `covey` entrypoint: tui | daemon | machines | info | restart | stop,
-                    and `covey issue …` / `covey pr …` for an agent inside a thread
+packages/cli        `covey` entrypoint: tui | daemon | machines | info | setup | update |
+                    restart | stop, and the commands an agent runs inside a thread
+                    (`covey pr …`, `covey timer …`; `covey --help` lists them all)
 bin/covey           launcher that setup links onto your PATH; runs its own checkout,
                     waits for it, and puts the terminal back however it died
 packages/web        the phone's client, served by the daemon
@@ -293,6 +313,9 @@ docs/media/         the demo recordings this page shows, and demo-compact.gif �
 
 Data lives in `~/.local/share/covey` (Linux), `~/Library/Application Support/covey` (macOS),
 `%APPDATA%\covey` (Windows). Override with `COVEY_HOME` (daemon) and `COVEY_CONFIG` (TUI).
+The projects live in `~/.covey/projects`: a bare clone of each repository, the worktree of
+each thread beside it, and each local project under `local/`. `COVEY_PROJECTS` moves them,
+and with `COVEY_HOME` set they go to `<COVEY_HOME>/projects`.
 `COVEY_PORT` moves the local daemon and the client that starts it off 3790, so a throwaway
 instance can run beside a real one. Stop one of them by port — `covey stop --port 3799` —
 and never by a pattern over the command line: every daemon runs the same program, so a
