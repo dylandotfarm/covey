@@ -19,14 +19,14 @@ import { ANSWER_USAGE, parseAnswerArgs, runAnswer } from "./answer.js";
 import { parseSetupArgs, runSetup, SETUP_USAGE } from "./setup.js";
 import { parseAdminArgs, runAdmin, ADMIN_USAGE } from "./admin.js";
 import { runTokenRotate, tokenHidden } from "./token.js";
+import { helpText, helpTopic } from "./help.js";
 import { openRpc } from "./loop.js";
 import { childEnv, releaseNodeEnv } from "./nodeEnv.js";
 
 const argv = process.argv.slice(2);
 // A leading flag belongs to `tui`, except for help: `covey --help` has to
 // print the usage, not open the TUI.
-const help = ["-h", "--help", "help"];
-const cmd = argv[0] && (!argv[0].startsWith("-") || help.includes(argv[0])) ? argv[0] : "tui";
+const cmd = argv[0] && (!argv[0].startsWith("-") || argv[0] === "-h" || argv[0] === "--help") ? argv[0] : "tui";
 const flag = (f: string) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
 const has = (f: string) => argv.includes(f);
 
@@ -34,14 +34,13 @@ const has = (f: string) => argv.includes(f);
 // command but the TUI can have its environment back. See `nodeEnv.ts`.
 if (cmd !== "tui" && cmd !== "open") releaseNodeEnv();
 
-// The commands that start, stop or change a daemon read a help flag before
-// anything else, so `covey daemon --help` starts no daemon and `covey stop -h`
-// stops none.
-const DAEMON_COMMANDS = ["tui", "open", "update", "daemon", "machines", "info", "restart", "stop"];
-const asksHelp = DAEMON_COMMANDS.includes(cmd) && argv.some((a) => a === "-h" || a === "--help");
+// Every command reads a help flag before anything else (#322), so
+// `covey daemon --help` starts no daemon, `covey stop -h` stops none, and
+// `covey admin --help` prints the usage of `covey admin`.
+const topic = helpTopic(argv);
 
 async function main() {
-  if (asksHelp) return usage();
+  if (topic !== null) return printHelp(topic);
   switch (cmd) {
     case "tui":
     case "open": {
@@ -89,7 +88,7 @@ async function main() {
       const sub = argv[1];
       if (sub === "add") {
         const url = argv[2]; const name = flag("--name") ?? (url ? new URL(url).hostname : "machine"); const token = flag("--token");
-        if (!url) return usage();
+        if (!url) return printHelp("machines", 2);
         cfg.machines = cfg.machines.filter((m) => m.url !== url);
         cfg.machines.push({ name, url, token });
         saveConfig(cfg); console.log(`added ${name} → ${url}`); return;
@@ -131,8 +130,7 @@ async function main() {
       process.exit((await restartLocalDaemon()) ? 0 : 1);
     case "stop":
       process.exit((await stopDaemon(flag("--port") ? portFlag() : localPort())) ? 0 : 1);
-    case "-h": case "--help": case "help": return usage();
-    default: return usage(1);
+    default: return unknownCommand();
   }
 }
 
@@ -245,45 +243,17 @@ function saveLocalToken(old: string, next: string): number {
   return n;
 }
 
-function usage(code = 0) {
-  console.log(`covey — multi-agent TUI for Claude Code
+/** A command covey does not know: the usage first and the fault last, because a person reads the last line. */
+function unknownCommand(): never {
+  console.error(`${helpText("").text}\n\ncovey: there is no command ${cmd}.`);
+  process.exit(2);
+}
 
-  covey                      open the TUI (starts a local daemon if needed)
-  covey --no-local           open the TUI without the local machine
-  covey daemon [--bind tailnet|loopback|all|<ip>] [--port N] [--name NAME]
-                             run the per-machine daemon in the foreground
-  covey machines             list saved remote machines
-  covey machines add <ws-url> [--name NAME] [--token TOKEN]
-  covey machines rm <name|url>
-  covey restart              stop the local daemon and start it again, so a new
-                             build takes effect (ends any turns it is running)
-  covey stop [--port N]      stop one daemon by port, and leave it stopped. Use
-                             this to clean up a throwaway instance; never a
-                             pattern, which matches every daemon on the machine
-  covey update               pull, rebuild and restart the local daemon. Inside the
-                             TUI, ctrl+k → "Update covey" does this and relaunches
-  covey info                 show this machine's daemon id, port, token, and pairing hint.
-                             The token shows only in a terminal of your own, never to an agent
-  covey token rotate         give this machine a new token, and tell the other machines
-
-Inside a covey thread (the /covey skill runs these):
-${LOOP_USAGE}
-${SHOW_USAGE}
-${FORGE_USAGE}
-${EVENTS_USAGE}
-${RULE_USAGE}
-${DECIDE_USAGE}
-${THREADS_USAGE}
-${ANSWER_USAGE}
-${TIMER_USAGE}
-${ENV_USAGE}
-${SETUP_USAGE}
-
-${ADMIN_USAGE}
-
-One machine, from a fresh clone: \`pnpm run setup\` builds covey and puts this
-command on your PATH. Run it again after you move the checkout.`);
-  process.exit(code);
+/** Print the help for a topic, and exit. A topic covey does not know exits 2. */
+function printHelp(topic: string, code = 0): never {
+  const out = helpText(topic);
+  (out.ok && code === 0 ? console.log : console.error)(out.text);
+  process.exit(out.ok ? code : 2);
 }
 
 const here = () => dirname(fileURLToPath(import.meta.url));

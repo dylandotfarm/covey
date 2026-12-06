@@ -702,10 +702,11 @@ The rules:
   machines`, `covey admin projects`, `covey admin extensions`, `covey admin
   extension list`, `covey threads` (with `--fleet`, `read` and `files`), `covey
   setup`, `covey events`, `covey info`, `covey env`, `covey timer`, `covey
-  answer` and `covey --help`. Put `--on <machine>` after the verb, for example
+  answer`, `covey --help` and `covey help`. Put `--on <machine>` after the verb, for example
   `covey admin projects --on box`: before the verb, the command asks. Every
   command that changes something asks the reader.
-- **Use only the commands this section and `covey --help` name.** There is no
+- **Use only the commands this section, `covey help admin` and `covey help
+  agent` name.** `covey <command> --help` shows one command. There is no
   `covey web` and no `covey url`. Do not guess a command and run it to see.
 - **Open covey on a phone with the web client.** It is off until the reader
   turns it on. `covey admin machines` says which machine serves it. When no

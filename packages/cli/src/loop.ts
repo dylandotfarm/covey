@@ -71,9 +71,7 @@ In a thread of a local project — a directory with no repository behind it:
                              project's directory, pushes it to <url> as the first commit,
                              clones it, and gives every idle thread of the project a worktree
                              and a branch of its own. The repository has to be empty; make one
-                             with \`gh repo create <name> --private\` and no --add-readme
-
-These run inside a covey thread, where COVEY_THREAD_ID is set; --thread <id> names one.`;
+                             with \`gh repo create <name> --private\` and no --add-readme`;
 
 /**
  * Read `covey issue …` or `covey pr …`. An error is a sentence for the shell,
