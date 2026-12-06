@@ -124,9 +124,14 @@ test("a failing command shows its reason in the panel, and the last good rows st
 test("a failing command with no answer yet is a reason and no rows, never an empty state", async (t) => {
   const s = setup();
   t.after(s.cleanup);
-  await s.install();
+  // The folder is locked before the approval. The approval starts a run of its
+  // own and does not wait for it, so a lock written after it could arrive after
+  // that run had already answered "ok" (#299).
   writeFileSync(join(s.folder, "BREAK"), "x");
-  await s.tick();
+  await s.install();
+  // A whole interval, so the tick runs the panel itself and waits for that run.
+  // The state below is the one this run wrote, whenever the approval's run ended.
+  await s.tick(3_600_000);
   const v = s.view();
   assert.equal(v.state, "failed");
   assert.deepEqual(v.rows, []);
