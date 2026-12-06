@@ -53,13 +53,11 @@ test("a page that names no setting is no command, on either kind of sheet", () =
 test("the decision model's choices become decisions patches", () => {
   assert.deepEqual(sheetCommand(machine, "dec:provider", "typesafe"), { type: "machine.settings", decisions: { provider: "typesafe" } });
   assert.deepEqual(sheetCommand(machine, "dec:threshold", "0.8"), { type: "machine.settings", decisions: { threshold: 0.8 } });
-  assert.deepEqual(sheetCommand(machine, "dec:behind", "on"), { type: "machine.settings", decisions: { behind: true } });
-  assert.deepEqual(sheetCommand(machine, "dec:reviewPass", "off"), { type: "machine.settings", decisions: { reviewPass: false } });
 });
 
 test("a decision text field sends its patch, and the key goes to the named secret", () => {
   assert.equal(decisionField("dec:baseUrl"), "baseUrl");
-  assert.equal(decisionField("dec:behind"), null);
+  assert.equal(decisionField("dec:threshold"), null);
   assert.deepEqual(decisionFieldCommand("model", " jev-latest ", null), { type: "machine.settings", decisions: { model: "jev-latest" } });
   assert.deepEqual(decisionFieldCommand("key", "k", null), { type: "machine.setSecrets", secrets: [{ key: "JEV_API_KEY", value: "k" }] });
   assert.equal(decisionFieldCommand("model", "  ", null), null);

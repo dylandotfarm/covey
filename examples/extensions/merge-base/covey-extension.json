@@ -1,0 +1,12 @@
+{
+  "name": "merge-base",
+  "description": "A sample rule: when a pull request is behind its base and the merge is clean, ask the decision model, merge the base into the branch, and let covey push it, so no turn goes to the author.",
+  "rules": [
+    {
+      "id": "behind.merge",
+      "on": "pr.checks",
+      "match": { "role": "author", "block": "behind" },
+      "do": [{ "run": ["node", "./merge-base.mjs"], "handles": true, "worktree": true, "timeout": "2m" }]
+    }
+  ]
+}

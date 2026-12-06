@@ -7,7 +7,7 @@ import { MAX_QUESTIONS, ask, askDecision, decisionReady, decisionRequestError, e
 
 const QUESTION: Question = { type: "choice", instructions: "merge?", criteria: { do: "yes", wake: "no" } };
 const D: Decision = { state: { base: "main" }, questions: { action: QUESTION } };
-const cfg = (provider: DecisionSettings["provider"], baseUrl: string): DecisionSettings => ({ provider, baseUrl, model: "m-1", secret: "KEY", behind: true });
+const cfg = (provider: DecisionSettings["provider"], baseUrl: string): DecisionSettings => ({ provider, baseUrl, model: "m-1", secret: "KEY" });
 
 interface Seen { url: string; headers: IncomingMessage["headers"]; body: { model?: string; input?: Record<string, unknown>; messages?: { content: string }[] } & Record<string, unknown> }
 

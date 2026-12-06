@@ -381,8 +381,8 @@ test("a move that fails after the project came back says what it already did", a
 });
 
 test("covey admin decisions sends machine.settings with the decisions field alone", () => {
-  assert.deepEqual(commands("admin decisions --provider typesafe --base-url https://api.typesafe.ai --model jev-latest --secret JEV_API_KEY --behind on --review-pass off"), [
-    { type: "machine.settings", decisions: { provider: "typesafe", baseUrl: "https://api.typesafe.ai", model: "jev-latest", secret: "JEV_API_KEY", behind: true, reviewPass: false } },
+  assert.deepEqual(commands("admin decisions --provider typesafe --base-url https://api.typesafe.ai --model jev-latest --secret JEV_API_KEY"), [
+    { type: "machine.settings", decisions: { provider: "typesafe", baseUrl: "https://api.typesafe.ai", model: "jev-latest", secret: "JEV_API_KEY" } },
   ]);
   assert.deepEqual(commands("admin decisions off"), [{ type: "machine.settings", decisions: null }]);
   assert.deepEqual(commands("admin decisions --threshold 0.8"), [{ type: "machine.settings", decisions: { threshold: 0.8 } }]);
@@ -390,7 +390,7 @@ test("covey admin decisions sends machine.settings with the decisions field alon
 });
 
 test("covey admin decisions refuses a wrong word by name", () => {
-  for (const line of ["admin decisions", "admin decisions --provider nope", "admin decisions --behind maybe", "admin decisions --secret PATH", "admin decisions --threshold 0.4", "admin decisions --threshold 1.2", "admin decisions --threshold high"]) {
+  for (const line of ["admin decisions", "admin decisions --provider nope", "admin decisions --behind on", "admin decisions --secret PATH", "admin decisions --threshold 0.4", "admin decisions --threshold 1.2", "admin decisions --threshold high"]) {
     assert.ok(error(line).length > 0, line);
   }
 });

@@ -196,7 +196,7 @@ function machinePanelOptions(app: AppCtx, ctx: MachinePanelCtx): PickOption[] {
   ];
   // The small model that makes mechanical watch decisions (#206). Off unless
   // a reader sets it, so the label says so before it says anything else.
-  opts.push({ id: "decisions", label: `Decision model: ${settings.decisions?.behind ? "on" : "off"}`, hint: settings.decisions?.model || "a small model for mechanical jobs" });
+  opts.push({ id: "decisions", label: `Decision model: ${settings.decisions?.model ? "set" : "not set"}`, hint: settings.decisions?.model || "a small model for mechanical jobs" });
   opts.push(...extensionRow(state, machineKey));
   if (m.update) opts.push({ id: "log", label: "Show the last update's log", hint: m.update.state });
   // The same for a `claude update`. Without it the only account of a failed

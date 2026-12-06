@@ -6,7 +6,7 @@
  * Every write goes to the machine the panel is about, because the key lives
  * there and nowhere else.
  */
-import { DECISION_HOSTS, DEFAULT_DECISION_SECRET, decisionMissing, decisionOnNote, decisionRows, thresholdChoices, type DecisionRowId } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_DECISION_SECRET, decisionMissing, decisionRows, thresholdChoices, type DecisionRowId } from "@covey/client";
 import { secretKeyError, type DecisionProvider } from "@covey/protocol";
 import type { AppCtx } from "./model.js";
 import type { MachinePanelCtx } from "./settings.js";
@@ -60,15 +60,5 @@ function pickRow(app: AppCtx, ctx: MachinePanelCtx, id: DecisionRowId, done: (p:
         if (!v.trim()) return void store.notify("the key is unchanged: it needs a value", "error");
         done(store.setMachineKey(machineKey, d?.secret ?? DEFAULT_DECISION_SECRET, v.trim()));
       }, "paste it; the characters stay hidden", again);
-    case "behind":
-    case "reviewPass": {
-      const on = !(d?.[id] === true);
-      const missing = on ? decisionMissing(d, info.decisionKeySet) : null;
-      if (missing) return void store.notify(`${info.name}: ${missing} first`, "error");
-      store.setOverlay(null);
-      done(store.setMachineDecisions(machineKey, { [id]: on }));
-      if (on) store.notify(decisionOnNote(info.name, id));
-      return;
-    }
   }
 }

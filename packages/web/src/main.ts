@@ -538,8 +538,6 @@ function sheetCommand(target: SheetTarget, page: string, id: string): Command | 
     case "idle": return { type: "machine.settings", sessionIdleMinutes: budgetValue(id) };
     case `${DECISION_ROW}provider`: return { type: "machine.settings", decisions: { provider: id as DecisionProvider } };
     case `${DECISION_ROW}threshold`: return { type: "machine.settings", decisions: { threshold: Number(id) } };
-    case `${DECISION_ROW}behind`: return { type: "machine.settings", decisions: { behind: id === "on" } };
-    case `${DECISION_ROW}reviewPass`: return { type: "machine.settings", decisions: { reviewPass: id === "on" } };
     default: return null;
   }
 }

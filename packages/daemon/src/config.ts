@@ -447,5 +447,5 @@ export function decisionSettings(value: unknown): DecisionSettings | null {
   const v = value as Record<string, unknown>;
   if (!DECISION_PROVIDERS.includes(v.provider as DecisionProvider) || typeof v.baseUrl !== "string" || typeof v.model !== "string" || typeof v.secret !== "string") return null;
   const threshold = decisionThresholdOf(v.threshold);
-  return { provider: v.provider as DecisionProvider, baseUrl: v.baseUrl.trim().replace(/\/+$/, ""), model: v.model.trim(), secret: v.secret.trim(), behind: v.behind === true, reviewPass: v.reviewPass === true, ...(threshold !== null ? { threshold } : {}) };
+  return { provider: v.provider as DecisionProvider, baseUrl: v.baseUrl.trim().replace(/\/+$/, ""), model: v.model.trim(), secret: v.secret.trim(), ...(threshold !== null ? { threshold } : {}) };
 }

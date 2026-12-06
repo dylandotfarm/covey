@@ -606,7 +606,7 @@ covey admin project copy <project> --to <machine>
 covey admin chat move --to <machine>     moves this chat to another machine of the fleet;
                                          asks the reader first, and happens when this turn ends
 covey admin model <model>|default --project P | --thread T | --machine
-covey admin decisions off | [--provider P] [--base-url U] [--model M] [--secret NAME] [--threshold N] [--behind on|off] [--review-pass on|off]
+covey admin decisions off | [--provider P] [--base-url U] [--model M] [--secret NAME] [--threshold N]
                                          the small decision model (#206); off by default, off clears it.
                                          The key is a secret named by --secret (default JEV_API_KEY), set with the next line.
                                          --threshold is the lowest probability of the model's answer that covey
@@ -732,6 +732,12 @@ The rules:
   directory to `$COVEY_HOME/extensions/` (`~/.covey/extensions/` when `COVEY_HOME` is
   unset), then `covey admin extension save box-status --covey` and `covey admin extension
   approve box-status`, which asks the reader. Do not edit the files in the checkout.
+- **Read `merge-base` or `review-pass` before you write a rule that asks the decision
+  model.** Both are in `examples/extensions/` and both are off. `merge-base` merges a base
+  that moved into the thread's branch on a sure `do` and asks covey to push; `review-pass`
+  stops the reviewer's turn for a push that left the diff as it was. Each is one
+  `handles` rule in the worktree that calls `covey decide`, and each README lists the rules
+  it keeps. Covey builds no use of the decision model itself: a use is an extension.
 - **An extension can be switched off without being removed.** `covey admin extension
   disable <name>` keeps the files, the rev and the approval, and the extension runs
   nothing: no skill, rule, source, panel, forge preset or secret reaches anything. The

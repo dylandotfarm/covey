@@ -111,8 +111,8 @@ named by as much of its id as names one, or a project by its title.
   covey admin model <model>|default --project P | --thread T | --machine
                              default takes the choice back, so the next wider one decides
   covey admin decisions off|[--provider P] [--base-url U] [--model M] [--secret NAME]
-                         [--threshold 0.5-1] [--behind on|off] [--review-pass on|off]
-                             the small decision model that spares a thread a turn. off clears it.
+                         [--threshold 0.5-1]
+                             the small decision model that covey decide asks. off clears it.
                              The key is a secret: covey admin secret set <NAME> --machine|--project P
   covey admin secret set <NAME> --project P | --thread T | --machine  --from-env VAR | --stdin
   covey admin secret unset <NAME> --project P | --thread T | --machine
@@ -129,7 +129,7 @@ Put --on <machine> on any of the others to act on that machine: covey admin --on
 A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--behind", "--review-pass", "--threshold"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--threshold"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey", "--finish"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -305,19 +305,13 @@ function parseDecisions(word: string | undefined, flags: Map<string, string | tr
     if (bad) return { error: bad };
     set.secret = secret;
   }
-  for (const [flag, key] of [["--behind", "behind"], ["--review-pass", "reviewPass"]] as const) {
-    const v = str(flags, flag);
-    if (v === undefined) continue;
-    if (v !== "on" && v !== "off") return { error: `${flag} takes on or off` };
-    set[key] = v === "on";
-  }
   const threshold = str(flags, "--threshold");
   if (threshold !== undefined) {
     const t = threshold === "default" ? null : decisionThresholdOf(threshold.trim() === "" ? NaN : Number(threshold));
     if (t === null && threshold !== "default") return { error: `--threshold takes a number from ${DECISION_THRESHOLD_MIN} to 1, the lowest probability of the model's answer that covey acts on, or default (${DECISION_THRESHOLD_DEFAULT})` };
     set.threshold = t;
   }
-  if (Object.keys(set).length === 0) return { error: "covey admin decisions needs off, or one of --provider, --base-url, --model, --secret, --threshold, --behind, --review-pass" };
+  if (Object.keys(set).length === 0) return { error: "covey admin decisions needs off, or one of --provider, --base-url, --model, --secret, --threshold" };
   return { request: { kind: "decisions", set } };
 }
 
