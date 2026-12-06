@@ -610,7 +610,7 @@ retire a machine, move its threads, then delete its project with
 machine where it started: a laptop that sleeps makes a chat that wakes late.
 The move carries the conversation and the chat's files to `box`, where covey
 makes the chat project and `box`'s own daemon gives the new session its own
-admin key. Then `dylan`'s copy of the chat is deleted, with its transcript.
+admin key. Then the copy of the chat on this machine is deleted, with its transcript.
 The files stay on disk in the old directory, as for any deleted local project.
 Three things hold:
 
@@ -775,8 +775,8 @@ The rules:
   reader's message show the text. Write the extension's skill so that it lists its action ids,
   because an agent offers an id it was told. An id that two extensions define is live in neither.
 - **A machine secret** (`covey admin secret set NAME --machine --stdin`, and `--on box` for
-  another machine) is for an extension's commands alone: a command gets it only when the
-  manifest names it, and no session's environment holds it. Each machine needs its own
+  another machine) is for an extension's commands and for the key of the decision model: a
+  command gets it only when the manifest names it, and no session's environment holds it. Each machine needs its own
   value; one is never copied. An extension that names a secret the machine lacks is
   suspended there until the reader sets it.
 - **A delete asks the reader.** Covey puts an approval in this conversation and

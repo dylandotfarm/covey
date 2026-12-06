@@ -20,7 +20,7 @@
  * A project is *copied*, never moved: the destination gains a member of the
  * project's pool and the source loses nothing. See `project.copy` in CLAUDE.md.
  */
-import { projectPool } from "@covey/client";
+import { cleanRemote, projectPool } from "@covey/client";
 import { threadIsBusy, type Command, type MachineInfo, type Project, type Thread, type ThreadExport } from "@covey/protocol";
 import { findProject, findThread, type AdminSnapshot } from "./admin.js";
 import type { Rpc } from "./loop.js";
@@ -95,25 +95,6 @@ export async function moveThread(here: Rpc, from: MoveSide, to: MoveSide, req: {
     throw new Error(`${why}.${left || " Nothing changed on either machine."}`.replace("..", "."));
   }
   return `moved the thread ${plan.thread.id.slice(0, 8)} (${plan.thread.title}) from ${from.name} to ${to.name}, where it is ${landed.threadId.slice(0, 8)}`;
-}
-
-/**
- * A URL for a project that carries no credential, or null. The remote goes
- * as it is when nothing in it is secret (an ssh form, or an https URL with no
- * userinfo). A password or a token in the userinfo is the reader's own
- * credential, so it never leaves this machine: the URL is then built from the
- * repository's name, as `https://` plus `repositoryIdentity`, and each machine
- * works out its own way to clone it (`cloneUrlsFor`).
- */
-export function cleanRemote(p: Pick<Project, "remoteUrl" | "repositoryIdentity">): string | null {
-  const url = p.remoteUrl?.trim();
-  if (url) {
-    const m = /^([a-z+]+):\/\/([^/]*)@/i.exec(url);
-    const secret = m ? (m[1]!.toLowerCase() !== "ssh" || m[2]!.includes(":")) : false;
-    if (!secret) return url;
-  }
-  const id = p.repositoryIdentity;
-  return id && /^[^/\s@:]+\.[^/\s@:]+\/[^\s@]+\/[^\s@]+$/.test(id) ? `https://${id}.git` : null;
 }
 
 /**

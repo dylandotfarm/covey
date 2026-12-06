@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Command, Project, Thread } from "@covey/protocol";
-import { cleanRemote } from "./adminMove.js";
+import { cleanRemote } from "@covey/client";
 import { adminCommands, findProject, parseAdminArgs, renderProjects, runAdmin, type AdminRequest, type AdminSnapshot, type AdminVerb } from "./admin.js";
 import type { Rpc } from "./loop.js";
 

@@ -450,8 +450,8 @@ export class Extensions {
 
   /**
    * The environment of one command of an extension: the machine secrets its
-   * manifest names, and nothing else. This is the only reader of a machine
-   * secret's value. It throws when the extension is not approved here or
+   * manifest names, and nothing else. This and `Engine.decisionKey` are the
+   * two readers of a machine secret's value. It throws when the extension is not approved here or
    * when a named secret has no value, so a command never runs with an empty
    * one.
    */
