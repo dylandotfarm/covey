@@ -38,7 +38,7 @@ import { readFileSync } from "node:fs";
 import { describeDestructive, fleetKey, fleetOf } from "@covey/client";
 import {
   ADMIN_DESTRUCTIVE, DECISION_PROVIDERS, DECISION_THRESHOLD_DEFAULT, DECISION_THRESHOLD_MIN, decisionThresholdOf, PROTOCOL_VERSION, isChatProject, secretKeyError,
-  type Command, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread,
+  type Command, type DecisionPatch, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread,
 } from "@covey/protocol";
 import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionFleet, type ExtensionVerb } from "./adminExtension.js";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
@@ -76,7 +76,7 @@ export type AdminVerb =
   | { kind: "chat.move"; to: string; finish?: boolean; token?: string }
   | { kind: "model"; model: string | null; scope: AdminScope }
   | { kind: "secret"; key: string; value: string | null; scope: AdminScope }
-  | { kind: "decisions"; set: Partial<DecisionSettings> | null };
+  | { kind: "decisions"; set: DecisionPatch | null };
 
 export const ADMIN_USAGE = `From the covey chat only. Each acts on this machine, or with --on <machine> on another
 machine of the fleet. A project or a thread is named by as much of its id as names one,
@@ -285,7 +285,7 @@ function parseModel(model: string | undefined, flags: Map<string, string | true>
 function parseDecisions(word: string | undefined, flags: Map<string, string | true>): { request: AdminVerb } | { error: string } {
   if (word === "off") return { request: { kind: "decisions", set: null } };
   if (word) return { error: "covey admin decisions takes off, or flags" };
-  const set: Partial<DecisionSettings> = {};
+  const set: DecisionPatch = {};
   const provider = str(flags, "--provider");
   if (provider !== undefined) {
     if (!(DECISION_PROVIDERS as readonly string[]).includes(provider)) return { error: `the provider is one of ${DECISION_PROVIDERS.join(", ")}` };
@@ -307,8 +307,8 @@ function parseDecisions(word: string | undefined, flags: Map<string, string | tr
   }
   const threshold = str(flags, "--threshold");
   if (threshold !== undefined) {
-    const t = decisionThresholdOf(threshold.trim() === "" ? NaN : Number(threshold));
-    if (t === null) return { error: `--threshold takes a number from ${DECISION_THRESHOLD_MIN} to 1, the lowest probability of the model's answer that covey acts on (default ${DECISION_THRESHOLD_DEFAULT})` };
+    const t = threshold === "default" ? null : decisionThresholdOf(threshold.trim() === "" ? NaN : Number(threshold));
+    if (t === null && threshold !== "default") return { error: `--threshold takes a number from ${DECISION_THRESHOLD_MIN} to 1, the lowest probability of the model's answer that covey acts on, or default (${DECISION_THRESHOLD_DEFAULT})` };
     set.threshold = t;
   }
   if (Object.keys(set).length === 0) return { error: "covey admin decisions needs off, or one of --provider, --base-url, --model, --secret, --threshold, --behind, --review-pass" };

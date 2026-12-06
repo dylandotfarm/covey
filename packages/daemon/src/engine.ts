@@ -38,7 +38,7 @@ import { ShellRun, shellTurnText } from "./shellRun.js";
 import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
-import { DECISION_PROVIDERS, DECISION_THRESHOLD_MIN, decisionThresholdOf, type DecisionProvider } from "@covey/protocol";
+import { DECISION_PROVIDERS, DECISION_THRESHOLD_MIN, decisionThresholdOf, type DecisionPatch, type DecisionProvider } from "@covey/protocol";
 import type { DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
@@ -3168,7 +3168,11 @@ export class Engine {
     const branch = fresh.pullRequest?.branch ?? fresh.branch ?? "";
     const into = `${base} into ${branch || "the branch"}`;
     // A refusal before the model is asked. It says so, and never that it asked.
-    const skip = (why: string): string => {
+    let key: string | undefined;
+    const skip = (cause: string): string => {
+      // The key, once found, is taken out of all three: a git error is the one
+      // outside text here.
+      const why = key ? redactKey(cause, key) : cause;
       this.note(fresh.id, "info", `Covey did not merge ${into} itself, and did not ask ${model}: ${why}. It sends the turn instead.`);
       this.opts.log?.(`decision behind skipped thread=${fresh.id.slice(0, 8)}: ${why}`);
       return `Covey did not ask ${model} whether to merge ${base} itself: ${why}.`;
@@ -3177,7 +3181,7 @@ export class Engine {
       const d: DecisionSettings = cfg;
       return skip(`the decision model is not set up (${!d.baseUrl ? "no base URL" : !d.model ? "no model" : "no key name"})`);
     }
-    const key = this.decisionKey(cfg.secret, fresh.projectId);
+    key = this.decisionKey(cfg.secret, fresh.projectId);
     if (!key) return skip(`the key ${cfg.secret} is not set on this machine or on this project`);
     if (!fresh.worktreePath) return skip("the thread has no worktree on this machine");
     if (!branch) return skip("the thread's branch is not known");
@@ -3197,7 +3201,7 @@ export class Engine {
       this.opts.log?.(`decision behind merged thread=${fresh.id.slice(0, 8)} head=${out.head}${sure}`);
       return null;
     }
-    if (!out.asked) return redactKey(skip(out.why), key);
+    if (!out.asked) return skip(out.why);
     // Only an outcome that asked the model may say it did.
     this.note(fresh.id, "info", redactKey(`Covey asked ${model} whether to merge ${into} itself, and sends the turn instead: ${out.why}.`, key));
     this.opts.log?.(redactKey(`decision behind woke thread=${fresh.id.slice(0, 8)}: ${out.why}`, key));
@@ -5755,6 +5759,8 @@ function redactKey(text: string, key: string): string {
 /** The decision model after a patch: the fields given change, the rest stay. */
 /** A threshold out of range is refused by name, never moved into range. */
 function thresholdPatch(next: unknown, cur: number | undefined): { threshold?: number } {
+  // `null` clears the field, so the record follows the default if it moves.
+  if (next === null) return {};
   if (next !== undefined && decisionThresholdOf(next) === null) {
     throw new EngineError("bad_setting", `the threshold of the decision model must be a number from ${DECISION_THRESHOLD_MIN} to 1, not ${String(next)}`);
   }
@@ -5762,7 +5768,7 @@ function thresholdPatch(next: unknown, cur: number | undefined): { threshold?: n
   return t !== null ? { threshold: t } : {};
 }
 
-export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: Partial<DecisionSettings>): DecisionSettings {
+export function mergeDecisions(cur: DecisionSettings | null | undefined, patch: DecisionPatch): DecisionSettings {
   const base: DecisionSettings = cur ?? { provider: "typesafe", baseUrl: "", model: "", secret: "JEV_API_KEY", behind: false };
   return {
     provider: DECISION_PROVIDERS.includes(patch.provider as DecisionProvider) ? patch.provider as DecisionProvider : base.provider,

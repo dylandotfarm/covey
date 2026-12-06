@@ -372,6 +372,7 @@ test("covey admin decisions sends machine.settings with the decisions field alon
   ]);
   assert.deepEqual(commands("admin decisions off"), [{ type: "machine.settings", decisions: null }]);
   assert.deepEqual(commands("admin decisions --threshold 0.8"), [{ type: "machine.settings", decisions: { threshold: 0.8 } }]);
+  assert.deepEqual(commands("admin decisions --threshold default"), [{ type: "machine.settings", decisions: { threshold: null } }]);
 });
 
 test("covey admin decisions refuses a wrong word by name", () => {

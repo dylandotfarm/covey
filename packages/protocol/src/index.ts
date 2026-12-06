@@ -285,6 +285,9 @@ export interface DecisionSettings {
   threshold?: number;
 }
 
+/** A change to the decision model. `threshold: null` clears the field, so the default applies. */
+export type DecisionPatch = Partial<Omit<DecisionSettings, "threshold">> & { threshold?: number | null };
+
 /** The threshold of a decision model that names none. */
 export const DECISION_THRESHOLD_DEFAULT = 0.7;
 /** The lowest threshold covey takes: below one half, the other answer is likelier. */
@@ -3159,7 +3162,7 @@ export type Command =
       /** Archive a thread when its pull request merges; `false` turns it off. */
       archiveOnMerge?: boolean | null;
       /** The decision model (#206). The fields given are changed, the others stay; `null` clears all. */
-      decisions?: Partial<DecisionSettings> | null;
+      decisions?: DecisionPatch | null;
       /** Which fleet this machine belongs to; `null` or the default name puts it back in the default fleet. */
       fleet?: string | null;
       /** Listen on these addresses from now on: `loopback`, `tailnet`, `all`, or one address. */

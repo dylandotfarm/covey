@@ -1078,3 +1078,11 @@ test("a switch that is on with no model set still says why nothing was asked", a
   await s.poll();
   assert.match(s.notes("t1").at(-1)!, /the decision model is not set up \(no model\)/);
 });
+
+test("a threshold out of range is refused by name, and null clears it back to the default", async () => {
+  const { mergeDecisions } = await import("./engine.js");
+  const cur = { provider: "typesafe" as const, baseUrl: "http://x", model: "m", secret: "K", behind: true, threshold: 0.8 };
+  assert.throws(() => mergeDecisions(cur, { threshold: 1.2 }), /from 0\.5 to 1, not 1\.2/);
+  assert.equal(mergeDecisions(cur, { behind: false }).threshold, 0.8, "a patch that names no threshold keeps it");
+  assert.equal("threshold" in mergeDecisions(cur, { threshold: null }), false);
+});
