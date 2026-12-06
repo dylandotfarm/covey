@@ -1,4 +1,4 @@
-import { width } from "./lines.js";
+import { clusterWidth, cutTo, graphemes, width } from "./width.js";
 
 /**
  * Pure text-editing model for the composer.
@@ -44,16 +44,12 @@ const TAB_WIDTH = 2;
 
 /** Make a pasted chunk safe to put in the draft.
  *
- *  Line endings become LF, and tabs become spaces. The tab matters because
- *  `width()` counts it as one column but a terminal paints it out to the next
- *  tab stop, which is up to eight. The wrap in `wrapEditorLines` then makes a
- *  row that is too wide, the row overflows the main pane, and the overflow
- *  paints over the sidebar.
- *
- *  `width()` cannot correct this itself. The width of a tab depends on the
- *  column it starts at, and `width()` gets a string with no column. So the tab
- *  is removed at the door instead. After this, one character of a pasted line
- *  is one column, and the caret arithmetic below stays correct. */
+ *  Line endings become LF, and tabs become spaces. The tab matters because a
+ *  terminal paints it out to the next tab stop, and the width of a tab
+ *  depends on the column it starts at, which `width()` does not get. A row
+ *  with a tab in it can then overflow the main pane and paint over the
+ *  sidebar. So the tab is removed at the door, as the transcript expands its
+ *  own tabs before it paints them (#24). */
 export function normalisePaste(s: string): string {
   return s.replace(/\r\n?/g, "\n").replace(/\t/g, " ".repeat(TAB_WIDTH));
 }
@@ -92,22 +88,41 @@ export function wrapEditorLines(value: string, w: number): VisualLine[] {
   return out;
 }
 
+/** The offset of each grapheme cluster of `text`, and `text.length` last.
+ *  A row may start or end only at one of these, so the wrap never cuts an
+ *  accent from its letter or an emoji in half (#24). */
+function clusterBounds(text: string): { at: number[]; w: number[] } {
+  const at: number[] = [];
+  const w: number[] = [];
+  let i = 0;
+  for (const g of graphemes(text)) { at.push(i); w.push(clusterWidth(g)); i += g.length; }
+  at.push(i);
+  return { at, w };
+}
+
 function wrapOne(text: string, base: number, w: number, out: VisualLine[]): void {
   if (text.length === 0) {
     out.push({ text: "", start: base, end: base });
     return;
   }
+  const b = clusterBounds(text);
+  const bound = new Set(b.at);
+  /** The first cluster boundary at or after `i`. */
+  const snap = (i: number) => { while (i < text.length && !bound.has(i)) i++; return i; };
   let start = 0;
+  let k = 0; // the index of the cluster that starts at `start`
   while (start < text.length) {
-    // Longest prefix of text[start..] that fits in w columns.
-    let end = start;
+    // Longest run of whole clusters from `start` that fits in w columns. The
+    // first cluster always goes, so a cluster wider than the row cannot stall.
+    let j = k;
     let acc = 0;
-    while (end < text.length) {
-      const cw = width(text[end]!);
-      if (acc + cw > w) break;
+    while (j < b.w.length) {
+      const cw = b.w[j]!;
+      if (acc + cw > w && j > k) break;
       acc += cw;
-      end++;
+      j++;
     }
+    const end = b.at[j]!;
     if (end >= text.length) {
       out.push({ text: text.slice(start), start: base + start, end: base + text.length });
       return;
@@ -116,23 +131,50 @@ function wrapOne(text: string, base: number, w: number, out: VisualLine[]): void
     // single token longer than the line, so hard-break it.
     let brk = -1;
     for (let i = end; i > start; i--) {
-      if (isSpace(text[i])) { brk = i; break; }
+      if (isSpace(text[i]) && bound.has(i)) { brk = i; break; }
     }
     let next: number;
     let shown: number;
     if (brk > start) {
       let ws = brk;
       while (ws < text.length && isSpace(text[ws])) ws++;
-      next = ws;
+      next = snap(ws);
       shown = brk; // trailing spaces are owned by the row but not painted
     } else {
       next = end;
       shown = end;
     }
-    if (next <= start) next = start + 1; // never stall
+    if (next <= start) next = b.at[k + 1]!; // never stall
     out.push({ text: text.slice(start, shown), start: base + start, end: base + next });
     start = next;
+    while (b.at[k]! < start) k++;
   }
+}
+
+/** The caret after the grapheme cluster at `caret`: one arrow key, one
+ *  forward delete. A cluster is one character to the reader, so the caret
+ *  never stops inside one, and a delete never leaves half of an emoji. */
+export function nextCaret(v: string, caret: number): number {
+  if (caret >= v.length) return v.length;
+  const end = lineEnd(v, caret);
+  if (caret === end) return caret + 1; // the newline
+  const g = graphemes(v.slice(caret, end))[0]!;
+  return caret + g.length;
+}
+
+/** The caret before the grapheme cluster that ends at `caret`. */
+export function prevCaret(v: string, caret: number): number {
+  if (caret <= 0) return 0;
+  const start = lineStart(v, caret);
+  if (caret === start) return caret - 1; // the newline
+  const gs = graphemes(v.slice(start, caret));
+  return caret - gs[gs.length - 1]!.length;
+}
+
+/** The grapheme cluster that starts at `i`, or `""` at the end of `text`.
+ *  The composer paints the caret over it. */
+export function clusterAt(text: string, i: number): string {
+  return i >= text.length ? "" : graphemes(text.slice(i))[0]!;
 }
 
 /** Row/column of the caret within `lines`. */
@@ -147,11 +189,18 @@ export function caretToVisual(lines: VisualLine[], caret: number): { row: number
   return { row, col: Math.max(0, Math.min(caret - line.start, line.text.length)) };
 }
 
-/** Inverse of `caretToVisual`, clamped into range. */
+/** Inverse of `caretToVisual`, clamped into range. `col` is an offset into
+ *  the row's text, and it moves back to the start of the cluster it falls in. */
 export function visualToCaret(lines: VisualLine[], row: number, col: number): number {
   if (lines.length === 0) return 0;
   const line = lines[Math.max(0, Math.min(row, lines.length - 1))]!;
-  return line.start + Math.max(0, Math.min(col, line.text.length));
+  const at = Math.max(0, Math.min(col, line.text.length));
+  let start = 0;
+  for (const g of graphemes(line.text)) {
+    if (start + g.length > at) break;
+    start += g.length;
+  }
+  return line.start + start;
 }
 
 // ---------------------------------------------------------------------------
@@ -200,11 +249,11 @@ export function insert(s: EditState, text: string): EditState {
 }
 
 export function deleteBack(s: EditState): EditState {
-  return s.caret === 0 ? s : cut(s.value, s.caret - 1, s.caret);
+  return s.caret === 0 ? s : cut(s.value, prevCaret(s.value, s.caret), s.caret);
 }
 
 export function deleteForward(s: EditState): EditState {
-  return s.caret >= s.value.length ? s : cut(s.value, s.caret, s.caret + 1);
+  return s.caret >= s.value.length ? s : cut(s.value, s.caret, nextCaret(s.value, s.caret));
 }
 
 /** cmd+backspace — delete to the start of the current line. When the caret
@@ -239,5 +288,9 @@ export function moveVisualRow(s: EditState, lines: VisualLine[], delta: -1 | 1):
   const next = row + delta;
   if (next < 0) return 0;
   if (next >= lines.length) return s.value.length;
-  return visualToCaret(lines, next, col);
+  // Keep the screen column, not the offset: a row of wide characters holds
+  // half as many of them in the same columns.
+  const target = lines[next]!;
+  const cols = width(lines[row]!.text.slice(0, col));
+  return target.start + cutTo(target.text, cols).length;
 }

@@ -17,6 +17,7 @@ import { DEFAULT_THEME, THEMES, asThemeId, setTheme, themeFor, themeId } from ".
 import { AnsiLog } from "./ansi.js";
 import { TermScreen } from "./termScreen.js";
 import { TERMINAL_HISTORY, TERMINAL_ROWS, echoLine } from "./shell.js";
+import { cutTo } from "./width.js";
 
 /**
  * How many timeline items a thread opens with when the reader means it. Big
@@ -874,7 +875,7 @@ export class Store {
   private noticeTransition(ms: MachineState, prev: Thread, next: Thread) {
     const news = threadNews(prev, next);
     if (!news) return;
-    const who = `${next.title.slice(0, 40)} @${ms.info?.name ?? ms.saved.name}`;
+    const who = `${cutTo(next.title, 40)} @${ms.info?.name ?? ms.saved.name}`;
     // News that marks nothing is news the reader cannot act on — a turn that
     // ended into a review. It gets the line and not the bell, because silence
     // would read as a thread that stalled.

@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { wrapSpans, markdownToLines, renderItem, elide, truncate, width, selectedText, highlightLine, colToIndex, isSystemMessage, lineText, lineWidth, activityLine } from "./lines.js";
+import { wrapSpans, markdownToLines, renderItem, elide, truncate, width, selectedText, highlightLine, colToIndex, indexToCol, diffToLines, type Line, isSystemMessage, lineText, lineWidth, activityLine } from "./lines.js";
 import { T } from "./theme.js";
+import stringWidth from "string-width";
+import { expandTabs, TAB_STOP } from "./width.js";
 
 const text = (l: { text: string }[]) => l.map((s) => s.text).join("");
 
@@ -362,4 +364,69 @@ test("the activity row says when a background task woke the turn", () => {
   const woken = activityLine({ tick: 0, elapsedMs: 1000, tools: 2, toolActive: true, unprompted: true });
   assert.ok(lineText(woken).includes("a background task woke this"), lineText(woken));
   assert.ok(lineText(woken).includes("running tool"), "it still says which kind of work is in flight");
+});
+
+// #24: rows that hold combining marks, ZWJ emoji and tabs, the cases the issue measured.
+const E_ACUTE = "e\u0301"; // e and a combining acute: one é
+const FAMILY = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}"; // four people, three ZWJ
+const HEART = "\u2764\uFE0F";
+const THUMB = "\u{1F44D}\u{1F3FD}";
+const FLAG = "\u{1F1EC}\u{1F1E7}";
+
+/** What every row of a wrap paints, by the measure ink uses, and the rule
+ *  that no tab reaches the terminal. */
+function assertRowsFit(lines: Line[], w: number, what: string): void {
+  for (const l of lines) {
+    const text = l.map((sp) => sp.text).join("");
+    assert.ok(!text.includes("\t"), `${what}: a tab reached a painted row`);
+    assert.ok(stringWidth(text) <= w, `${what}: a row painted ${stringWidth(text)} columns of ${w}: ${JSON.stringify(text)}`);
+  }
+}
+
+test("every wrapped transcript row of each #24 case paints inside its budget", () => {
+  const cases: [string, string][] = [
+    ["combining mark", `caf${E_ACUTE} `.repeat(30)],
+    ["combining mark in one long token", E_ACUTE.repeat(60)],
+    ["ZWJ family", `${FAMILY} `.repeat(30)],
+    ["ZWJ family in one long token", FAMILY.repeat(30)],
+    ["tab in the transcript", "\tif (x) {\n\t\treturn y;\n\t}".split("\n").join(" ")],
+    ["tab-indented Makefile row", "build:\n\t$(CC) -o covey main.c util.c widths.c terminal.c screen.c rows.c".replace("\n", " ")],
+    ["mixed", `${FLAG}${THUMB}${HEART} 中文 ${E_ACUTE}\t${FAMILY} `.repeat(12)],
+  ];
+  for (const w of [7, 10, 16, 23, 40]) {
+    for (const [what, text] of cases) {
+      const lines = wrapSpans([{ text }], w);
+      assertRowsFit(lines, w, `${what} at ${w}`);
+      // Nothing is lost: the rows put back together hold every cluster.
+      const joined = lines.map((l) => l.map((sp) => sp.text).join("")).join("");
+      assert.equal(joined.replace(/\s+/g, ""), expandTabs(text).replace(/\s+/g, ""), `${what} at ${w} lost text`);
+    }
+  }
+});
+
+test("a tab in one span is expanded from the column the span starts at", () => {
+  const lines = wrapSpans([{ text: "ab" }, { text: "\tc" }], 40);
+  assert.equal(lines[0]!.map((sp) => sp.text).join(""), "ab" + " ".repeat(TAB_STOP - 2) + "c");
+});
+
+test("a cluster wider than the whole row goes on a row of its own and does not hang", () => {
+  const lines = wrapSpans([{ text: FAMILY.repeat(3) }], 1);
+  assert.equal(lines.length, 3);
+});
+
+test("a click column maps to the start of a cluster, never inside one", () => {
+  const line: Line = [{ text: `a${FAMILY}${E_ACUTE}b` }];
+  assert.equal(colToIndex(line, 1), 1);
+  assert.equal(colToIndex(line, 2), 1 + FAMILY.length, "column 2 is the second half of the family; the next cluster starts after it");
+  assert.equal(colToIndex(line, 3), 1 + FAMILY.length);
+  assert.equal(colToIndex(line, 4), 1 + FAMILY.length + E_ACUTE.length);
+  assert.equal(indexToCol(line, 1 + FAMILY.length), 3);
+  assert.equal(indexToCol(line, 1 + FAMILY.length + E_ACUTE.length), 4);
+});
+
+test("a fenced block and a diff carry no tab to the terminal and fit the pane (#24)", () => {
+  const md = markdownToLines("```go\nfunc main() {\n\tif x {\n\t\treturn\n\t}\n}\n```", 20);
+  assertRowsFit(md, 20, "fence");
+  const diff = diffToLines("diff --git a/m b/m\n@@ -1 +1 @@\n-\told\n+\tnew value that is long enough to cut\n \tsame", 20);
+  assertRowsFit(diff, 20, "diff");
 });
