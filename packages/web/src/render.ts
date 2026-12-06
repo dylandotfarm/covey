@@ -14,9 +14,8 @@ import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
-import type { ChainRow, LiveAction, TimelineRow } from "@covey/client";
-import type { ReferenceForm } from "@covey/protocol";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import type { ChainRow, LinkForm, LiveAction, TimelineRow } from "@covey/client";
 
 export interface Actions {
   openThread(machine: string, threadId: string): void;
@@ -161,7 +160,7 @@ export class Renderer {
   private lightbox: HTMLElement;
   private lightboxImg: HTMLImageElement;
   /** How markdown loads its media: a GitHub attachment through the daemon, with the page's token. */
-  private markdown: { media: (url: string) => string; references?: ReferenceForm[] };
+  private markdown: { media: (url: string) => string; references?: LinkForm[] };
   /**
    * Where the bytes of a file dropped on the open thread are (#135). Set at
    * each paint, because it names the daemon that holds the thread on screen,
@@ -1016,6 +1015,7 @@ export class Renderer {
     const item = iv.item;
     const key = `${iv.machine}:${iv.projectId}:${iv.number}`;
     this.refScope = () => ({ machine: iv.machine, projectId: iv.projectId });
+    this.markdown.references = projectForms(s, iv.machine, iv.projectId);
     clear(this.itemHeader);
     const label = item ? itemStateLabel(item) : null;
     this.itemHeader.append(
@@ -1136,15 +1136,17 @@ export class Renderer {
   }
 }
 
-/** Plain text with each `#N` as an anchor the surface's click listener takes (#108). */
-function refNodes(text: string): Child[] {
-  const refs = findRefs(text);
+/** Plain text with each `#N` as an anchor the surface's click listener takes (#108), and each `!N` as an address (#282). */
+function refNodes(text: string, forms: readonly LinkForm[]): Child[] {
+  const refs = findRefs(text, forms);
   if (refs.length === 0) return [text];
   const out: Child[] = [];
   let at = 0;
   for (const r of refs) {
     if (r.start > at) out.push(text.slice(at, r.start));
-    out.push(h("a", { class: "ref", href: "#", "data-number": String(r.number) }, text.slice(r.start, r.end)));
+    out.push(r.forge === "issue"
+      ? h("a", { class: "ref", href: "#", "data-number": String(r.number) }, r.text)
+      : h("a", { class: "reference", href: r.url, target: "_blank", rel: "noreferrer" }, r.text));
     at = r.end;
   }
   if (at < text.length) out.push(text.slice(at));
@@ -1157,11 +1159,11 @@ function splitKey(key: string): [string, string] {
   return [key.slice(0, i), key.slice(i + 1)];
 }
 
-function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: ReferenceForm[] }, actions: ReadonlyMap<string, LiveAction>, fileSrc: (threadId: string, path: string) => string): HTMLElement {
+function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: LinkForm[] }, actions: ReadonlyMap<string, LiveAction>, fileSrc: (threadId: string, path: string) => string): HTMLElement {
   switch (item.kind) {
     case "user":
       return h("div", { class: `msg user${item.queued ? " queued" : ""}` },
-        h("div", { class: "body" }, ...refNodes(item.text)),
+        h("div", { class: "body" }, ...refNodes(item.text, markdown.references ?? [])),
         userAttachments(item, fileSrc),
         item.queued ? h("span", { class: "tag" }, "queued") : null);
     case "assistant": {
@@ -1189,8 +1191,8 @@ function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: str
       if (item.text) {
         const { lead, rest } = noteFold(item.text);
         el.append(rest
-          ? h("details", { class: "note-words" }, h("summary", {}, ...refNodes(lead)), h("div", { class: "body" }, ...refNodes(rest)))
-          : h("div", { class: "note-words" }, ...refNodes(lead)));
+          ? h("details", { class: "note-words" }, h("summary", {}, ...refNodes(lead, markdown.references ?? [])), h("div", { class: "body" }, ...refNodes(rest, markdown.references ?? [])))
+          : h("div", { class: "note-words" }, ...refNodes(lead, markdown.references ?? [])));
       }
       const files = attachedEl(item.threadId, item.files ?? [], fileSrc);
       if (files) el.append(files);

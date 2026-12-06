@@ -8,7 +8,7 @@ import type {
 } from "@covey/protocol";
 import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
-import type { ClaudeInstall, ModelChoice, SetupRow } from "@covey/protocol";
+import type { ClaudeInstall, ForgeLinks, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
 import type { AgentBackend, AgentCapabilities, AgentModels, AgentSession, SessionSink } from "./agentSession.js";
@@ -43,6 +43,7 @@ import type { DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, Pro
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
 import { builtinPreset } from "./integrate/builtin.js";
+import { resolveLinks } from "./integrate/links.js";
 import { presetForge, type Preset } from "./integrate/preset.js";
 import { runForgeTest } from "./forgeTest.js";
 import { forgeKind, UploadRefused, type CommentEntry, type Forge, type ForgeKind, type ForgeOptions } from "./integrate/forge.js";
@@ -637,7 +638,7 @@ export class Engine {
   // ---- snapshots ------------------------------------------------------------
 
   shellSnapshot(): ShellSnapshot {
-    return { seq: this.db.shellSeq(), machine: this.machine, projects: this.db.listProjects(), threads: this.db.listThreads(), runs: this.db.listRuns() };
+    return { seq: this.db.shellSeq(), machine: this.machine, projects: this.db.listProjects().map((p) => this.projectOut(p)), threads: this.db.listThreads(), runs: this.db.listRuns() };
   }
 
   /**
@@ -752,6 +753,7 @@ export class Engine {
   // ---- emit helpers ---------------------------------------------------------
 
   private emitShell(ev: ShellEventBody): number {
+    if (ev.kind === "project.upserted") ev = { ...ev, project: this.projectOut(ev.project) };
     const full = this.db.appendShellEvent(ev);
     queueMicrotask(() => { for (const l of this.shellListeners) l(full); });
     return full.seq;
@@ -2209,9 +2211,43 @@ export class Engine {
    * served another one in silence.
    */
   presetFor(p: Project): Preset {
-    return this.extensions.forgePreset(p, fleetOf(this.machine.settings.fleet)) ?? this.builtins[forgeKind(p)] ?? (this.builtins[forgeKind(p)] = builtinPreset(forgeKind(p)));
+    return this.extensions.forgePreset(p, fleetOf(this.machine.settings.fleet)) ?? this.builtinFor(p);
+  }
+  private builtinFor(p: Project): Preset {
+    const kind = forgeKind(p);
+    return this.builtins[kind] ?? (this.builtins[kind] = builtinPreset(kind));
   }
   private builtins: Partial<Record<ForgeKind, Preset>> = {};
+
+  /**
+   * The addresses of `#N` and `!N` in a project (#282): the link templates of
+   * its forge preset, with its repository put in. The preset is the one
+   * `presetFor` chooses, so a project's own forge gives its own links, and the
+   * local forge gives none. A project with no repository gets none.
+   */
+  linksOf(p: Project): ForgeLinks {
+    if (p.kind === "local" || !p.repositoryIdentity) return {};
+    const own = this.opts.forge ? null : this.extensions.forgeLinks(p, fleetOf(this.machine.settings.fleet));
+    return resolveLinks(own ?? this.builtinFor(p).links, p.repositoryIdentity);
+  }
+
+  /** The project as a client reads it: the row, with the links of its forge (#282). */
+  private projectOut(p: Project): Project {
+    const { links: _stored, ...row } = p;
+    const links = this.linksOf(p);
+    this.sentLinks.set(p.id, JSON.stringify(links));
+    return Object.keys(links).length ? { ...row, links } : row;
+  }
+  /** The links each project was last sent with, so a change of extension sends again only the projects it changed. */
+  private sentLinks = new Map<string, string>();
+
+  /** Send again each project whose links an extension changed (#282). */
+  private resendLinks() {
+    for (const p of this.db.listProjects()) {
+      const was = this.sentLinks.get(p.id);
+      if (was !== undefined && was !== JSON.stringify(this.linksOf(p))) this.emitShell({ kind: "project.upserted", project: p });
+    }
+  }
 
   /** The kind of a project's forge as the loop uses it: its preset's, so a project's own extension decides. */
   forgeKindOf(p: Project): ForgeKind {
@@ -4518,6 +4554,7 @@ export class Engine {
   private publishExtensions(emit = true) {
     this.machine.extensions = this.extensions.list().map((e) => ({ name: e.name, scope: e.scope, rev: e.rev, hash: e.hash, state: e.state, ...(e.owner ? { owner: e.owner } : {}), ...(e.sources ? { sources: e.sources.map((x) => x.id) } : {}), ...(e.references ? { references: e.references } : {}), ...(e.actions ? { actions: e.actions } : {}) }));
     if (emit) this.emitShell({ kind: "machine.updated", machine: this.machine });
+    if (emit) this.resendLinks();
     this.publishPanels();
   }
 

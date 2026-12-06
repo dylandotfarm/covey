@@ -16,8 +16,7 @@
 import { memo } from "react";
 import { Dimensions, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
-import type { ReferenceForm } from "@covey/protocol";
-import type { LiveAction } from "@covey/client";
+import type { LinkForm, LiveAction } from "@covey/client";
 import { markdownBlocks, type Block, type Span } from "../markdown";
 import { MONO, SIZE, T } from "../theme";
 import { Icon } from "../Icon";
@@ -31,7 +30,7 @@ export interface MarkdownContext {
   /** A picture was tapped: open it as a route. */
   onMedia?: (src: string, alt: string) => void;
   /** The reference forms of this conversation (#277): `ABC-123` is a link. */
-  references?: ReferenceForm[];
+  references?: LinkForm[];
   /** The live actions of this conversation (#277). Only a reply that asks for them (`live`) paints them. */
   actions?: ReadonlyMap<string, LiveAction>;
   /** An action link was tapped. The screen asks the reader before anything runs. */

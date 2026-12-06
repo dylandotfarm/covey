@@ -784,8 +784,27 @@ export interface Project {
    * is the other act, and it takes the rows and the threads away for good.
    */
   archivedAt?: string;
+  /**
+   * The addresses that the project's forge gives `#N` and `!N` (#282), with
+   * `{n}` where the number goes. The daemon sets them when it sends the
+   * project, from the forge preset of the project (`forge.links` in its
+   * manifest). A key that is absent means no link: `#N` or `!N` stays text.
+   * The local forge gives none, so `#N` in that project never opens GitHub.
+   */
+  links?: ForgeLinks;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * The links of a forge (#282). `issue` is the address of `#N`, and `change`
+ * is the address of `!N`. Each holds `{n}` where the number goes. On GitHub,
+ * `#N` is an issue or a pull request, and the issue address opens both; on
+ * GitLab, `#N` is an issue and `!N` is a merge request.
+ */
+export interface ForgeLinks {
+  issue?: string;
+  change?: string;
 }
 
 /** Live git facts about a project, read on demand (branches move). */

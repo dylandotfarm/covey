@@ -34,8 +34,8 @@ const files = new Map([["forge/x.mjs", Buffer.from("")]]);
 
 test("the manifest's forge names verbs covey owns, files the extension holds, and the kind github", () => {
   assert.equal(readForgeManifest(undefined, files), null);
-  assert.deepEqual(readForgeManifest({ verbs }, files), { kind: "github", verbs });
-  assert.deepEqual(readForgeManifest({ kind: "local", verbs }, files), { kind: "local", verbs });
+  assert.deepEqual(readForgeManifest({ verbs }, files), { kind: "github", verbs, links: {} });
+  assert.deepEqual(readForgeManifest({ kind: "local", verbs }, files), { kind: "local", verbs, links: {} });
   assert.match((readForgeManifest({ verbs: { fetchAll: ["x"] } }, files) as { error: string }).error, /"fetchAll" is not a forge verb; the verbs are pullRequest/);
   assert.match((readForgeManifest({ verbs: { merge: ["node", "./forge/gone.mjs"] } }, files) as { error: string }).error, /names \.\/forge\/gone\.mjs, and the extension holds no such file/);
   assert.match((readForgeManifest({ verbs: { merge: "gh pr merge" } }, files) as { error: string }).error, /must be a list of strings/);
@@ -99,5 +99,27 @@ test("a copy that was edited after it was built is built again from the approved
     writeFileSync(path, "// poisoned");
     const again = s.ext.forgePreset(project("p", "org/a"), "covey")!.verbs.merge![1]!;
     assert.equal(readFileSync(again, "utf8"), "// v1");
+  } finally { s.done(); }
+});
+
+test("the manifest's forge may give the links of #N and !N, and a wrong one is refused by name (#282)", () => {
+  const links = { issue: "https://{host}/{path}/-/issues/{n}", change: "https://{host}/{path}/-/merge_requests/{n}" };
+  assert.deepEqual(readForgeManifest({ verbs, links }, files), { kind: "github", verbs, links });
+  assert.match((readForgeManifest({ verbs, links: { pull: "https://x/{n}" } }, files) as { error: string }).error, /"pull" of "forge.links" is not a field/);
+  assert.match((readForgeManifest({ verbs, links: { issue: "https://x/issues" } }, files) as { error: string }).error, /holds \{n\}/);
+  assert.match((readForgeManifest({ verbs, links: { issue: "ftp://x/{n}" } }, files) as { error: string }).error, /starts with http/);
+  assert.match((readForgeManifest({ verbs, links: { issue: "https://{owner}/{n}" } }, files) as { error: string }).error, /\{owner\} is not a placeholder/);
+});
+
+test("an extension's forge gives its links to the projects it reaches, and a refused one gives none (#282)", () => {
+  const s = setup();
+  try {
+    const links = { issue: "https://{host}/{path}/-/issues/{n}", change: "https://{host}/{path}/-/merge_requests/{n}" };
+    assert.equal(s.ext.forgeLinks(project("p", "gitlab.com/g/r"), "covey"), null, "no extension: the built-in decides");
+    s.write("lab", { verbs, links });
+    s.approve("lab", { kind: "covey" });
+    assert.deepEqual(s.ext.forgeLinks(project("p", "gitlab.com/g/r"), "covey"), links);
+    s.write("lab", { verbs, links }, { "forge/x.mjs": "// changed" });
+    assert.deepEqual(s.ext.forgeLinks(project("p", "gitlab.com/g/r"), "covey"), {}, "a changed file is suspended, and links nothing");
   } finally { s.done(); }
 });

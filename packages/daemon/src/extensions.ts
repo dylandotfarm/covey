@@ -30,10 +30,11 @@ import { dirname, join } from "node:path";
 import { fleetKey, projectPool } from "@covey/client";
 import {
   EXTENSION_MANIFEST, extensionNameError,
-  type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type PanelView, type Project, type ReferenceForm, type SourceInfo,
+  type ExtensionBundle, type ExtensionInfo, type ExtensionOwner, type ExtensionScope, type ExtensionState, type ForgeLinks, type PanelView, type Project, type ReferenceForm, type SourceInfo,
 } from "@covey/protocol";
 import { EngineError } from "./engine.js";
 import { FORGE_KINDS, type ForgeKind } from "./integrate/forge.js";
+import { readForgeLinks } from "./integrate/links.js";
 import type { Preset } from "./integrate/preset.js";
 import { isVerb, VERB_NAMES, WRITE_VERBS, type VerbName } from "./integrate/verbs.js";
 import type { Db } from "./db.js";
@@ -133,7 +134,7 @@ export function changedFiles(was: Record<string, string>, now: Record<string, st
  * The forge a manifest provides (#251, step 2): one command for each verb.
  * `./` at the start of an argument names a file of the extension.
  */
-export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>> }
+export interface ForgeManifest { kind: ForgeKind; verbs: Partial<Record<VerbName, string[]>>; links: ForgeLinks }
 
 /** What the manifest says, as far as this covey reads it. */
 export interface Manifest { secrets: string[]; unsupported: string[]; forge: ForgeManifest | null; rules: Rule[]; sources: SourceDef[]; panels: PanelDef[]; references: ReferenceForm[]; actions: ActionDef[] }
@@ -144,7 +145,7 @@ const LATER_KEYS: string[] = [];
 /** The `forge` key of a manifest, or what is wrong with it. Every `./` path must be a file the hash covers. */
 export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): ForgeManifest | null | { error: string } {
   if (raw === undefined) return null;
-  const o = raw as { kind?: unknown; verbs?: unknown };
+  const o = raw as { kind?: unknown; verbs?: unknown; links?: unknown };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `"forge" in ${EXTENSION_MANIFEST} must hold one object` };
   if (o.kind !== undefined && !FORGE_KINDS.includes(o.kind as ForgeKind)) return { error: `"forge.kind" is ${JSON.stringify(o.kind)}, and this covey speaks the forge kinds ${FORGE_KINDS.map((k) => `"${k}"`).join(" and ")}` };
   if (!o.verbs || typeof o.verbs !== "object" || Array.isArray(o.verbs)) return { error: `"forge.verbs" in ${EXTENSION_MANIFEST} must map each verb to its command` };
@@ -157,7 +158,9 @@ export function readForgeManifest(raw: unknown, files: Map<string, Buffer>): For
     }
     verbs[verb] = argv as string[];
   }
-  return { kind: (o.kind as ForgeKind | undefined) ?? "github", verbs };
+  const links = readForgeLinks(o.links);
+  if ("error" in links) return links;
+  return { kind: (o.kind as ForgeKind | undefined) ?? "github", verbs, links };
 }
 
 /** Read `covey-extension.json`, or say what is wrong with it. */
@@ -606,15 +609,8 @@ export class Extensions {
     return dir;
   }
 
-  /**
-   * The forge an extension provides to a project (#251, step 2). The
-   * narrowest scope wins, as a model choice does. An extension that provides a
-   * forge and is not approved here gives a *refusal* and not the next forge:
-   * a project that chose its own forge must never be served another one in
-   * silence. Its commands run from a copy of the bytes that were hashed a
-   * moment ago, so a file changed after the check cannot run.
-   */
-  forgePreset(project: Project | null, fleet: string): Preset | null {
+  /** The extension that provides a project's forge, by the narrowest scope, or null for the built-in. */
+  private forgeExtension(project: Project | null, fleet: string): { r: ExtensionRecord; info: ExtensionInfo; read: ExtensionFiles } | null {
     const ctx = { fleet, pool: project ? projectPool(project) : null };
     const rank = (s: ExtensionScope) => (s.kind === "project" ? 3 : s.kind === "fleet" ? 2 : 1);
     let best: { r: ExtensionRecord; info: ExtensionInfo; read: ExtensionFiles } | null = null;
@@ -624,6 +620,34 @@ export class Extensions {
       if (!read || !info.forge) continue;
       if (!best || rank(r.scope) > rank(best.r.scope)) best = { r, info, read };
     }
+    return best;
+  }
+
+  /**
+   * The link templates of the forge an extension provides to a project
+   * (#282), as `forgePreset` chooses it, but with no copy of the files: a
+   * client asks for these each time a project is sent. Null when no extension
+   * provides the forge, so the built-in decides. An extension that may not
+   * run gives no link, as it gives no verb.
+   */
+  forgeLinks(project: Project | null, fleet: string): ForgeLinks | null {
+    const best = this.forgeExtension(project, fleet);
+    if (!best) return null;
+    if (best.info.state !== "approved") return {};
+    const manifest = readManifest(best.r.name, best.read.files);
+    return "error" in manifest || !manifest.forge ? {} : manifest.forge.links;
+  }
+
+  /**
+   * The forge an extension provides to a project (#251, step 2). The
+   * narrowest scope wins, as a model choice does. An extension that provides a
+   * forge and is not approved here gives a *refusal* and not the next forge:
+   * a project that chose its own forge must never be served another one in
+   * silence. Its commands run from a copy of the bytes that were hashed a
+   * moment ago, so a file changed after the check cannot run.
+   */
+  forgePreset(project: Project | null, fleet: string): Preset | null {
+    const best = this.forgeExtension(project, fleet);
     if (!best) return null;
     const { r, info, read } = best;
     if (info.state !== "approved") return { name: r.name, kind: "github", source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} is ${info.state}${info.reason ? `: ${info.reason}` : ""}; a person must approve it (\`covey admin extension approve ${r.name}\` in the covey chat)` };
@@ -634,7 +658,7 @@ export class Extensions {
     if (!dir) return { name: r.name, kind: "github", source: "extension", verbs: {}, env: {}, refused: `the forge preset ${r.name} could not be prepared to run` };
     const verbs: Preset["verbs"] = {};
     for (const [verb, argv] of Object.entries(manifest.forge.verbs) as [VerbName, string[]][]) verbs[verb] = argv.map((a) => (a.startsWith("./") ? join(dir, a.slice(2)) : a));
-    return { name: r.name, kind: manifest.forge.kind, source: "extension", verbs, env: this.commandEnv(r.name) };
+    return { name: r.name, kind: manifest.forge.kind, source: "extension", verbs, env: this.commandEnv(r.name), links: manifest.forge.links };
   }
 
   /**

@@ -5,7 +5,7 @@ import { truncate } from "../lines.js";
 import { LOD_LABEL, type PermissionMode } from "@covey/protocol";
 import { themeFor } from "../theme.js";
 import { PERMISSION_CYCLE } from "./shared.js";
-import { repoUrlOf, webUrl } from "../links.js";
+import { issueUrl, webUrl } from "../links.js";
 import type { AppCtx } from "./model.js";
 import { modelNow, modelSubject, modelSubjectName, openModelFlow } from "./models.js";
 import { addProject, addToPool, moveThread, newThread } from "./projects.js";
@@ -130,9 +130,9 @@ function runPaletteCommand(app: AppCtx, id: string, t: PaletteThread, ms: Palett
     case "archive": return void store.threadCommand({ type: "thread.archive", threadId: t!.id, archived: !t!.archivedAt });
     case "merge": return void store.threadCommand({ type: "thread.setMerge", threadId: t!.id, merge: t!.watch?.merge === "auto" ? "manual" : "auto" });
     case "openissue": {
-      // The daemon records the URL when `gh` could read the issue; else it is the repository's issues route.
-      const url = t!.issue!.url ?? `${repoUrlOf(state.machines.get(state.view!.machine)?.projects.get(t!.projectId)?.repositoryIdentity) ?? ""}/issues/${t!.issue!.number}`;
-      return url.startsWith("http") ? openLink(app, url) : store.notify("no URL for that issue", "error");
+      // The daemon records the URL when the forge could read the issue; else it is the issue address the forge gives (#282).
+      const url = t!.issue!.url ?? issueUrl(state.machines.get(state.view!.machine)?.projects.get(t!.projectId)?.links, t!.issue!.number);
+      return url?.startsWith("http") ? openLink(app, url) : store.notify("no URL for that issue: the forge of this project gives no issue address", "error");
     }
     case "openpr": return webUrl(t!.pullRequest!.url) ? openLink(app, t!.pullRequest!.url) : store.notify("this pull request has no web page: the project has no forge", "warning");
     case "stop": return void store.threadCommand({ type: "session.stop", threadId: t!.id });

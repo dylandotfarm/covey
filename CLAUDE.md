@@ -1030,6 +1030,19 @@
   coloured `T.code`, which is a code span, a fenced block and a tool's detail (a path there
   still links, as before). A dot that a letter, digit, `_` or `-` follows does not end a token. The action links of #277 (`covey:run/<id>`) are below.
   Change `referenceConfig.ts`, the finder and the skill together.
+- **`#N` and `!N` follow the forge** (#282). A forge preset gives the two addresses in
+  `forge.links` of its manifest: `issue` for `#N` and `change` for `!N`, each with `{n}`,
+  `{host}` and `{path}` (`integrate/links.ts`). The built-in GitHub preset gives
+  `https://github.com/{path}/issues/{n}`, and a literal host links only a project on that
+  host, so a remote on another host gets no GitHub link. The local preset gives none, so
+  `#N` there is text and never opens GitHub; GitLab is an extension that gives both. The
+  daemon puts the project's repository in and sends the result as `Project.links`
+  (`Engine.projectOut`, on every `project.upserted` and in the snapshot, never stored on
+  the row), and sends a project again when an extension change moves its links
+  (`resendLinks`). Every client reads them through the one finder: `forgeForms` makes
+  them forms beside the extensions' own, and `findReferences` reads both. A `#N` opens
+  the item screen on the page and the phone, as before; a `!N` and every `#N` in the TUI
+  is the address. No forge form, no link: never fall back to GitHub in a client.
 - **Action links** (#277, slices 2 and 3: the daemon, the TUI, the page and the phone).
   An action is a command in an extension's manifest (`id`, `label`, `run`, `timeout`;
   `actionConfig.ts`, and an `args` field is refused by name until a later version), and an agent's
@@ -1728,7 +1741,7 @@
   the other. `github.item` reads it and `github.act` acts, each act on a `Forge`
   built for that one write (`allowReview`, `allowClose`, `allowComment`, `allowMerge`), so
   `pnpm test` still changes nothing on GitHub (`githubItem.test.ts`). The TUI has no such
-  screen: `links.ts` makes a `#N` an OSC 8 hyperlink when the project is on GitHub, and
+  screen: `links.ts` makes a `#N` an OSC 8 hyperlink to the address the forge gives, and
   the palette opens the issue or the pull request in the browser. The gesture is
   `cmd+click`, and covey never sees it: a mouse report has a bit for alt and one for
   ctrl and none for cmd, so the terminal itself opens the hyperlink. covey only names

@@ -17,8 +17,7 @@ import {
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
-import type { ReferenceForm } from "@covey/protocol";
-import { DECISION_HOSTS, DEFAULT_FLEET, liveActions, referenceForms, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, decisionMissing, decisionRows, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -779,19 +778,21 @@ export function mediaHash(base: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * A `#N` in prose: the start of the text or a space or a bracket before it,
- * and no word character after it. Five digits at most, so a hex colour such
- * as `#123456` stays text. Global, so a caller resets `lastIndex` or uses
- * `matchAll`.
+ * The forms a project's conversation reads: `#N` and `!N` from the links of
+ * its forge (#282), then the reference forms of the approved extensions of
+ * its machine that reach it (#277). A forge that gives no link gives no form,
+ * so `#N` in a project of the local forge stays text.
  */
-export const REF = /(^|[\s([{,;:])#(\d{1,5})(?![\w-])/g;
-
-/** The reference forms the open thread reads (#277): the approved extensions of its machine that reach its project. */
-export function viewReferences(s: State, v: View): ReferenceForm[] {
-  const m = s.machines.get(v.machine);
+export function projectForms(s: State, machine: string, projectId: string | undefined): LinkForm[] {
+  const m = s.machines.get(machine);
   if (!m) return [];
-  const p = v.thread ? m.projects.get(v.thread.projectId) : undefined;
-  return referenceForms(m.info?.extensions, { fleet: machineFleet(m), pool: p ? projectPool(p) : null });
+  const p = projectId ? m.projects.get(projectId) : undefined;
+  return [...forgeForms(p?.links), ...referenceForms(m.info?.extensions, { fleet: machineFleet(m), pool: p ? projectPool(p) : null })];
+}
+
+/** The forms the open thread reads: `projectForms` of its project. */
+export function viewReferences(s: State, v: View): LinkForm[] {
+  return projectForms(s, v.machine, v.thread?.projectId);
 }
 
 /** The actions the open thread's replies may offer (#277): the approved extensions of its machine that reach its project. */
@@ -802,14 +803,13 @@ export function viewActions(s: State, v: View): Map<string, LiveAction> {
   return liveActions(m.info?.extensions, { fleet: machineFleet(m), pool: p ? projectPool(p) : null });
 }
 
-/** The `#N` references in one piece of text, as offsets, so a renderer can split it. */
-export function findRefs(text: string): { start: number; end: number; number: number }[] {
-  const out: { start: number; end: number; number: number }[] = [];
-  for (const m of text.matchAll(REF)) {
-    const start = m.index + m[1]!.length;
-    out.push({ start, end: start + 1 + m[2]!.length, number: Number(m[2]) });
-  }
-  return out;
+/**
+ * The `#N` and `!N` of the forge in one piece of plain text (#282), as
+ * offsets, so a renderer can split it. Only the forge's own forms are read:
+ * plain text is the reader's message and covey's notes.
+ */
+export function findRefs(text: string, forms: readonly LinkForm[]): ReferenceHit[] {
+  return findReferences(text, forms.filter((f) => f.forge));
 }
 
 /**
