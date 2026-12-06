@@ -59,7 +59,9 @@ export function hitTest(app: AppCtx, ev: MouseEvent, forcePane?: Selection["pane
     if (!box) return null;
     const row = ev.row - box.top;
     const line = clamp(box.first + row, box.first, box.first + box.shown - 1);
-    // The box has a border column and one column of padding before the text.
+    // The box has a border column and one column of padding before the text:
+    // `borderStyle` and `paddingX={1}` in `components/Composer.tsx`. Change
+    // the 2 here with that box, and `composerSelect.test.ts` holds the two.
     return { pane: selPane, line, col: Math.max(0, ev.col - 1 - mainX0 - 2), exact: row >= 0 && row < box.shown };
   }
   if (selPane === "terminal") {
