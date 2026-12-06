@@ -8,6 +8,7 @@ import {
   threadHash, threadRefs, threadStatusLabel, threadTone,
   attachmentRows, composerKey, httpBase, pendingAttachments, pendingBytes, sendableAttachments, setPendingAttachments, syncAttachments, threadFileSrc,
   threadMedia, chatFleet, chatMachines, chatThread,
+  isSettingsHash, layoutOf, neighbourThread, SETTINGS_HASH, type ItemView,
 } from "./state.js";
 import { chatTarget, forgeForms } from "@covey/client";
 
@@ -1066,4 +1067,70 @@ test("a thread whose request its supervisor holds is at work, not waiting on the
   const escalated = { ...routed, pendingApprovals: 1 };
   assert.equal(threadTone(escalated), "waiting");
   assert.equal(threadStatusLabel(escalated), "needs approval");
+});
+
+// ---------------------------------------------------------------------------
+// The desktop layout (#342)
+// ---------------------------------------------------------------------------
+
+const anItem = (): ItemView => ({ machine: "ws://box:3790", projectId: "p", number: 3, item: null, loading: true, error: null, busy: false, draft: "" });
+
+test("the narrow layout shows one screen: an item, else the settings, else the thread, else the list", () => {
+  const s = emptyState();
+  assert.deepEqual(layoutOf(s), { list: true, main: null, listSettings: false, listPanels: undefined });
+  s.showAddresses = true;
+  assert.deepEqual(layoutOf(s), { list: true, main: null, listSettings: true, listPanels: undefined });
+  s.showAddresses = false;
+  s.view = openView(s, "ws://box:3790", "t1");
+  assert.deepEqual(layoutOf(s), { list: false, main: "thread", listSettings: false, listPanels: undefined });
+  s.item = anItem();
+  assert.equal(layoutOf(s).main, "item");
+  assert.equal(layoutOf(s).list, false);
+});
+
+test("the wide layout always shows the list, with the sidebar panels only, and the main pane beside it", () => {
+  const s = emptyState();
+  s.wide = true;
+  assert.deepEqual(layoutOf(s), { list: true, main: "summary", listSettings: false, listPanels: "sidebar" });
+  s.view = openView(s, "ws://box:3790", "t1");
+  assert.equal(layoutOf(s).main, "thread");
+  // The settings page goes over the thread, and the thread stays open under it.
+  s.showAddresses = true;
+  assert.equal(layoutOf(s).main, "settings");
+  assert.equal(layoutOf(s).listSettings, false);
+  s.item = anItem();
+  assert.equal(layoutOf(s).main, "item");
+  assert.equal(layoutOf(s).list, true);
+});
+
+test("the settings page has a route of its own", () => {
+  assert.equal(isSettingsHash(SETTINGS_HASH), true);
+  assert.equal(isSettingsHash("#/settingsx"), false);
+  assert.equal(isSettingsHash(""), false);
+  // No screen reads the settings route as its own.
+  assert.equal(routeOf(SETTINGS_HASH), null);
+});
+
+test("alt+up and alt+down walk the threads in the order of the list, skip a folded project, and stop at each end", () => {
+  const s = emptyState();
+  const box = addMachine(s, "ws://box:3790", "box", true);
+  applyShellSnapshot(box, snap("box", [project("a", "alpha"), project("b", "beta")], [
+    thread("a1", "a", { lastMessageAt: "2026-09-21T00:00:00Z" }),
+    thread("a2", "a", { lastMessageAt: "2026-09-20T00:00:00Z" }),
+    thread("b1", "b"),
+  ]));
+  const order = projectRows(s).flatMap((r) => r.threads.map((t) => t.thread.id));
+  assert.deepEqual(order, ["a1", "a2", "b1"]);
+  // Nothing open: down is the first thread, up is the last.
+  assert.equal(neighbourThread(s, 1)?.thread.id, "a1");
+  assert.equal(neighbourThread(s, -1)?.thread.id, "b1");
+  s.view = openView(s, box.key, "a2");
+  assert.equal(neighbourThread(s, 1)?.thread.id, "b1");
+  assert.equal(neighbourThread(s, -1)?.thread.id, "a1");
+  s.view = openView(s, box.key, "b1");
+  assert.equal(neighbourThread(s, 1), null);
+  // A folded project's threads are not stops.
+  s.folded.add(projectRows(s).find((r) => r.title === "alpha")!.key);
+  s.view = openView(s, box.key, "b1");
+  assert.equal(neighbourThread(s, -1), null);
 });

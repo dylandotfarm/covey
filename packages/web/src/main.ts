@@ -8,7 +8,7 @@
 import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, WIDE_MIN_PX, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -63,6 +63,8 @@ let pendingRoute: Route = routeOf(location.hash);
 let enteredFromList = false;
 /** The item was opened from this page, so back is a step back to what it was opened over. */
 let enteredItem = false;
+/** This page opened the settings page, so its close is one step back to the screen under it. */
+let enteredSettings = false;
 let frame = 0;
 const paint = () => { frame = 0; renderer.paint(state); runPanel.sync(state); };
 /** One paint per frame, however many events arrived. */
@@ -224,6 +226,15 @@ const actions: Actions = {
     localStorage.setItem(LOD_KEY, lod);
     schedule();
   },
+  closeThread() {
+    // The list stays on the screen in the wide layout, so the thread closes to
+    // the page with no route rather than to the step before it (#342).
+    if (location.hash) location.hash = ""; else applyRoute(null);
+  },
+  stepThread(step) {
+    const ref = neighbourThread(state, step);
+    if (ref) actions.openThread(ref.machine, ref.thread.id);
+  },
   openThread(machine, threadId) {
     const hash = threadHash(machine, threadId);
     enteredFromList = true;
@@ -242,6 +253,8 @@ const actions: Actions = {
       return;
     }
     if (!state.view) return;
+    // The wide layout has no list screen to go back to: the list is beside the thread.
+    if (state.wide) { actions.closeThread(); return; }
     // The same rule for a thread entered from the list.
     if (enteredFromList) history.back(); else location.replace(`${location.pathname}${location.search}`);
   },
@@ -423,7 +436,17 @@ const actions: Actions = {
     if (syncAttachments(state, machine, threadId, text).length !== before || went) schedule();
   },
   refuseSend(machine, threadId, reason) { refuseSend(state, machine, threadId, reason); schedule(); },
-  toggleAddresses() { state.showAddresses = !state.showAddresses; state.sheet = null; schedule(); },
+  /**
+   * Open or close the settings page. It is a route (#342), so the back control
+   * closes it as well. A close after an open on this page is one step back; a
+   * page that opened on the route puts back what is open under it.
+   */
+  toggleAddresses() {
+    state.sheet = null;
+    if (!state.showAddresses) { enteredSettings = true; location.hash = SETTINGS_HASH; return; }
+    if (enteredSettings) { history.back(); return; }
+    location.hash = screenHash();
+  },
   updateMachine(machine) {
     const slot = state.machines.get(machine);
     const client = clients.get(machine);
@@ -514,8 +537,9 @@ const actions: Actions = {
       state.sheet = null;
       schedule();
       client.command({ type: "thread.archive", threadId, archived: true }).catch(fail);
-      // Nothing is left on screen to archive, so the list comes back.
-      actions.back();
+      // Nothing is left on screen to archive, so the list comes back. A thread
+      // archived from the list's sheet is not the one on screen, which stays.
+      if (state.view?.machine === machine && state.view.threadId === threadId) actions.back();
     }
   },
 };
@@ -593,7 +617,25 @@ const runPanel = new RunPanel(renderer.runSlot, renderer.threadScreen, (machine)
 
 // The browser's back control, a swipe from the edge, and the forward control
 // all change the hash; the hash says what is on screen.
-addEventListener("hashchange", () => applyRoute(routeOf(location.hash)));
+addEventListener("hashchange", () => onHash(location.hash));
+
+/**
+ * What a new hash means. The settings page is a route of its own that covers
+ * whatever is open: the thread under it keeps its place, so the close puts it
+ * back as it was. Every other hash is a screen, and closes the settings.
+ */
+function onHash(hash: string) {
+  if (isSettingsHash(hash)) { state.showAddresses = true; state.sheet = null; schedule(); return; }
+  if (state.showAddresses) { state.showAddresses = false; enteredSettings = false; }
+  applyRoute(routeOf(hash));
+}
+
+// The two layouts (#342). The flag follows the window, so a window made
+// narrow goes to the phone layout at once, with the same screen open.
+const wideQuery = matchMedia(`(min-width: ${WIDE_MIN_PX}px)`);
+state.wide = wideQuery.matches;
+wideQuery.addEventListener("change", () => { state.wide = wideQuery.matches; schedule(); });
+if (isSettingsHash(location.hash)) state.showAddresses = true;
 // A phone that slept dropped its sockets. Each client has a budget of dials
 // and may have spent it; the reader coming back is the reason to spend more.
 addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") actions.retry(); });

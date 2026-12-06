@@ -15,7 +15,7 @@
 import {
   DEFAULT_LOD, KNOWN_MODELS, isChatProject, modelIsCurrent, modelLabel, modelVersion, threadAwaitsSupervisor, threadIsBusy, threadModel, threadShownStatus, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
-  type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
+  type PanelPlace, type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
 import { SENDING_LINE, afterSend, sendableAttachments, unsentLine } from "@covey/client";
 import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
@@ -163,10 +163,15 @@ export interface State {
    * a tap was an answer to the level it was made at.
    */
   toggledRows: Set<string>;
+  /**
+   * The window is at least `WIDE_MIN_PX` wide, so the page shows the list and
+   * the open thread side by side (#342). `main.ts` sets it from `matchMedia`.
+   */
+  wide: boolean;
 }
 
 export function emptyState(): State {
-  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, outbox: new Map(), draftRev: 0, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set() };
+  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, outbox: new Map(), draftRev: 0, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set(), wide: false };
 }
 
 export function addMachine(s: State, key: string, name: string, primary = false, token?: string): MachineSlot {
@@ -1502,4 +1507,73 @@ export function threadMedia(items: TimelineItem[]): MediaRef[] {
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// The desktop layout (#342)
+// ---------------------------------------------------------------------------
+
+/**
+ * The window width, in CSS pixels, from which the page shows two panes: the
+ * list as a sidebar, and the open thread beside it. Below it, the page is the
+ * phone layout, with one screen at a time. `app.css` uses the same number.
+ */
+export const WIDE_MIN_PX = 900;
+
+/** The route of the settings page. It is a route, so the back control closes the page. */
+export const SETTINGS_HASH = "#/settings";
+
+export function isSettingsHash(hash: string): boolean {
+  return hash === SETTINGS_HASH;
+}
+
+/** What the main pane shows. The narrow layout has one pane, and `Layout.main` is null when the list fills it. */
+export type MainPane = "thread" | "item" | "settings" | "summary";
+
+export interface Layout {
+  /** The list is on the screen: as the whole page when narrow, as the sidebar when wide. */
+  list: boolean;
+  /** What the pane beside the list shows, or null when the list is the whole page. */
+  main: MainPane | null;
+  /** The settings page is inside the list. Only the narrow layout does this. */
+  listSettings: boolean;
+  /**
+   * The panel place the list shows. Undefined is every place: the narrow
+   * layout has no summary pane, so both places go at the top of the list.
+   */
+  listPanels: PanelPlace | undefined;
+}
+
+/**
+ * Which screens are on the page, and where.
+ *
+ * Narrow, one screen: an issue or a pull request, else the settings, else the
+ * open thread, else the list. Wide, the list is always the sidebar, and the
+ * main pane shows the same order of things, with the summary panels when
+ * nothing is open.
+ */
+export function layoutOf(s: State): Layout {
+  if (s.wide) {
+    const main: MainPane = s.item ? "item" : s.showAddresses ? "settings" : s.view ? "thread" : "summary";
+    return { list: true, main, listSettings: false, listPanels: "sidebar" };
+  }
+  if (s.item) return { list: false, main: "item", listSettings: false, listPanels: undefined };
+  if (s.showAddresses) return { list: true, main: null, listSettings: true, listPanels: undefined };
+  if (s.view) return { list: false, main: "thread", listSettings: false, listPanels: undefined };
+  return { list: true, main: null, listSettings: false, listPanels: undefined };
+}
+
+/**
+ * The thread above (`-1`) or below (`1`) the open one, in the order of the
+ * list, for alt+up and alt+down. A folded project hides its threads, so they
+ * are not stops. The walk stops at each end and does not wrap. With no thread
+ * open, down gives the first thread and up the last.
+ */
+export function neighbourThread(s: State, step: -1 | 1): ThreadRef | null {
+  const refs = projectRows(s).filter((r) => !s.folded.has(r.key)).flatMap((r) => r.threads);
+  if (refs.length === 0) return null;
+  const v = s.view;
+  const at = v ? refs.findIndex((r) => r.machine === v.machine && r.thread.id === v.threadId) : -1;
+  if (at < 0) return step > 0 ? refs[0]! : refs[refs.length - 1]!;
+  return refs[at + step] ?? null;
 }
