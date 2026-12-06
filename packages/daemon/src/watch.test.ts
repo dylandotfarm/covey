@@ -1152,3 +1152,31 @@ test("a worktree run holds the thread: a message sent meanwhile waits and goes a
   await settle();
   assert.equal(s.thread("t1").latestTurn?.turnId, "held-1", "the message went when the command ended");
 });
+
+test("an archive, a move and a clear never take a worktree a rule's command works in (#313)", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const { work } = movedBase(s.dir);
+  s.newThread("t1", { worktreePath: work });
+  await s.open("t1");
+  installExtension(s, "mergebase", {
+    "covey-extension.json": JSON.stringify({ name: "mergebase", rules: [{ id: "behind.merge", on: "pr.checks", match: { role: "author", block: "behind" }, do: [{ run: ["sh", "-c", "HOLD_FOR=1 exec \"$0\"", "./merge.sh"], handles: true, worktree: true, timeout: "1m" }] }] }),
+    "merge.sh": MERGE_BASE_SH,
+  });
+  s.host.options.base = BASE;
+  const facts = s.host.options.prs!["covey/t1"]!;
+  facts.checks = GREEN_ON_BASE;
+  facts.mergeStateStatus = "BEHIND";
+  const polled = s.poll();
+  await new Promise((r) => setTimeout(r, 500));
+  const held = (e: EngineError) => e.code === "busy" && /a rule's command works in this thread's worktree/.test(e.message);
+  await assert.rejects(s.command({ type: "thread.archive", threadId: "t1", archived: true }), held);
+  await assert.rejects(s.command({ type: "thread.clear", threadId: "t1" }), held);
+  await assert.rejects(s.engine.exportThread("t1"), held);
+  // The archive a merge asks for waits for the command, as it waits for a turn.
+  await (s.engine as unknown as { archiveWhenIdle(id: string): Promise<void> }).archiveWhenIdle("t1");
+  assert.equal(s.thread("t1").archivedAt, null, "not archived under the command");
+  await polled;
+  await settle();
+  assert.ok(s.thread("t1").archivedAt, "archived once the command ended");
+});

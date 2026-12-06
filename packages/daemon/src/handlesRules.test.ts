@@ -106,3 +106,11 @@ test("rule test shows a handles run first, before every other action", async (t)
   assert.equal(plan[0]!.rule, "timer.gate");
   assert.match(plan[0]!.action, /run .*gate\.sh \(handles\)/);
 });
+
+test("a push from a run with no worktree is not done, so the event is not handled", async (t) => {
+  const s = setup(t);
+  s.install(sh('{"handled": true, "push": true}'));
+  await s.fire();
+  assert.equal(s.turns(), 1, "the turn went");
+  assert.ok(s.notes().some((n) => /Covey did not push: a push is only for a run with "worktree": true/.test(n)), s.notes().join("\n"));
+});

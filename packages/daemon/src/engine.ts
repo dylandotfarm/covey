@@ -132,6 +132,9 @@ const EXPIRY_MARGIN_MS = 5 * 60_000;
 /** Why a session goes when the token it copied is spent. */
 const EXPIRED_NOTE = "This thread's session held an access token that is about to expire, and a resumed session cannot refresh one, so covey stopped it before it failed.";
 
+/** The refusal of an act that a `worktree` run would race (#313). */
+const HELD_REFUSAL = "a rule's command works in this thread's worktree; try again when it ends";
+
 export interface EngineOptions {
   /** The port this daemon listens on, which a command of an extension is told so that `covey decide` finds it (#313). */
   port?: number;
@@ -561,10 +564,13 @@ export class Engine {
       } catch (e: unknown) {
         verdict = { handled: false, note: null, turn: null, push: false, unread: scrub(e instanceof Error ? e.message : String(e)) };
       }
-      if (verdict.push && wt && before?.ok) {
-        const p = await pushBranch(wt.cwd, wt.branch, wt.base, before.out);
+      if (verdict.push) {
+        // A command that said "push this" relies on the push: without it, the event is not handled.
+        const p = !wt ? { ok: false as const, why: "a push is only for a run with \"worktree\": true", undone: false }
+          : !before?.ok ? { ok: false as const, why: "git could not read the head before the command ran", undone: false }
+          : await pushBranch(wt.cwd, wt.branch, wt.base, before.out);
         if (p.ok) pushed = p.head;
-        else verdict = { ...verdict, handled: false, note: `Covey did not push ${wt.branch}: ${scrub(p.why)}.${p.undone ? " The command's commits are undone." : ""}`, unread: null };
+        else verdict = { ...verdict, handled: false, note: `Covey did not push${wt ? ` ${wt.branch}` : ""}: ${scrub(p.why)}.${p.undone ? " The command's commits are undone." : ""}`, unread: null };
       }
     } finally {
       if (wt) { this.holds.delete(wt.thread); void this.startQueued(wt.thread); }
@@ -572,6 +578,20 @@ export class Engine {
     this.tellVerdict(call, ev, verdict, label);
     const detail = verdict.unread ? `not handled: ${verdict.unread}` : `${verdict.handled ? "handled" : "not handled"}${pushed ? `, pushed ${pushed}` : ""}`;
     return { handled: verdict.handled, detail: detail.slice(0, 200) };
+  }
+
+  /**
+   * True while a turn runs or a `worktree` run holds the thread (#313). An act
+   * that removes, copies or empties the thread waits for both: the command
+   * works in that directory, and its push is still to come.
+   */
+  private heldOrRunning(t: Thread): boolean {
+    return t.latestTurn?.state === "running" || this.holds.has(t.id);
+  }
+
+  /** Forget the notes the `handles` rules wrote in a thread that is gone. */
+  private forgetHandledNotes(threadId: string): void {
+    for (const k of this.handledNotes.keys()) if (k.startsWith(`${threadId}/`)) this.handledNotes.delete(k);
   }
 
   /** The worktree a `worktree` run works in, or why it does not run. */
@@ -1783,7 +1803,7 @@ export class Engine {
         if (t.movedTo) throw new EngineError("moved", "thread has been moved to another machine");
         // The same two guards `turn.revert` keeps, for the same reason: the
         // rows this removes are the ones a running turn is still writing.
-        if (t.latestTurn?.state === "running") throw new EngineError("busy", "interrupt the running turn first");
+        if (this.heldOrRunning(t)) throw new EngineError("busy", this.holds.has(t.id) ? HELD_REFUSAL : "interrupt the running turn first");
         if ((this.queues.get(t.id)?.length ?? 0) > 0) throw new EngineError("busy", "cancel queued messages first");
         return this.clearThread(t);
       }
@@ -1872,7 +1892,7 @@ export class Engine {
         // The branch keeps the commits, and the next turn (writing to a thread
         // un-archives it) puts the worktree back at the same path.
         if (cmd.archived) {
-          if (t.latestTurn?.state === "running") throw new EngineError("busy", "interrupt the running turn before archiving");
+          if (this.heldOrRunning(t)) throw new EngineError("busy", this.holds.has(t.id) ? HELD_REFUSAL : "interrupt the running turn before archiving");
           // The list is read before the session stops, because Claude Code
           // ends its own background tasks as it exits, and a server that went
           // that way must still be named to the agent that started it.
@@ -1916,7 +1936,7 @@ export class Engine {
         // Nobody is left to tell, so the processes stop with no note.
         await stopProcesses(procs);
         this.closeTerminalsOf([t.id]);
-        this.queues.delete(t.id);
+        this.queues.delete(t.id); this.forgetHandledNotes(t.id);
         this.forgetAuthFailure(t.id); this.seenThreads.delete(t.id);
         // Told before the row goes: `dropReviewer` reads this thread to find the
         // author, and a thread already deleted names nobody.
@@ -3602,9 +3622,10 @@ export class Engine {
     // handler: the CLI clears its own bookkeeping after that, so `sessionBusy`
     // there still counts the turn that has just ended. `owes` is the half of it
     // that outlives a turn, and is the right question at that moment.
-    const busy = afterTurn
+    // A `worktree` run holds the worktree (#313); `startQueued` asks again when it ends.
+    const busy = this.holds.has(threadId) || (afterTurn
       ? !!this.sessions.get(threadId)?.owes
-      : t.latestTurn?.state === "running" || this.sessionBusy(threadId);
+      : t.latestTurn?.state === "running" || this.sessionBusy(threadId));
     if (busy) {
       this.archivePending.add(threadId);
       return;
@@ -5684,7 +5705,7 @@ export class Engine {
   async exportThread(threadId: string): Promise<ThreadExport> {
     const thread = this.db.getThread(threadId);
     if (!thread) throw new EngineError("not_found", "thread not found");
-    if (thread.latestTurn?.state === "running") throw new EngineError("busy", "interrupt the running turn before moving");
+    if (this.heldOrRunning(thread)) throw new EngineError("busy", this.holds.has(thread.id) ? HELD_REFUSAL : "interrupt the running turn before moving");
     const project = this.db.getProject(thread.projectId)!;
     // flush any throttled streaming items first
     for (const [k, s] of this.streamTimers) if (s.latest.threadId === threadId) { clearTimeout(s.timer); this.streamTimers.delete(k); this.persistItem(s.latest); }

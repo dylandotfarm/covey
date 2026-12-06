@@ -1208,7 +1208,7 @@
   because a held `pr.ready` comes back every poll. A failure is "not handled" and a warning.
   `worktree: true` needs `handles` and runs in the thread's worktree: covey starts it only on
   an idle thread and **holds the thread** (`Engine.holds`), so `turn.send` queues behind it as
-  behind a turn and `startQueued` sends the queue when it ends. **Covey does the push**
+  behind a turn and `startQueued` sends the queue when it ends. An archive, a move (`exportThread`) and a `/clear` read the hold too (`heldOrRunning`), and `archiveWhenIdle` waits for it, because each one removes or copies the directory the command works in. A `push` that covey could not do — no worktree, no head — makes the event not handled. **Covey does the push**
   (`pushBranch`): `HEAD:refs/heads/<branch>`, never the base, never `--force`, and a failed
   push undoes the command's commits with `reset --keep`. A `handles` run has 5 minutes at
   most (`HANDLES_MAX_TIMEOUT_MS`), because the poll and the held thread wait for it. The
