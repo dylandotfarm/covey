@@ -130,9 +130,7 @@ test("the offline mark is not the dim tier the selection defect was reported for
  * a theme brings its own dim colour with it: Dracula's comment grey is legible
  * by design and sits at 3.03:1, which is a fine rule and a poor tier. What
  * would be wrong is a `faint` that reads as body text, or one no dimmer than
- * the tier above it. The default palette keeps the harder number, which is the
- * one the Rust client pins against its own window background
- * (`covey-grid/src/theme.rs`).
+ * the tier above it. The default palette keeps the harder number.
  */
 test("the text tiers read the same way in every theme", () => {
   for (const t of THEMES) {

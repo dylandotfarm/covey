@@ -6,7 +6,7 @@
 # inherit rules written for a node project. React Native is not one. It wants a
 # bundler, it wants install scripts, and `tsc -b` must never see its files.
 #
-# The same separation `desktop/` has, for the same reason — see docs/MOBILE.md.
+# docs/MOBILE.md says why.
 packages: []
 
 # Metro resolves modules by walking real directories, and pnpm's default store
