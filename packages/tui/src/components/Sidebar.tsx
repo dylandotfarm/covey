@@ -198,8 +198,22 @@ export function threadTitleColor(t: Thread, o: { active: boolean; archived: bool
  * A project is a top-level row, so a thread directly under one is at depth 1.
  * A run the client cannot place in a project sits at depth 0, beside the
  * projects, and keeps the one column they have.
+ *
+ * A thread title starts four columns to the right of its project title, and
+ * `UNDER_PROJECT` is that gap (#50). With a gap of two, the caret of a thread
+ * group stood in the column of the project's caret, and a project read as one
+ * more conversation. Each level below a thread is two more columns.
+ *
+ * A project at depth `d - 1` starts at `headIndent(d - 1)`, and its title
+ * starts two columns later (the caret and a space). A thread title starts four
+ * columns after the thread's indent (the gutter, the dot and a space). So the
+ * sum below puts a thread title `UNDER_PROJECT` columns right of the title of a
+ * project one level up. At each deeper level both terms grow by two.
  */
-export function threadIndent(depth: number): number { return Math.max(1, 1 + 2 * (depth - 1)); }
+export const UNDER_PROJECT = 4;
+export function threadIndent(depth: number): number {
+  return depth <= 0 ? 1 : headIndent(depth - 1) + 2 + UNDER_PROJECT - 4;
+}
 /**
  * How far in a heading starts: a fleet, a project, the machines section, and
  * one machine row.
@@ -397,13 +411,12 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
     case "archived": {
       const open = state.expanded[archiveKey(row.groupKey!)] ?? false;
       // A sibling of the project's threads, so it folds away with the project:
-      // the caret lands under the first letter of the thread titles above it.
-      //
-      // The width is the sum of the cells, as every other row in this pane is,
-      // though this one cannot be beaten: the title is the literal "Archived",
-      // so the row is 16 columns and the digits of the count. It would take a
-      // project of a quadrillion archived threads to fill a pane.
-      const indent = threadIndent(row.depth) + 3;
+      // the caret lands under the thread titles above it, and "Archived" over
+      // the archived titles below it. A thread row spends four columns (the
+      // gutter, the dot and a space) before its title, hence the four.
+      // The width is the sum of the cells, as every other row in this pane is:
+      // the row is 16 columns and the digits of the count, so it always fits.
+      const indent = threadIndent(row.depth) + 4;
       return (
         <Box paddingLeft={indent} paddingRight={1} height={1} backgroundColor={bg}>
           <Text color={T.faint}>{open ? "▾" : "▸"}</Text>
@@ -476,8 +489,8 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       // never grow a second line — that is what silently breaks the mouse hit
       // test, because `sidebarCells` gives every row exactly one line.
       //
-      // The indent reproduces what it was before nesting existed, and a run
-      // and its members are measured against it — see `threadIndent`.
+      // A run and its members are measured against this indent — see
+      // `threadIndent`.
       const indent = threadIndent(row.depth);
       const open = state.expanded[threadGroupKey(row.machine, t.id)] ?? false;
       // The tree gutter: one fixed two-column cell, so every thread title in

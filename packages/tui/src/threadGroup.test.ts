@@ -612,6 +612,46 @@ test("a run's title starts in the same column as the title of a thread beside it
 });
 
 /**
+ * A thread title starts well to the right of its project title (#50). With a
+ * gap of two columns, the caret of a thread group stood in the column of the
+ * project's caret, and a project read as one more conversation.
+ *
+ * The sidebar has one width, `SIDEBAR_W`, at every terminal it is painted on,
+ * so this is also the narrowest sidebar: a long title must still leave its
+ * time on the row. The archived folder keeps its two alignments: its caret
+ * under the thread titles above it, and "Archived" over the titles below it.
+ */
+test("a thread title starts at least three columns right of its project title", async () => {
+  const long = "a title much too long to fit in the sidebar at all";
+  const store = storeWith([
+    thread("manager", "2026-01-09T00:00:00Z"),
+    started("agent-a", "2026-01-08T00:00:00Z", "manager"),
+    thread("old", "2026-01-07T00:00:00Z", { archivedAt: "2026-01-08T00:00:00Z" }),
+    thread("long", "2026-01-06T00:00:00Z", { title: long }),
+  ]);
+  store.state.expanded[threadGroupKey(PI, "manager")] = true;
+  store.state.expanded[archiveKey(`${PI}:${project.id}`)] = true;
+  const { frame, unmount } = await paint(store);
+  try {
+    const lines = frame().map((l) => l.slice(0, 33));
+    const lineOf = (text: string) => {
+      const line = lines.find((l) => l.includes(text));
+      assert.ok(line, `"${text}" was never painted — the frame was:\n${lines.join("\n")}`);
+      return line!;
+    };
+    const columnOf = (text: string) => lineOf(text).indexOf(text);
+    const project = columnOf("▾ covey") + 2;
+    const thread = columnOf("manager");
+    assert.ok(thread - project >= 3, `a thread title starts ${thread - project} columns right of its project title`);
+    assert.equal(columnOf("agent-a"), thread + 2, "a child thread is one level, two columns, further in");
+    assert.equal(columnOf("▾ Archived"), thread, "the archive caret lands under the thread titles");
+    assert.equal(columnOf("Archived"), columnOf("old"), "and its archived threads line up under the word");
+    const row = lineOf("a title");
+    assert.match(row.trimEnd(), /…\s*\d+d$/, `the long title is cut and keeps its time: "${row}"`);
+  } finally { unmount(); }
+});
+
+/**
  * A row that asks for more columns than it has does not overflow and does not
  * wrap: Ink gives the extra back by shrinking one of the cells, and nothing
  * says which. A member row asked for four too many and paid with its state
@@ -789,7 +829,7 @@ test("a run row with a long name fills its pane exactly", async () => {
   const store = storeWith([thread("mine", "2026-01-09T00:00:00Z")], [long]);
   const { frame, unmount } = await paint(store);
   try {
-    const line = frame().find((l) => l.slice(0, 33).includes("a run name lo")) ?? "";
+    const line = frame().find((l) => l.slice(0, 33).includes("a run na")) ?? "";
     assert.ok(line.length > 0, "the run row was painted");
     const last = line.slice(0, 33).replace(/\s+$/, "").length - 1;
     assert.equal(last, 31, `the run row ends at column ${last}, so its width sum is out by ${31 - last}`);
