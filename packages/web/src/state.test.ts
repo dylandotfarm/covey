@@ -1055,3 +1055,13 @@ test("the covey chat is no project row, and the title finds it in the page's own
   assert.deepEqual(chatThread(s)?.thread.id, "b-chat");
   assert.deepEqual(projectRows(s).flatMap((r) => r.threads.map((t) => t.thread.id)), ["t"]);
 });
+
+test("a thread whose request its supervisor holds is at work, not waiting on the reader (#54)", () => {
+  const routed = thread("t", "a", { status: "waiting", routedAsks: 1, latestTurn: { turnId: "x", state: "running", startedAt: "", completedAt: null } });
+  assert.equal(threadTone(routed), "busy");
+  assert.equal(threadStatusLabel(routed), "asked the thread that spawned it");
+  // Once it escalates, the request counts for the reader again.
+  const escalated = { ...routed, pendingApprovals: 1 };
+  assert.equal(threadTone(escalated), "waiting");
+  assert.equal(threadStatusLabel(escalated), "needs approval");
+});
