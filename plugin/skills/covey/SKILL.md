@@ -630,6 +630,8 @@ covey admin extension put <name> --on M --owner O
 covey admin extension owner <name> --to M
                                          move the machine that runs the sources; asks the reader first
 covey admin extensions                   every machine's extensions, and the machines that are behind
+covey admin token rotate                 give this machine a new token, and put it into the peer list of
+                                         every other machine; asks the reader first, prints no token
 covey threads --fleet [--all]            what every thread of every project is doing
 covey threads --fleet read <id>          what one of them said
 covey setup                              this machine's setup checklist
@@ -699,11 +701,10 @@ The rules:
 - **A command that only reads runs with no approval.** These are `covey admin
   machines`, `covey admin projects`, `covey admin extensions`, `covey admin
   extension list`, `covey threads` (with `--fleet`, `read` and `files`), `covey
-  setup`, `covey events`, `covey env`, `covey timer`, `covey answer` and `covey
-  --help`. Put `--on <machine>` after the verb, for example `covey admin
-  projects --on box`: before the verb, the command asks. Every command that
-  changes something asks the reader, and so does `covey info`, because it
-  prints the daemon's token.
+  setup`, `covey events`, `covey info`, `covey env`, `covey timer`, `covey
+  answer` and `covey --help`. Put `--on <machine>` after the verb, for example
+  `covey admin projects --on box`: before the verb, the command asks. Every
+  command that changes something asks the reader.
 - **Use only the commands this section and `covey --help` name.** There is no
   `covey web` and no `covey url`. Do not guess a command and run it to see.
 - **Open covey on a phone with the web client.** It is off until the reader
@@ -711,8 +712,8 @@ The rules:
   machine does, tell the reader to press enter on the machine in the covey
   TUI and choose the row "Web server: off". When one does, `covey info` on that
   machine prints its addresses. Give the reader the tailnet address, which
-  needs no token, and never repeat the token. Never give the address of a
-  machine that does not serve the web client: it answers 404.
+  needs no token. Never give the address of a machine that does not serve the
+  web client: it answers 404.
 - **An extension is a directory of plain files** at `$COVEY_HOME/extensions/<name>/`
   (`~/.covey/extensions/<name>/` when `COVEY_HOME` is unset), with a
   `covey-extension.json` that names it (`{"name": "<name>"}`) and a `skills/`
@@ -944,6 +945,14 @@ covey env exec -- <cmd>    run one command with those secrets in its environment
 - A name you need that is not there is a person's job, not yours. Say which name
   you need and stop; the reader presses `e` on the project in the covey TUI.
 - Never write a credential into a file in the repository, and never commit one.
+- **The machine's token is a secret too.** It opens the daemon to anyone who
+  holds it. Do not read the `token` file or `peers.json` in covey's data
+  directory. `covey info` prints `hidden` in its place inside a thread, and
+  covey replaces the token with `[secret]` in what it stores, but the model
+  reads what a tool prints before covey can replace anything. When the reader
+  asks for the phone's address, give them the addresses `covey info` prints; a
+  tailnet address needs no token. For an address that needs the token, tell
+  them to run `covey info` in a terminal of their own.
 
 ## What not to do
 

@@ -120,6 +120,8 @@ covey machines add ws://other-host.your-tailnet.ts.net:3790 --name other
 
 Outside Tailscale, append `--token <token from covey info>`.
 
+`covey info` prints the token only in a terminal of your own. In a covey thread, in a `!` command and in a pipe it prints `hidden`, because an agent would read the token into the model and the transcript. The token is in `token` in covey's data directory, not in `daemon.json`. covey also replaces the token of each machine with `[secret]` in everything it stores. To give a machine a new token, run `covey token rotate` on it. The command puts the new token into the peer list of each other machine that answers, and prints no token.
+
 ### Fleets
 
 One tailnet may carry machines that have nothing to do with each other — the ones at work

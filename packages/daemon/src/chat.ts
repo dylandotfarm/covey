@@ -85,9 +85,9 @@ export function adminIsDestructive(type: string): boolean {
  * after the verb still reads with no approval.
  *
  * Every verb that writes still asks, and a delete still asks through
- * `adminAsk` as well. `covey info` is not here: it prints the daemon's token,
- * and a token in the transcript is #319. `covey threads get` is not here
- * either, because `--out` writes a file.
+ * `adminAsk` as well. `covey info` is here because it prints no token in a
+ * session (`tokenHidden`, #319). `covey threads get` is not here, because
+ * `--out` writes a file.
  */
 export const CHAT_READ_COMMANDS: readonly string[] = [
   "covey admin machines",
@@ -104,6 +104,7 @@ export const CHAT_READ_COMMANDS: readonly string[] = [
   "covey threads --fleet files:*",
   "covey setup",
   "covey events:*",
+  "covey info:*",
   "covey env",
   "covey timer",
   "covey answer",

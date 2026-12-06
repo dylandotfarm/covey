@@ -133,8 +133,8 @@ test("the covey chat runs covey's read-only commands with no approval, and no ot
   const chat: string[] = start("k").allowedTools ?? [];
   assert.ok(chat.includes("Bash(covey setup)"));
   assert.ok(chat.includes("Bash(covey admin projects:*)"));
-  // A command that prints the token, or that writes, still asks.
-  assert.ok(!chat.some((r) => r.includes("covey info")), "covey info prints the daemon token (#319)");
+  // A command that writes still asks.
+  assert.ok(chat.includes("Bash(covey info:*)"), "covey info prints no token in a session (#319)");
   assert.ok(!chat.some((r) => /covey admin (project|thread|secret|model|decisions|chat)\b/.test(r)), "no admin verb that writes");
   assert.ok(!chat.some((r) => r.includes("threads get")), "--out writes a file");
   assert.equal(start().allowedTools, undefined, "an ordinary thread gets no rule");

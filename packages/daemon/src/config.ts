@@ -81,7 +81,8 @@ function adoptOldDir(dir: string): string {
 export interface DaemonConfig {
   machineId: string;
   name: string;
-  /** Shared token accepted as an alternative to tailscale identity. */
+  /** Shared token accepted as an alternative to tailscale identity. It is in
+   *  `<dataDir>/token` and never in `daemon.json` (#319). */
   token: string;
   port: number;
   /** "loopback" | "tailnet" | "all" | explicit ip */
@@ -107,8 +108,6 @@ export interface DaemonConfig {
   fleet?: string | null;
   /** Which `claude` the sessions run; null = the first one covey finds. */
   claudePath?: string | null;
-  /** The machines the web client dials besides this one. The TUI sets it. */
-  peers?: PeerMachine[];
 }
 
 /**
@@ -289,40 +288,105 @@ export function fleetName(cfg: Pick<DaemonConfig, "fleet">): string {
   return fleetSetting(cfg.fleet) ?? DEFAULT_FLEET;
 }
 
-/** Keep the peer list the TUI sent, beside the settings. The whole list, every time. */
-export function savePeers(peers: PeerMachine[]): PeerMachine[] {
-  const cur = readConfigFile();
+/**
+ * The files that hold this machine's credentials (#319). Neither is in
+ * `daemon.json`: that file holds the settings, and an agent reads it to find a
+ * setting. A token it reads goes into the model's context with the tool
+ * result, which no redaction can take back. So the token and the peer list,
+ * which carries the token of each other machine, are in files of their own,
+ * which a session reads only when it means to. This is not a sandbox: the
+ * agent is the reader's own user and can read both. The redactor is the net
+ * for what a session writes down (`Engine.redact`).
+ */
+const tokenFile = () => join(dataDir(), "token");
+const peersFile = () => join(dataDir(), "peers.json");
+
+/** A new token: 24 random bytes, as hex. */
+export function newToken(): string {
+  return randomBytes(24).toString("hex");
+}
+
+/** Write this machine's token. Only the owner may read the file. */
+export function writeToken(token: string): void {
   mkdirSync(dataDir(), { recursive: true });
-  writeFileSync(configFile(), JSON.stringify({ ...cur, peers }, null, 2) + "\n", { mode: 0o600 });
+  writeFileSync(tokenFile(), token + "\n", { mode: 0o600 });
+}
+
+function readTokenFile(): string | null {
+  try {
+    const t = readFileSync(tokenFile(), "utf8").trim();
+    return t || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep the peer list the TUI sent. The whole list, every time. */
+export function savePeers(peers: PeerMachine[]): PeerMachine[] {
+  mkdirSync(dataDir(), { recursive: true });
+  writeFileSync(peersFile(), JSON.stringify(peers, null, 2) + "\n", { mode: 0o600 });
   return peers;
 }
 
 /**
  * The peer list on disk, or none. Read on demand: a page asks for it seldom.
  *
- * A daemon written before fleets took the word kept this list under `fleet`,
- * which now names something else. The old key is read once more here so that
- * an update does not leave a phone dialling one machine until the TUI next
- * sends the list.
+ * A daemon written before #319 kept the list in `daemon.json` under `peers`,
+ * and one written before fleets took the word kept it under `fleet`. Both are
+ * read when `peers.json` is not there, so an update does not leave a phone
+ * dialling one machine; `loadDaemonConfig` moves them out at the next start.
  */
 export function readPeers(): PeerMachine[] {
-  const cfg = readConfigFile() as { peers?: unknown; fleet?: unknown };
+  if (existsSync(peersFile())) {
+    try {
+      const p = JSON.parse(readFileSync(peersFile(), "utf8")) as unknown;
+      return Array.isArray(p) ? (p as PeerMachine[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return oldPeers(readConfigFile());
+}
+
+function oldPeers(cfg: { peers?: unknown; fleet?: unknown }): PeerMachine[] {
   const p = Array.isArray(cfg.peers) ? cfg.peers : Array.isArray(cfg.fleet) ? cfg.fleet : [];
   return p as PeerMachine[];
+}
+
+/** Every token of a machine this daemon knows: its own, then the peers'. The redactor replaces each one. */
+export function knownTokens(own: string): string[] {
+  return [own, ...readPeers().flatMap((p) => (typeof p.token === "string" && p.token ? [p.token] : []))];
+}
+
+/**
+ * Take the token and the peer list out of `daemon.json`, into their own
+ * files (#319). The files are written before `daemon.json` loses the keys, so
+ * a crash between the two leaves a copy and never no token.
+ */
+function moveCredentialsOut(cfg: Record<string, unknown>): Record<string, unknown> {
+  const hasPeers = Array.isArray(cfg.peers) || Array.isArray(cfg.fleet);
+  if (typeof cfg.token !== "string" && !hasPeers) return cfg;
+  if (typeof cfg.token === "string" && !readTokenFile()) writeToken(cfg.token);
+  if (hasPeers && !existsSync(peersFile())) savePeers(oldPeers(cfg));
+  const rest = { ...cfg };
+  delete rest.token;
+  delete rest.peers;
+  if (Array.isArray(rest.fleet)) delete rest.fleet;
+  writeFileSync(configFile(), JSON.stringify(rest, null, 2) + "\n", { mode: 0o600 });
+  return rest;
 }
 
 export function loadDaemonConfig(overrides: Partial<DaemonConfig> = {}): DaemonConfig {
   const dir = dataDir();
   mkdirSync(dir, { recursive: true });
   const file = configFile();
-  let cfg: DaemonConfig;
+  let cfg: Omit<DaemonConfig, "token">;
   if (existsSync(file)) {
-    cfg = JSON.parse(readFileSync(file, "utf8")) as DaemonConfig;
+    cfg = moveCredentialsOut(JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) as unknown as Omit<DaemonConfig, "token">;
   } else {
     cfg = {
       machineId: randomUUID(),
       name: hostname().split(".")[0] ?? "machine",
-      token: randomBytes(24).toString("hex"),
       port: 3790,
       bind: "tailnet",
       createdAt: new Date().toISOString(),
@@ -334,7 +398,9 @@ export function loadDaemonConfig(overrides: Partial<DaemonConfig> = {}): DaemonC
     };
     writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
   }
-  return { ...cfg, ...machineSettings(cfg), ...stripUndefined(overrides) };
+  let token = readTokenFile();
+  if (!token) { token = newToken(); writeToken(token); }
+  return { ...cfg, token, ...machineSettings(cfg), ...stripUndefined(overrides) };
 }
 
 /**
