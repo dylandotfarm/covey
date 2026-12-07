@@ -2,7 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import { modelLabel, type MachineUpdate, type Project, type Thread } from "@covey/protocol";
 import type { AppState, MachineState, PoolMember, SidebarRow, ThreadTally } from "../store.js";
-import { liveThreads, byRecency, tallyThreads, permissionModeLabel, projectGroups, fleetMachines, fleetsOf, machineLabel } from "../store.js";
+import { liveThreads, machineProjects, machineThreads, byRecency, tallyThreads, permissionModeLabel, projectGroups, fleetMachines, fleetsOf, machineLabel } from "../store.js";
 import { threadIsHidden, threadShownStatus } from "@covey/protocol";
 import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
@@ -161,12 +161,13 @@ function MachinesSummary({ state, fleet, height }: { state: AppState; fleet?: st
       {shown.map((k) => {
         const m = state.machines.get(k)!;
         const name = padTo(machineLabel(state, k), 12);
+        const count = machineProjects(m).length;
         const meta = m.conn === "connected" ? [m.info?.os ?? "", m.info?.daemonVersion ? `daemon ${m.info.daemonVersion}` : ""].filter(Boolean).join("  ·  ") : m.conn === "offline" ? (m.error ?? "offline") : m.conn;
         return (
           <Text key={k} wrap="truncate">
             <Text color={connColor(m.conn)}>{connDot(m.conn)} </Text>
             <Text color={T.text}>{name}</Text>
-            <Text color={T.subtle}>{`${m.projects.size} project${m.projects.size === 1 ? "" : "s"}`.padEnd(12)}</Text>
+            <Text color={T.subtle}>{`${count} project${count === 1 ? "" : "s"}`.padEnd(12)}</Text>
             <Text color={m.conn === "offline" ? connColor(m.conn) : T.subtle}>{meta}</Text>
           </Text>
         );
@@ -180,8 +181,8 @@ function MachinesSummary({ state, fleet, height }: { state: AppState; fleet?: st
 
 function MachineSummary({ m, state, width, height, tick }: { m: MachineState; state: AppState; width: number; height: number; tick: number }) {
   const info = m.info;
-  const projects = [...m.projects.values()].sort((a, b) => a.title.localeCompare(b.title));
-  const tally = tallyThreads(liveThreads(m, undefined, state.showHidden));
+  const projects = machineProjects(m).sort((a, b) => a.title.localeCompare(b.title));
+  const tally = tallyThreads(machineThreads(m, state.showHidden));
   const settings = info?.settings;
   const skew = buildSkew(state.clientBuild, info?.build);
   const room = Math.max(1, height - (m.update ? 10 : 9) - (m.error ? 1 : 0) - (skew === "same" || skew === "unknown" ? 0 : 1));

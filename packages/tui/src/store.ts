@@ -3341,6 +3341,20 @@ export function liveThreads(m: MachineState, projectId?: string, showHidden = fa
   return [...m.threads.values()].filter((t) => !t.archivedAt && !t.movedTo && !threadIsHidden(t, showHidden) && (projectId === undefined || t.projectId === projectId));
 }
 
+/**
+ * The projects of a machine that the reader sees as rows (#323). The covey
+ * chat's own project is never a row (`isChatProject`), so a card or a count
+ * that reads a machine leaves it out too.
+ */
+export function machineProjects(m: MachineState): Project[] {
+  return [...m.projects.values()].filter((p) => !isChatProject(p));
+}
+
+/** The live threads of a machine's projects, without the covey chat's thread. */
+export function machineThreads(m: MachineState, showHidden = false): Thread[] {
+  return liveThreads(m, undefined, showHidden).filter((t) => !isChatProject(m.projects.get(t.projectId)));
+}
+
 /** Pinned first, then most recently spoken to — the sidebar's order. */
 export function byRecency(a: Thread, b: Thread): number {
   return (b.pinnedAt ? 1 : 0) - (a.pinnedAt ? 1 : 0) || (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt);

@@ -263,3 +263,18 @@ test("a background task that wakes the agent gives the thread a turn to read", a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the echo of a model change opens no turn (#324)", async () => {
+  const { seen, session, d } = harness();
+  session.start();
+  session.sendTurn("t-1", "say hello");
+  await d.push(INIT, says("m1", "Not logged in · Please run /login"), { ...RESULT, is_error: true, result: "Not logged in · Please run /login" });
+  // What Claude Code writes after \`setModel\` on a session whose last turn failed.
+  await d.push({
+    type: "user", message: { role: "user", content: "<local-command-stdout>Set model to `haiku (claude-haiku-5-5)`</local-command-stdout>" },
+    session_id: "s1", parent_tool_use_id: null, uuid: "u-replay", isReplay: true, local_command_run: { command: "model", args: "haiku" },
+  });
+  assert.deepEqual(seen.opened, [], "a replay is input the CLI repeats, not work it does");
+  assert.equal(session.busy, false, "so the thread stays idle, and the next message starts a turn of its own");
+  d.end();
+});
