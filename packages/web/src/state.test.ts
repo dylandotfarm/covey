@@ -1152,6 +1152,7 @@ test("the automatic sidebar keeps most of a narrow window for the transcript", (
 
 test("the layout note says what the numbers mean at this window width", () => {
   assert.equal(layoutNote(DEFAULT_LAYOUT, 720), "This window is 720 px wide, so the sidebar shows, 240 px wide.");
+  assert.equal(layoutNote({ ...DEFAULT_LAYOUT, sidebarHidden: true }, 720), "This window is 720 px wide, so the sidebar shows, 240 px wide. It is hidden beside an open thread.");
   assert.equal(layoutNote({ ...DEFAULT_LAYOUT, sidebarPx: 400 }, 1600), "This window is 1600 px wide, so the sidebar shows, 400 px wide.");
   assert.equal(layoutNote(DEFAULT_LAYOUT, 600), "This window is 600 px wide, so the page shows one screen at a time. The sidebar shows from 700 px.");
   assert.equal(layoutNote({ ...DEFAULT_LAYOUT, wideFrom: null }, 1600), "This window is 1600 px wide. The page shows one screen at a time at every width.");

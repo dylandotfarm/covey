@@ -186,10 +186,15 @@ export class Renderer {
   private shownSheet: string | null = null;
   /**
    * The main pane of the wide layout when it holds no thread and no item
-   * (#342): the settings page, or the summary panels. The renderer builds it
-   * again on each paint, as it does the list, because it holds no input.
+   * (#342): the settings page, or the summary panels. `paintAside` builds it
+   * off the page and takes it only when its HTML changed, as for the list.
    */
   private aside: HTMLElement;
+  /** The HTML of the aside the page holds, and which page it was. */
+  private shownAside: string | null = null;
+  private shownAsideKind: "settings" | "summary" | null = null;
+  /** The reader drags the width slider: no paint may replace it or move the sidebar meanwhile. */
+  private sliding = false;
   /** The HTML of the list the page holds, so a paint that changed nothing leaves it alone. */
   private shownList: string | null = null;
   /** The state of the last paint, for the keys the window listens to. */
@@ -539,7 +544,8 @@ export class Renderer {
     // A hidden sidebar gives the main pane the whole width.
     this.root.classList.toggle("no-sidebar", s.wide && !layout.list);
     // A width the reader chose wins over the automatic steps in `app.css`.
-    if (s.layout.sidebarPx === null) this.root.style.removeProperty("--sidebar-w");
+    if (this.sliding) { /* the slider's own `input` handler sets the width */ }
+    else if (s.layout.sidebarPx === null) this.root.style.removeProperty("--sidebar-w");
     else this.root.style.setProperty("--sidebar-w", `${s.layout.sidebarPx}px`);
     this.list.classList.toggle("hidden", !layout.list);
     this.itemScreen.classList.toggle("hidden", layout.main !== "item");
@@ -573,20 +579,32 @@ export class Renderer {
    * has no summary pane of its own, so this pane is it.
    */
   private paintAside(s: State, kind: "settings" | "summary") {
-    clear(this.aside);
+    // Built off the page and taken only when its HTML changed, as the list is:
+    // a paint rebuilt under the pointer ends a drag of the width slider, and
+    // the settings page lost its scroll on each event of a daemon.
+    const next = h("div", {});
     if (kind === "settings") {
-      this.aside.append(
+      next.append(
         h("header", { class: "thread-header" },
           this.sidebarToggle(s),
           h("div", { class: "text" }, h("div", { class: "title" }, "Settings")),
           h("button", { class: "close-pane", type: "button", "aria-label": "Close the settings", onclick: () => this.a.toggleAddresses() }, "✕")),
         h("div", { class: "aside-body" }, this.settingsPanel(s, false)));
-      return;
+    } else {
+      const body = h("div", { class: "aside-body" });
+      for (const b of panelBoxes(panelsOf(s), "summary")) body.append(panelNode(b));
+      body.append(h("p", { class: "aside-help" }, "Choose a thread, or press the covey title to talk to covey."));
+      next.append(body);
     }
-    const body = h("div", { class: "aside-body" });
-    for (const b of panelBoxes(panelsOf(s), "summary")) body.append(panelNode(b));
-    body.append(h("p", { class: "aside-help" }, "Choose a thread, or press the covey title to talk to covey."));
-    this.aside.append(body);
+    const html = next.innerHTML;
+    if (html === this.shownAside || this.sliding) return;
+    const top = this.shownAsideKind === kind ? this.aside.querySelector(".aside-body")?.scrollTop ?? 0 : 0;
+    this.shownAside = html;
+    this.shownAsideKind = kind;
+    clear(this.aside);
+    this.aside.append(...next.childNodes);
+    const body = this.aside.querySelector(".aside-body");
+    if (body) body.scrollTop = top;
   }
 
   /**
@@ -663,7 +681,8 @@ export class Renderer {
     const next = h("div", {});
     this.buildList(next, s, layout);
     const html = next.innerHTML;
-    if (html === this.shownList) return;
+    // The narrow layout holds the settings page, and its slider, in the list.
+    if (html === this.shownList || this.sliding) return;
     this.shownList = html;
     const panels = this.list.querySelector(".side-panels");
     const panelTop = panels?.scrollTop ?? 0;
@@ -858,13 +877,17 @@ export class Renderer {
       chip("Never", L.wideFrom === null, () => this.a.setLayout({ wideFrom: null })));
     const auto = autoSidebarPx(window.innerWidth);
     const range = h("input", { type: "range", min: String(SIDEBAR_MIN_PX), max: String(SIDEBAR_MAX_PX), step: "10", value: String(L.sidebarPx ?? auto), "aria-label": "Sidebar width" });
-    range.addEventListener("change", () => this.a.setLayout({ sidebarPx: Number(range.value) }));
+    range.addEventListener("change", () => { this.sliding = false; this.a.setLayout({ sidebarPx: Number(range.value) }); });
+    // A drag that ends with no `change` (the value did not move) must not hold the paints back.
+    const stop = () => { if (this.sliding) { this.sliding = false; this.a.setLayout({}); } };
+    range.addEventListener("pointerup", stop);
+    range.addEventListener("blur", stop);
     const width = h("div", { class: "choices" },
       chip("Automatic", L.sidebarPx === null, () => this.a.setLayout({ sidebarPx: null })),
       range,
       h("span", { class: "value" }, `${L.sidebarPx ?? auto} px`));
     // The value beside the slider follows the drag; the page keeps the width when the drag ends.
-    range.addEventListener("input", () => { width.lastElementChild!.textContent = `${range.value} px`; this.root.style.setProperty("--sidebar-w", `${range.value}px`); });
+    range.addEventListener("input", () => { this.sliding = true; width.lastElementChild!.textContent = `${range.value} px`; this.root.style.setProperty("--sidebar-w", `${range.value}px`); });
     return h("div", { class: "layout" },
       h("p", { class: "hint" }, layoutNote(L, window.innerWidth)),
       h("div", { class: "label" }, "Sidebar from a window width of"), from,

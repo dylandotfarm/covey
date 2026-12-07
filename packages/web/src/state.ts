@@ -1582,7 +1582,7 @@ export function layoutNote(prefs: LayoutPrefs, windowPx: number): string {
   if (prefs.wideFrom === null) return `This window is ${w} px wide. The page shows one screen at a time at every width.`;
   const side = prefs.sidebarPx ?? autoSidebarPx(w);
   return w >= prefs.wideFrom
-    ? `This window is ${w} px wide, so the sidebar shows, ${side} px wide.`
+    ? `This window is ${w} px wide, so the sidebar shows, ${side} px wide.${prefs.sidebarHidden ? " It is hidden beside an open thread." : ""}`
     : `This window is ${w} px wide, so the page shows one screen at a time. The sidebar shows from ${prefs.wideFrom} px.`;
 }
 
