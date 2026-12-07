@@ -1,11 +1,9 @@
 /**
  * The palette, copied from the web client's own (`packages/web/static/app.css`).
  *
- * This is the same relationship `desktop/crates/covey-grid/src/theme.rs` has
- * with `packages/tui/src/theme.ts`: a copy, not an import, because a style
- * sheet is not a module and React Native has no custom properties. Move a
- * colour in one and move it in the other, or the phone's two clients stop
- * looking like the same program.
+ * It is a copy, not an import, because a style sheet is not a module and React
+ * Native has no custom properties. Move a colour in one and move it in the
+ * other, or the phone's two clients stop looking like the same program.
  *
  * One theme, as the web client has one. The TUI's eight are a picker this
  * client does not have yet.

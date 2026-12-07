@@ -31,7 +31,7 @@ const LIMIT = 80;
 const ROOT = new URL("..", import.meta.url).pathname;
 const BASELINE = join(ROOT, "scripts/check-code-baseline.json");
 
-/** The directories that hold TypeScript. The Rust client in `desktop/` has none. */
+/** The directories that hold TypeScript. */
 function roots() {
   const packages = readdirSync(join(ROOT, "packages")).flatMap((p) => ["src", "test"].map((d) => join(ROOT, "packages", p, d)));
   return [...packages, join(ROOT, "mobile/src")].filter((d) => existsSync(d));

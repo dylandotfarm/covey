@@ -370,7 +370,7 @@
   change. `docs/MOBILE.md` holds the reasoning and the rules.
 - `firmware/` is the covey device (#178), a Waveshare ESP32-S3 1.54inch e-Paper
   board: 200x200, two buttons, an ES8311 microphone, ESP-IDF 5.5 and its own
-  toolchain outside both the pnpm and the cargo workspace. It is a *peripheral
+  toolchain outside the pnpm workspace. It is a *peripheral
   of the phone* and never a fourth client: it holds no covey state, no socket
   and no token, so unplug the app and it is a screen with two buttons. Hold
   talk and it records, let go and the utterance goes to the phone; the phone
@@ -483,18 +483,8 @@
   never one of those steps: a bundle lands in every installed app of that
   runtime version unasked, and an APK is installed by a person who chose to.
   `docs/DEVICE.md` holds the reasoning and the rules.
-- `desktop/` is the experimental Rust client (#142), a cargo workspace of its own, outside
-  the pnpm one: `tsc -b` never sees it and `cargo` never needs node. It is a *second* client
-  and not a replacement — never change the TUI to suit it. The idea is one `Grid` of styled
-  cells that also carries *media placements*, a rectangle of cells a picture is painted over
-  instead of glyphs, so the layout stays row-and-column and the scroll stays a count of
-  lines. A placement owns its cells. `covey-grid/src/theme.rs` is a copy of
-  covey's own palette in `packages/tui/src/theme.ts`; move a colour in both or neither.
-  The other seven themes are not copied — this client has no picker yet. It fetches a dropped file
-  over the daemon's existing `/file` route and decodes a video by piping `ffmpeg`, the same
-  rule `shrinkImage` follows. With no display, `cargo run --bin covey-desktop -- --render
-  f.png` draws one frame and `--probe ws://…` dials a daemon and prints what came back; both
-  run under an agent. `docs/DESKTOP.md` holds the reasoning and the rules.
+- A Rust desktop client was tried in #142 and removed in #341, because it fell behind the
+  protocol. Do not start another client without a decision from the reader.
 - ctrl+` opens a shell in the thread's working directory (#10), in place of the
   transcript as the diff panel is. The shell runs on the *daemon's* machine, because
   that is where the directory is, and the bytes cross the same socket: `terminal.open`
@@ -1452,19 +1442,6 @@
 - Dependencies: `pnpm add <pkg>`; pnpm refuses versions younger than 7 days
   (`minimumReleaseAge` in pnpm-workspace.yaml). Keep `pnpm run check:age` green. Install
   scripts are blocked (`onlyBuiltDependencies: []`); never use npm in this repo.
-- The same 7-day rule covers the crates in `desktop/`, but cargo cannot hold it yet:
-  `registry.global-min-publish-age` and `resolver.incompatible-publish-age` are set in
-  `desktop/.cargo/config.toml` and became stable only in Rust 1.100, so an older cargo warns
-  that it ignores them and resolves whatever it likes. Until then `scripts/crate-age.mjs` is
-  the only thing holding the rule — keep `pnpm run check:crate-age` green. After `cargo add`
-  run `node scripts/crate-age.mjs refresh` to add the new publish dates to
-  `desktop/crate-publish-times.json`, and `… pin` to get the `cargo update --precise` lines
-  that put a young lockfile back. That file is a cache of immutable facts, which is why the
-  check normally makes no network requests; asking crates.io for four hundred versions per
-  push met its rate limit and turned clean crates into "lookup failed" violations. A crate
-  the script cannot date counts as a violation, never as a pass. CI passes `--locked` to
-  every cargo command so it never resolves a version the audit has not seen. Keep the two
-  ignore warnings: they name the flag and say the rule waits on the toolchain.
 - `packages/daemon/src/integrate/` reaches a forge and `git` through one `Forge`
   (`integrate/forge.ts`, #251); everything else there is pure. GitHub through `gh`
   (`integrate/gh.ts`, `githubForge`) is the one forge today, and `forgeKind` is the one

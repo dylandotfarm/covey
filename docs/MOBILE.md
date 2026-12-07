@@ -56,8 +56,7 @@ let the two drift together.
 
 ## Its own toolchain, outside the workspace
 
-`mobile/` is its own pnpm workspace root, exactly as `desktop/` is its own
-cargo workspace, and for the same reasons: `tsc -b` must never see its files,
+`mobile/` is its own pnpm workspace root, for two reasons: `tsc -b` must never see its files,
 and Metro must never inherit install rules written for a node project. React
 Native wants a bundler and it wants install scripts, and the workspace's
 `allowBuilds` and its 7-day policy are the workspace's own business.

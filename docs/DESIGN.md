@@ -2604,8 +2604,6 @@ streaming, queueing, and diff capture.
   macOS reads
   the pasteboard with its own `osascript` and `sips`, and with `pngpaste` when it is there;
   Linux needs `wl-paste` or `xclip`. There is still no reader for Windows.
-- **Rust client**: the protocol is the contract; a ratatui client can replace `packages/tui`
-  without daemon changes. Worth doing once the protocol stops moving.
 - **Local repositories**: a project whose bare repository lives on one machine, with the
   others in the pool pulling from it. The others would have to reach that machine's
   repository, over ssh or over git served by the daemon, and daemons do not talk to each
