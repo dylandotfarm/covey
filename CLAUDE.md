@@ -551,6 +551,12 @@
   and one that shrinks fails until `--update` writes the lower number down. Never raise a
   number in that file to make a change pass; split the function.
 - Ink cannot paint under `position="absolute"`; overlays render in place of the transcript.
+- **A resize repaints the whole screen** (#340, `packages/tui/src/repaint.ts`). Ink writes a
+  frame relative to the cursor and rewrites only the lines its record calls changed, and a
+  terminal may move its rows on a resize (macOS Terminal reflows them). So a handler added
+  *before* `render()` runs before Ink's own: it homes the cursor, clears the screen, and empties
+  Ink's record, which Ink does not export (`loadInkInstances`). Keep it before `render()`, and
+  never put `CSI 3 J` in the clear: it erases the reader's shell scrollback in macOS Terminal.
 - A paint is the client's dearest act — 30–45 ms of its one thread on this project's
   Pi, at 120×45 with a 200-item transcript — and the keyboard waits behind it. So the
   store has two ways to change state: `set` paints at once and is for what the reader
