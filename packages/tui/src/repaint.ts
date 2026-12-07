@@ -57,13 +57,24 @@ export type InkInstances = WeakMap<object, unknown>;
  */
 export const HOME_AND_CLEAR = "\u001b[H\u001b[2J";
 
-/** Load Ink's `instances` map, which the package does not export. */
+/**
+ * Load Ink's `instances` map, which the package does not export.
+ *
+ * When a later Ink moves the file, this gives an empty map, and the handler
+ * then does nothing. A resize must not cost the reader a client that starts.
+ * `repaint.test.ts` fails in that case, so the move is found before a release.
+ */
 export async function loadInkInstances(): Promise<InkInstances> {
-  // A file URL is not subject to the package's `exports`, and it is the same
-  // module that Ink itself imports, so this is the same map.
-  const url = new URL("./instances.js", import.meta.resolve("ink"));
-  const mod = (await import(url.href)) as { default: InkInstances };
-  return mod.default;
+  try {
+    // A file URL is not subject to the package's `exports`, and it is the same
+    // module that Ink itself imports, so this is the same map.
+    const url = new URL("./instances.js", import.meta.resolve("ink"));
+    const mod = (await import(url.href)) as { default?: unknown };
+    if (mod.default instanceof WeakMap) return mod.default;
+  } catch {
+    // Fall through to the empty map.
+  }
+  return new WeakMap();
 }
 
 /** True when `ink` has every field `forget` writes. */
