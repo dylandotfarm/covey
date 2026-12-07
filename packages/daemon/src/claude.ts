@@ -632,11 +632,7 @@ export class ClaudeSession implements AgentSession {
   }
 
   private handle(msg: SDKMessage) {
-    // Model output, a tool result and a command the CLI answered itself all
-    // mean the same thing here: this process is in the middle of something.
-    // The `result` case below is the only one that takes it back.
-    const writing = msg.type === "assistant" || msg.type === "stream_event" || msg.type === "user"
-      || (msg.type === "system" && msg.subtype === "local_command_output");
+    const writing = isWork(msg);
     if (writing) {
       this.answering = true;
       // Ahead of `base`, so this message's own items carry the new turn.
@@ -921,4 +917,23 @@ function asksOf(input: Record<string, unknown>): QuestionAsk[] {
 
 function toSdkMode(m: PermissionMode): SdkPermissionMode {
   return m as SdkPermissionMode;
+}
+
+/**
+ * True when a message from the CLI is the CLI at work: this process is in the
+ * middle of something, and output with no turn open opens one (#156).
+ */
+function isWork(msg: SDKMessage): boolean {
+  // Model output, a tool result and a command the CLI answered itself all
+  // mean the same thing here: this process is in the middle of something.
+  // A `result` in `handle` is the only message that takes it back.
+  //
+  // A replay is not work (#324). The CLI repeats input it took as a `user`
+  // message with `isReplay`, and the model change covey sends with
+  // `setModel` comes back that way: `<local-command-stdout>Set model to …`,
+  // with no result after it. Read as work, it opened a turn that stayed
+  // running, and the reader's next message was folded into it.
+  const replay = msg.type === "user" && (msg as { isReplay?: boolean }).isReplay === true;
+  return msg.type === "assistant" || msg.type === "stream_event" || (msg.type === "user" && !replay)
+    || (msg.type === "system" && msg.subtype === "local_command_output");
 }
