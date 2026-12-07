@@ -1,6 +1,11 @@
 packages:
   - packages/*
 
+# pnpm says nothing about a newer pnpm (#325). The version is pinned in
+# `packageManager` on purpose, and the notice asks the reader to pipe an
+# install script from the internet into a shell.
+updateNotifier: false
+
 # --- supply-chain policy -----------------------------------------------------
 # Only resolve package versions that have been public for at least 7 days
 # (value in minutes). CI double-checks the lockfile with scripts/pkg-age.mjs.

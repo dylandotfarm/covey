@@ -2,7 +2,7 @@
  * The acts on a project: add one, put a machine in its pool, make a local
  * project a repository, change its base, and start or move a thread in it.
  */
-import { type PickOption, fleetMachines, machineLabel, groupOfProject, type SidebarRow, machineFleet } from "../store.js";
+import { type PickOption, fleetMachines, machineLabel, machineProjects, groupOfProject, type SidebarRow, machineFleet } from "../store.js";
 import { branchOptions, DEFAULT_BASE, repoOptions } from "../repos.js";
 import { localProjectError, localProjectId, type Project } from "@covey/protocol";
 import { projectPool } from "@covey/client";
@@ -176,9 +176,20 @@ export function addProject(app: AppCtx, fleet = contextFleet(app)) {
   void store.listRepos(fleet).then(({ repos, error, machine }) => {
     if (store.getState().overlay !== opened) return;
     if (error) store.notify(error, "error");
-    const rows = [...fixed, ...repoOptions(repos)];
-    store.setOverlay({ kind: "pick", title, options: rows, onPick: (id) => onPick(id, machine) });
+    // A `gh` that could not list the repositories cannot make one either
+    // (#325), so the row says so and enter says what to do first.
+    const rows = error ? fixed.map((o) => (o.id === "new" ? { ...o, hint: "gh did not answer · enter says why" } : o)) : [...fixed, ...repoOptions(repos)];
+    store.setOverlay({ kind: "pick", title, options: rows, onPick: (id) => {
+      if (id === "new" && error) { store.notify(ghFirst(app, machine), "error"); return; }
+      onPick(id, machine);
+    } });
   });
+}
+
+/** What to do before covey can make a repository: the last words name the command. */
+function ghFirst(app: AppCtx, machine: string | null): string {
+  const where = machine ? ` on ${machineLabel(app.state, machine)}` : "";
+  return `gh could not list your repositories${where}, so covey cannot make one. When gh is logged out, type !gh auth login in a thread${where}.`;
 }
 
 /** Add a machine to a project's pool: clone the repository there. */
@@ -380,7 +391,8 @@ export function moveThread(app: AppCtx) {
   if (targets.length === 0) { store.notify("no other connected machine to move to", "error"); return; }
   openPick("Move thread to machine", targets.map((k) => ({ id: k, label: state.machines.get(k)!.info!.name, hint: state.machines.get(k)!.info!.os })), (mk) => {
     const m = state.machines.get(mk)!;
-    const projects = [...m.projects.values()];
+    // Never the covey chat's own project: the chat moves on its own route.
+    const projects = machineProjects(m);
     // The destination pool first: the same repository on the same base, so
     // the thread keeps the branch it started from. A project of the same
     // repository on another base comes next, with that base named, because
