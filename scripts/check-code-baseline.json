@@ -18,7 +18,7 @@
     "packages/cli/src/loop.ts :: runLoop": 104,
     "packages/cli/src/main.ts :: main": 94,
     "packages/client/src/device.test.ts :: describe(…)": 154,
-    "packages/daemon/src/claude.ts :: handle": 193,
+    "packages/daemon/src/claude.ts :: handle": 189,
     "packages/daemon/src/engine.ts :: apply": 686,
     "packages/daemon/src/integrate/news.ts :: news": 89,
     "packages/daemon/src/integrate/testHost.ts :: fakeHost": 144,

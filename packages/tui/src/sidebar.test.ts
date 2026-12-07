@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Project, Thread } from "@covey/protocol";
-import { sidebarRows, archiveKey, tallyThreads, byRecency, type AppState, type MachineState, type SidebarRow } from "./store.js";
+import { sidebarRows, archiveKey, machineProjects, machineThreads, tallyThreads, byRecency, type AppState, type MachineState, type SidebarRow } from "./store.js";
 import { sidebarCells, sidebarTop, sidebarWindow, rowAtScreenRow, cursorIndex } from "./sidebar.js";
 
 const project = (id: string, title = id): Project => ({
@@ -337,4 +337,12 @@ test("byRecency pins first, then orders by the last message", () => {
   const b = thread("b", "p", { lastMessageAt: "2026-01-03T00:00:00Z" });
   const c = thread("c", "p", { lastMessageAt: "2026-01-01T00:00:00Z", pinnedAt: "2026-01-01T00:00:00Z" });
   assert.deepEqual([a, b, c].sort(byRecency).map((t) => t.id), ["c", "b", "a"]);
+});
+
+test("the machine card and its counts leave out the covey chat's project (#323)", () => {
+  const chat: Project = { ...project("c", "covey"), kind: "local", localId: ".covey" };
+  const s = appState([project("a"), project("b"), chat], [thread("live-a", "a"), thread("chat", "c")]);
+  const m = s.machines.get("pi")!;
+  assert.deepEqual(machineProjects(m).map((p) => p.id), ["a", "b"]);
+  assert.deepEqual(machineThreads(m).map((t) => t.id), ["live-a"]);
 });
