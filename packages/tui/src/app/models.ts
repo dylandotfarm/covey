@@ -4,7 +4,7 @@
  */
 import { type ModelHover, modelSourceLabel, CLEAR_MODEL, CLEAR_MODEL_ROW, modelScopeTitle, modelScopes, modelScopeOption, type ModelScope } from "@covey/client";
 import { type ModelTarget, machineFleet, fleetMachines, machineLabel, fleetsOf, modelScopeFacts } from "../store.js";
-import { KNOWN_MODELS, modelVersion, modelIsCurrent, modelLabel, type ModelSource, type ModelChoice, threadModel } from "@covey/protocol";
+import { KNOWN_MODELS, modelVersion, defaultModelName, modelIsCurrent, modelLabel, type ModelSource, type ModelChoice, threadModel } from "@covey/protocol";
 import type { AppCtx } from "./model.js";
 
 /**
@@ -45,7 +45,7 @@ export function modelName(app: AppCtx, machine: string, id: string | null): stri
   const models = info?.models ?? KNOWN_MODELS;
   // The line beside it says where the model came from, so this names the
   // model alone: what Claude Code's own default resolves to on that machine.
-  if (!id) return modelVersion(info?.claudeDefaultModel) || "Claude Code's default";
+  if (!id) return defaultModelName(info?.claudeDefaultModel, models) || "Claude Code's default";
   return modelVersion(models.find((m) => modelIsCurrent(m, id))) || modelLabel(id, models);
 }
 
@@ -68,16 +68,15 @@ export function openModelFlow(app: AppCtx, x: { hover: ModelHover; target: Model
   const info = state.machines.get(x.target.machine)?.info;
   const models = info?.models ?? KNOWN_MODELS;
   const now = modelNow(app, x);
-  // With no choice made, the row Claude Code's own default resolves to is
-  // the one in force, and the reader should see it marked.
-  const live = now.model ?? info?.claudeDefaultModel?.resolved ?? null;
+  // With no choice made, the row that makes no choice is the one in force
+  // (#325). The title already names the model that Claude Code's default runs.
   const fleets = fleetsOf(state).filter((f) => fleetMachines(state, f).length > 0).length;
   openPick(`Model for ${modelSubjectName(app, x)} — now ${now.name}, ${modelSourceLabel(now.from)}`,
     [
-      ...models.map((k) => ({ id: k.id, label: k.label, hint: modelIsCurrent(k, live) ? "current" : modelHint(k) })),
+      ...models.map((k) => ({ id: k.id, label: k.label, hint: modelIsCurrent(k, now.model) ? "current" : modelHint(k) })),
       // Last, so an enter pressed too soon picks a model rather than
       // takes a choice away. The second screen says what then decides.
-      { id: CLEAR_MODEL, ...CLEAR_MODEL_ROW },
+      { id: CLEAR_MODEL, ...CLEAR_MODEL_ROW, ...(now.model === null ? { hint: `current · ${CLEAR_MODEL_ROW.hint}` } : {}) },
     ],
     (mid) => {
       const model = mid === CLEAR_MODEL ? null : mid;

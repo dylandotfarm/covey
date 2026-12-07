@@ -167,7 +167,7 @@ export async function runDaemon(opts: RunDaemonOptions = {}): Promise<DaemonHand
   // per tool takes a moment, so it happens behind the listener and reaches
   // clients as a `machine.updated` push.
   void machineResources()
-    .then((r) => { engine.setResources(r); log(`resources: ${r.cpuCount} cores, ${Math.round(r.totalMemoryBytes / 1e9)} GB, up to ${r.concurrency} run members, tools ${r.tools.map((t) => t.name).join(" ") || "none"}`); })
+    .then((r) => { engine.setResources(r); log(`resources: ${r.cpuCount} cores, ${Math.round(r.totalMemoryBytes / 1e9)} GB, up to ${r.concurrency} run members, tools ${[...new Set(r.tools.map((t) => t.name))].join(" ") || "none"}`); })
     .catch((e) => log(`could not read machine resources: ${e.message}`));
 
   // The pid file lets `covey stop --port N` name one daemon. Write it only

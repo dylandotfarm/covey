@@ -3,7 +3,7 @@ import { homedir, hostname, platform, arch, tmpdir, totalmem } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { DEFAULT_FLEET, cleanFleet, isDefaultFleet } from "@covey/client";
-import { DECISION_PROVIDERS, decisionThresholdOf, type DecisionProvider, type DecisionSettings, type MachineSettings, type PeerMachine, type PermissionMode } from "@covey/protocol";
+import { DEFAULT_PORT, DECISION_PROVIDERS, decisionThresholdOf, type DecisionProvider, type DecisionSettings, type MachineSettings, type PeerMachine, type PermissionMode } from "@covey/protocol";
 
 /** Cross-platform app data dir: XDG on Linux, ~/Library/Application Support on
  *  macOS, %APPDATA% on Windows. Override with COVEY_HOME. */
@@ -380,14 +380,19 @@ export function loadDaemonConfig(overrides: Partial<DaemonConfig> = {}): DaemonC
   const dir = dataDir();
   mkdirSync(dir, { recursive: true });
   const file = configFile();
-  let cfg: Omit<DaemonConfig, "token">;
+  // A new file holds no port (#325). The port is `--port`, then
+  // `COVEY_PORT`, then 3790, and none of those is the file's to repeat: a
+  // file that said 3790 under `COVEY_PORT=3811` told the reader a wrong
+  // port, and a file that said 3811 would move a later `covey daemon` away
+  // from the port the `covey` command dials. A port the reader writes in
+  // the file is still read.
+  let cfg: Omit<DaemonConfig, "token" | "port"> & { port?: number };
   if (existsSync(file)) {
     cfg = moveCredentialsOut(JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) as unknown as Omit<DaemonConfig, "token">;
   } else {
     cfg = {
       machineId: randomUUID(),
       name: hostname().split(".")[0] ?? "machine",
-      port: 3790,
       bind: "tailnet",
       createdAt: new Date().toISOString(),
       defaultModel: null,
@@ -400,7 +405,7 @@ export function loadDaemonConfig(overrides: Partial<DaemonConfig> = {}): DaemonC
   }
   let token = readTokenFile();
   if (!token) { token = newToken(); writeToken(token); }
-  return { ...cfg, token, ...machineSettings(cfg), ...stripUndefined(overrides) };
+  return { ...cfg, port: cfg.port ?? DEFAULT_PORT, token, ...machineSettings(cfg), ...stripUndefined(overrides) };
 }
 
 /**
