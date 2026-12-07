@@ -8,7 +8,7 @@
 import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, WIDE_MIN_PX, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, readLayoutPrefs, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -18,6 +18,8 @@ const TOKEN_KEY = "covey.token";
 const LOD_KEY = "covey.lod";
 /** Where this device keeps whether it paints covey's own hidden threads. */
 const SHOW_HIDDEN_KEY = "covey.showHidden";
+/** Where this device keeps its layout: where the sidebar starts, its width, and whether it is hidden. */
+const LAYOUT_KEY = "covey.layout";
 
 /**
  * The level this device reads transcripts at, from the last time it was set.
@@ -47,6 +49,7 @@ function readToken(): string | undefined {
 const state = emptyState();
 state.lod = readLod();
 state.showHidden = localStorage.getItem(SHOW_HIDDEN_KEY) === "1";
+state.layout = readLayoutPrefs(localStorage.getItem(LAYOUT_KEY));
 const clients = new Map<string, MachineClient>();
 /** Read once: the page's token, if this address needs one. The media route takes it too (#110). */
 const token = readToken();
@@ -224,6 +227,13 @@ const actions: Actions = {
     // at the new one half of them would mean the opposite.
     state.toggledRows = new Set();
     localStorage.setItem(LOD_KEY, lod);
+    schedule();
+  },
+  setLayout(change) {
+    const before = state.layout.wideFrom;
+    state.layout = { ...state.layout, ...change };
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(state.layout));
+    if (state.layout.wideFrom !== before) watchWidth();
     schedule();
   },
   closeThread() {
@@ -631,10 +641,22 @@ function onHash(hash: string) {
 }
 
 // The two layouts (#342). The flag follows the window, so a window made
-// narrow goes to the phone layout at once, with the same screen open.
-const wideQuery = matchMedia(`(min-width: ${WIDE_MIN_PX}px)`);
-state.wide = wideQuery.matches;
-wideQuery.addEventListener("change", () => { state.wide = wideQuery.matches; schedule(); });
+// narrow goes to the phone layout at once, with the same screen open. The
+// width where the sidebar starts is the reader's (`LayoutPrefs.wideFrom`), so
+// a change of it makes a new query.
+let wideQuery: MediaQueryList | null = null;
+const onWidth = () => { state.wide = !!wideQuery?.matches; schedule(); };
+function watchWidth() {
+  wideQuery?.removeEventListener("change", onWidth);
+  const from = state.layout.wideFrom;
+  wideQuery = from === null ? null : matchMedia(`(min-width: ${from}px)`);
+  wideQuery?.addEventListener("change", onWidth);
+  state.wide = !!wideQuery?.matches;
+}
+watchWidth();
+// The note on the settings page names the window width, so a resize paints
+// the settings page again. The automatic sidebar width is CSS alone.
+addEventListener("resize", () => { if (state.showAddresses) schedule(); });
 if (isSettingsHash(location.hash)) state.showAddresses = true;
 // A phone that slept dropped its sockets. Each client has a budget of dials
 // and may have spent it; the reader coming back is the reason to spend more.

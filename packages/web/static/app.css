@@ -297,10 +297,10 @@ video.media { min-width: 160px; }
 .machine-card .opts { margin-left: 4px; padding: 0 4px; }
 .sheet { position: fixed; inset: 0; z-index: 6; background: rgba(0, 0, 0, .55); display: flex; align-items: flex-end; }
 .sheet-panel { width: 100%; max-height: 82dvh; overflow-y: auto; overscroll-behavior: contain; background: var(--surface); border-top: 1px solid var(--border); border-radius: 16px 16px 0 0; padding-bottom: calc(8px + var(--sab)); }
-@media (min-width: 900px) {
-  .sheet { align-items: center; justify-content: center; }
-  .sheet-panel { max-width: 460px; border-radius: 16px; border: 1px solid var(--border); }
-}
+/* In the wide layout the sheet is a box in the middle of the window. It
+   follows the layout and not a width, so the reader's breakpoint moves both. */
+.wide > .sheet { align-items: center; justify-content: center; }
+.wide > .sheet .sheet-panel { max-width: 460px; border-radius: 16px; border: 1px solid var(--border); }
 .sheet-panel.opening { animation: sheet-up .16s ease-out; }
 @keyframes sheet-up { from { transform: translateY(16px); opacity: .4; } to { transform: none; opacity: 1; } }
 .sheet-head { display: flex; align-items: center; gap: 4px; padding: 8px 6px 8px 14px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
@@ -384,14 +384,21 @@ details.tool.live .glyph { color: var(--working); }
 .panel.error .panel-notice { color: var(--danger); }
 
 /* ---- the wide layout (#342) ----
-   From 900 px (`WIDE_MIN_PX` in state.ts, which sets the `wide` class) the
-   list is a sidebar and the open thread is the main pane beside it. Below
-   900 px nothing here applies, and the page is the phone layout. */
-#app.wide { display: grid; grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-@media (min-width: 1280px) { #app.wide { grid-template-columns: 320px minmax(0, 1fr); } }
+   From 700 px by default (`LayoutPrefs.wideFrom` in state.ts, which the
+   reader can change and which sets the `wide` class) the list is a sidebar
+   and the open thread is the main pane beside it. Without the class nothing
+   here applies, and the page is the phone layout.
+   The sidebar is `--sidebar-w` wide. A width the reader chose is set on
+   `#app` itself; the automatic width is the three steps of `autoSidebarPx`.
+   The sidebar never takes more than half the window, whatever the reader set. */
+#app.wide { --sidebar-w: 240px; display: grid; grid-template-columns: min(var(--sidebar-w), 50%) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+@media (min-width: 900px) { #app.wide { --sidebar-w: 280px; } }
+@media (min-width: 1280px) { #app.wide { --sidebar-w: 320px; } }
 #app.wide > .banner { grid-column: 1 / -1; grid-row: 1; }
 #app.wide > .list { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
 #app.wide > .thread, #app.wide > .item, #app.wide > .aside { grid-column: 2; grid-row: 2; min-width: 0; }
+/* The reader hid the sidebar: the main pane takes the whole width. */
+#app.wide.no-sidebar > .thread, #app.wide.no-sidebar > .item, #app.wide.no-sidebar > .aside { grid-column: 1 / -1; }
 
 /* The sidebar is denser than the phone's list: one line of 30 px for a thread. */
 .wide .list-header { padding: 10px 12px 8px; }
@@ -428,6 +435,19 @@ details.tool.live .glyph { color: var(--working); }
 .close-pane { display: none; flex: none; min-height: 36px; padding: 0 10px; border: none; background: none; color: var(--muted); font-size: 18px; }
 .wide .close-pane { display: block; }
 .close-pane:hover { color: var(--text); }
+/* The button that hides and shows the sidebar, at the left of the pane's header. */
+.sidebar-toggle { display: none; flex: none; min-height: 36px; padding: 0 8px; margin-left: -6px; border: none; background: none; color: var(--muted); font-size: 18px; }
+.wide .sidebar-toggle { display: block; }
+.sidebar-toggle:hover { color: var(--text); }
+.sidebar-toggle.off { color: var(--accent); }
+/* The layout settings: a row of choices for each number. */
+.settings .layout { display: flex; flex-direction: column; gap: 6px; }
+.settings .layout .label { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.settings .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.settings .choices button { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+.settings .choices button.chosen { border-color: var(--accent); color: var(--accent); }
+.settings .choices input[type=range] { flex: 1; min-width: 120px; accent-color: var(--accent); }
+.settings .choices .value { font-size: 13px; color: var(--subtle); min-width: 52px; }
 .wide > .thread > .thread-header .back { display: none; }
 .wide > .thread > .thread-header, .wide > .aside > .thread-header { padding-left: 16px; }
 /* A line of prose stays readable: the transcript, the composer and an item
