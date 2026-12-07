@@ -164,14 +164,20 @@ export interface State {
    */
   toggledRows: Set<string>;
   /**
-   * The window is at least `WIDE_MIN_PX` wide, so the page shows the list and
-   * the open thread side by side (#342). `main.ts` sets it from `matchMedia`.
+   * The window is at least `layout.wideFrom` wide, so the page shows the list
+   * and the open thread side by side (#342). `main.ts` sets it from `matchMedia`.
    */
   wide: boolean;
+  /**
+   * How this device lays the page out: where the two panes start, how wide the
+   * sidebar is, and whether the reader hid it. A preference of the device, like
+   * `lod`: kept in `localStorage` and carried in no command.
+   */
+  layout: LayoutPrefs;
 }
 
 export function emptyState(): State {
-  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, outbox: new Map(), draftRev: 0, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set(), wide: false };
+  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, outbox: new Map(), draftRev: 0, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set(), wide: false, layout: { ...DEFAULT_LAYOUT } };
 }
 
 export function addMachine(s: State, key: string, name: string, primary = false, token?: string): MachineSlot {
@@ -1514,11 +1520,71 @@ export function threadMedia(items: TimelineItem[]): MediaRef[] {
 // ---------------------------------------------------------------------------
 
 /**
- * The window width, in CSS pixels, from which the page shows two panes: the
- * list as a sidebar, and the open thread beside it. Below it, the page is the
- * phone layout, with one screen at a time. `app.css` uses the same number.
+ * The default window width, in CSS pixels, from which the page shows two
+ * panes: the list as a sidebar, and the open thread beside it. Below it, the
+ * page is the phone layout, with one screen at a time. The reader can change
+ * it on the settings page (`LayoutPrefs.wideFrom`).
  */
-export const WIDE_MIN_PX = 900;
+export const WIDE_MIN_PX = 700;
+
+/** The widths the settings page offers for the start of the two panes. */
+export const WIDE_FROM_CHOICES = [600, 700, 800, 900, 1024, 1280] as const;
+
+/** The limits of the sidebar width that the reader can set, in CSS pixels. */
+export const SIDEBAR_MIN_PX = 200;
+export const SIDEBAR_MAX_PX = 480;
+
+/**
+ * The layout of the page on this device.
+ *
+ * - `wideFrom`: the window width from which the sidebar shows, or null for
+ *   the phone layout at every width.
+ * - `sidebarPx`: the width of the sidebar, or null for the automatic width
+ *   (`autoSidebarPx`).
+ * - `sidebarHidden`: the reader hid the sidebar. The main pane then takes the
+ *   whole window while it shows a thread, an item or the settings.
+ */
+export interface LayoutPrefs {
+  wideFrom: number | null;
+  sidebarPx: number | null;
+  sidebarHidden: boolean;
+}
+
+export const DEFAULT_LAYOUT: LayoutPrefs = { wideFrom: WIDE_MIN_PX, sidebarPx: null, sidebarHidden: false };
+
+/**
+ * The automatic width of the sidebar for a window width: 240 px below 900 px,
+ * so the transcript keeps most of a narrow window, 280 px below 1280 px, and
+ * 320 px from 1280 px. `app.css` holds the same three steps.
+ */
+export function autoSidebarPx(windowPx: number): number {
+  return windowPx < 900 ? 240 : windowPx < 1280 ? 280 : 320;
+}
+
+/**
+ * Read the layout that `localStorage` keeps. A value that is missing, broken
+ * or out of range gives the default for that field, so a value from a newer
+ * covey never breaks the page.
+ */
+export function readLayoutPrefs(raw: string | null): LayoutPrefs {
+  let o: unknown = null;
+  try { o = raw ? JSON.parse(raw) : null; } catch { o = null; }
+  const r = (o && typeof o === "object" ? o : {}) as Record<string, unknown>;
+  const px = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? Math.round(v) : undefined);
+  const wideFrom = r.wideFrom === null ? null : px(r.wideFrom, 320, 4000) ?? DEFAULT_LAYOUT.wideFrom;
+  const sidebarPx = px(r.sidebarPx, SIDEBAR_MIN_PX, SIDEBAR_MAX_PX) ?? null;
+  return { wideFrom, sidebarPx, sidebarHidden: r.sidebarHidden === true };
+}
+
+/** The one line under the layout settings, so the reader knows what each number means here. */
+export function layoutNote(prefs: LayoutPrefs, windowPx: number): string {
+  const w = Math.round(windowPx);
+  if (prefs.wideFrom === null) return `This window is ${w} px wide. The page shows one screen at a time at every width.`;
+  const side = prefs.sidebarPx ?? autoSidebarPx(w);
+  return w >= prefs.wideFrom
+    ? `This window is ${w} px wide, so the sidebar shows, ${side} px wide.`
+    : `This window is ${w} px wide, so the page shows one screen at a time. The sidebar shows from ${prefs.wideFrom} px.`;
+}
 
 /** The route of the settings page. It is a route, so the back control closes the page. */
 export const SETTINGS_HASH = "#/settings";
@@ -1548,14 +1614,16 @@ export interface Layout {
  * Which screens are on the page, and where.
  *
  * Narrow, one screen: an issue or a pull request, else the settings, else the
- * open thread, else the list. Wide, the list is always the sidebar, and the
- * main pane shows the same order of things, with the summary panels when
- * nothing is open.
+ * open thread, else the list. Wide, the list is the sidebar, and the main pane
+ * shows the same order of things, with the summary panels when nothing is
+ * open. The reader can hide the sidebar beside an open screen.
  */
 export function layoutOf(s: State): Layout {
   if (s.wide) {
     const main: MainPane = s.item ? "item" : s.showAddresses ? "settings" : s.view ? "thread" : "summary";
-    return { list: true, main, listSettings: false, listPanels: "sidebar" };
+    // A hidden sidebar hides only beside something open: with nothing open,
+    // the list is the one way to open a thread, so it stays.
+    return { list: main === "summary" || !s.layout.sidebarHidden, main, listSettings: false, listPanels: "sidebar" };
   }
   if (s.item) return { list: false, main: "item", listSettings: false, listPanels: undefined };
   if (s.showAddresses) return { list: true, main: null, listSettings: true, listPanels: undefined };

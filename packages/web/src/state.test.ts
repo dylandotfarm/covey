@@ -9,6 +9,7 @@ import {
   attachmentRows, composerKey, httpBase, pendingAttachments, pendingBytes, sendableAttachments, setPendingAttachments, syncAttachments, threadFileSrc,
   threadMedia, chatFleet, chatMachines, chatThread,
   isSettingsHash, layoutOf, neighbourThread, SETTINGS_HASH, type ItemView,
+  autoSidebarPx, DEFAULT_LAYOUT, layoutNote, readLayoutPrefs, WIDE_MIN_PX,
 } from "./state.js";
 import { chatTarget, forgeForms } from "@covey/client";
 
@@ -1101,6 +1102,59 @@ test("the wide layout always shows the list, with the sidebar panels only, and t
   s.item = anItem();
   assert.equal(layoutOf(s).main, "item");
   assert.equal(layoutOf(s).list, true);
+});
+
+test("a hidden sidebar hides beside an open screen, and never when nothing is open", () => {
+  const s = emptyState();
+  s.wide = true;
+  s.layout.sidebarHidden = true;
+  // Nothing is open: the list is the only way to open a thread, so it stays.
+  assert.equal(layoutOf(s).list, true);
+  assert.equal(layoutOf(s).main, "summary");
+  s.view = openView(s, "ws://box:3790", "t1");
+  assert.deepEqual(layoutOf(s), { list: false, main: "thread", listSettings: false, listPanels: "sidebar" });
+  s.showAddresses = true;
+  assert.equal(layoutOf(s).list, false);
+  s.item = anItem();
+  assert.equal(layoutOf(s).list, false);
+  // The narrow layout does not read the preference.
+  s.wide = false;
+  s.item = null;
+  s.showAddresses = false;
+  assert.equal(layoutOf(s).main, "thread");
+});
+
+test("the layout defaults to a sidebar from 700 px, at the automatic width, shown", () => {
+  assert.equal(WIDE_MIN_PX, 700);
+  assert.deepEqual(DEFAULT_LAYOUT, { wideFrom: 700, sidebarPx: null, sidebarHidden: false });
+  assert.deepEqual(emptyState().layout, DEFAULT_LAYOUT);
+  // A fresh device, a broken value and a value of the wrong shape all read as the default.
+  for (const raw of [null, "", "not json", "[]", "42", "{}"]) assert.deepEqual(readLayoutPrefs(raw), DEFAULT_LAYOUT, String(raw));
+});
+
+test("the kept layout reads back, and a value out of range gives the default for that field alone", () => {
+  assert.deepEqual(readLayoutPrefs(JSON.stringify({ wideFrom: 1024, sidebarPx: 360, sidebarHidden: true })), { wideFrom: 1024, sidebarPx: 360, sidebarHidden: true });
+  // Never: the phone layout at every width.
+  assert.equal(readLayoutPrefs(JSON.stringify({ wideFrom: null })).wideFrom, null);
+  assert.deepEqual(readLayoutPrefs(JSON.stringify({ wideFrom: 10, sidebarPx: 9000, sidebarHidden: "yes" })), DEFAULT_LAYOUT);
+  assert.equal(readLayoutPrefs(JSON.stringify({ wideFrom: "900" })).wideFrom, 700);
+  assert.equal(readLayoutPrefs(JSON.stringify({ sidebarPx: 150 })).sidebarPx, null);
+  assert.equal(readLayoutPrefs(JSON.stringify({ sidebarPx: 251.6 })).sidebarPx, 252);
+});
+
+test("the automatic sidebar keeps most of a narrow window for the transcript", () => {
+  assert.equal(autoSidebarPx(700), 240);
+  assert.equal(autoSidebarPx(899), 240);
+  assert.equal(autoSidebarPx(900), 280);
+  assert.equal(autoSidebarPx(1279), 280);
+  assert.equal(autoSidebarPx(1280), 320);
+});
+
+test("the layout note says what the numbers mean at this window width", () => {
+  assert.equal(layoutNote(DEFAULT_LAYOUT, 720), "This window is 720 px wide, so the sidebar shows, 240 px wide.");
+  assert.equal(layoutNote({ ...DEFAULT_LAYOUT, sidebarPx: 400 }, 1600), "This window is 1600 px wide, so the sidebar shows, 400 px wide.");
+  assert.equal(layoutNote(DEFAULT_LAYOUT, 600), "This window is 600 px wide, so the page shows one screen at a time. The sidebar shows from 700 px.");
+  assert.equal(layoutNote({ ...DEFAULT_LAYOUT, wideFrom: null }, 1600), "This window is 1600 px wide. The page shows one screen at a time at every width.");
 });
 
 test("the settings page has a route of its own", () => {

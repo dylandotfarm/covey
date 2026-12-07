@@ -14,7 +14,7 @@ import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, isSending, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, layoutOf, type Layout, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, isSending, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, layoutOf, layoutNote, autoSidebarPx, WIDE_FROM_CHOICES, SIDEBAR_MIN_PX, SIDEBAR_MAX_PX, type LayoutPrefs, type Layout, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
 import type { ChainRow, LinkForm, LiveAction, PanelBox, TimelineRow } from "@covey/client";
 
 export interface Actions {
@@ -95,6 +95,8 @@ export interface Actions {
   /** Read transcripts at this level of detail from now on (#149). */
   setLod(lod: Lod): void;
   setShowHidden(on: boolean): void;
+  /** Change the layout of the page on this device (#342): where the sidebar starts, its width, and whether it is hidden. */
+  setLayout(change: Partial<LayoutPrefs>): void;
   /** Show the screen of a running `!` command again, after the reader put it away (#253). */
   showRun(terminalId: string): void;
 }
@@ -481,7 +483,11 @@ export class Renderer {
   private grow() {
     const c = this.composer;
     c.style.height = "auto";
-    c.style.height = `${Math.min(c.scrollHeight, window.innerHeight * 0.4)}px`;
+    // `scrollHeight` leaves out the border, and the box holds it, so a height
+    // of `scrollHeight` alone is two pixels short. A desktop browser with
+    // classic scroll bars then paints one beside an empty composer.
+    const border = c.offsetHeight - c.clientHeight;
+    c.style.height = `${Math.min(c.scrollHeight + border, window.innerHeight * 0.4)}px`;
   }
 
   /**
@@ -500,6 +506,13 @@ export class Renderer {
       if (ev.defaultPrevented || !s?.wide || s.item) return;
       if (s.showAddresses) { this.a.toggleAddresses(); return; }
       if (s.view && this.composer.value === "") this.a.closeThread();
+      return;
+    }
+    // ctrl+\ hides and shows the sidebar. A sidebar with nothing open beside
+    // it stays on the screen, so there the key changes only the preference.
+    if (ev.key === "\\" && ev.ctrlKey && !ev.altKey && !ev.metaKey && s?.wide) {
+      ev.preventDefault();
+      this.a.setLayout({ sidebarHidden: !s.layout.sidebarHidden });
       return;
     }
     if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown") && s?.wide) {
@@ -523,6 +536,11 @@ export class Renderer {
     // narrow is one screen, wide is the list beside the main pane (#342).
     const layout = layoutOf(s);
     this.root.classList.toggle("wide", s.wide);
+    // A hidden sidebar gives the main pane the whole width.
+    this.root.classList.toggle("no-sidebar", s.wide && !layout.list);
+    // A width the reader chose wins over the automatic steps in `app.css`.
+    if (s.layout.sidebarPx === null) this.root.style.removeProperty("--sidebar-w");
+    else this.root.style.setProperty("--sidebar-w", `${s.layout.sidebarPx}px`);
     this.list.classList.toggle("hidden", !layout.list);
     this.itemScreen.classList.toggle("hidden", layout.main !== "item");
     this.threadScreen.classList.toggle("hidden", layout.main !== "thread");
@@ -536,6 +554,20 @@ export class Renderer {
   }
 
   /**
+   * The button that hides and shows the sidebar, at the left of each main
+   * pane's header. `app.css` shows it only in the wide layout. The choice is
+   * kept on the device, so the next thread opens the same way.
+   */
+  private sidebarToggle(s: State): HTMLElement {
+    const hidden = s.layout.sidebarHidden;
+    return h("button", {
+      class: `sidebar-toggle${hidden ? " off" : ""}`, type: "button",
+      "aria-label": hidden ? "Show the sidebar" : "Hide the sidebar", title: hidden ? "Show the sidebar (ctrl+\\)" : "Hide the sidebar (ctrl+\\)",
+      onclick: () => this.a.setLayout({ sidebarHidden: !hidden }),
+    }, "◧");
+  }
+
+  /**
    * The main pane of the wide layout with no thread in it (#342): the settings
    * page, or the panels with `place: "summary"` and one line of help. The page
    * has no summary pane of its own, so this pane is it.
@@ -545,6 +577,7 @@ export class Renderer {
     if (kind === "settings") {
       this.aside.append(
         h("header", { class: "thread-header" },
+          this.sidebarToggle(s),
           h("div", { class: "text" }, h("div", { class: "title" }, "Settings")),
           h("button", { class: "close-pane", type: "button", "aria-label": "Close the settings", onclick: () => this.a.toggleAddresses() }, "✕")),
         h("div", { class: "aside-body" }, this.settingsPanel(s, false)));
@@ -771,6 +804,7 @@ export class Renderer {
   private settingsPanel(s: State, titled: boolean): HTMLElement {
     const panel = h("div", { class: "settings" }, titled ? h("h2", {}, "Settings") : null);
     panel.append(h("h3", {}, "Detail"), this.lodPanel(s), this.hiddenRow(s));
+    panel.append(h("h3", {}, "Layout"), this.layoutPanel(s));
     panel.append(h("h3", {}, "Machines"));
     for (const m of s.machines.values()) panel.append(this.machineCard(s, m));
     if (s.machines.size === 1) panel.append(h("p", { class: "hint" }, "Other machines appear here once the TUI starts the web server on this one; it hands over the list."));
@@ -808,6 +842,38 @@ export class Renderer {
         onclick: () => this.a.setShowHidden(!s.showHidden),
       }, panel.label, h("small", {}, panel.hint)),
     );
+  }
+
+  /**
+   * The layout of the page on this device (#342): the window width where the
+   * sidebar starts, the width of the sidebar, and whether it shows beside an
+   * open thread. A preference of the device, beside `lod`.
+   */
+  private layoutPanel(s: State): HTMLElement {
+    const L = s.layout;
+    const chip = (label: string, chosen: boolean, act: () => void) =>
+      h("button", { type: "button", class: chosen ? "chosen" : "", onclick: act }, label);
+    const from = h("div", { class: "choices", role: "group", "aria-label": "Sidebar from" },
+      ...WIDE_FROM_CHOICES.map((px) => chip(`${px} px`, L.wideFrom === px, () => this.a.setLayout({ wideFrom: px }))),
+      chip("Never", L.wideFrom === null, () => this.a.setLayout({ wideFrom: null })));
+    const auto = autoSidebarPx(window.innerWidth);
+    const range = h("input", { type: "range", min: String(SIDEBAR_MIN_PX), max: String(SIDEBAR_MAX_PX), step: "10", value: String(L.sidebarPx ?? auto), "aria-label": "Sidebar width" });
+    range.addEventListener("change", () => this.a.setLayout({ sidebarPx: Number(range.value) }));
+    const width = h("div", { class: "choices" },
+      chip("Automatic", L.sidebarPx === null, () => this.a.setLayout({ sidebarPx: null })),
+      range,
+      h("span", { class: "value" }, `${L.sidebarPx ?? auto} px`));
+    // The value beside the slider follows the drag; the page keeps the width when the drag ends.
+    range.addEventListener("input", () => { width.lastElementChild!.textContent = `${range.value} px`; this.root.style.setProperty("--sidebar-w", `${range.value}px`); });
+    return h("div", { class: "layout" },
+      h("p", { class: "hint" }, layoutNote(L, window.innerWidth)),
+      h("div", { class: "label" }, "Sidebar from a window width of"), from,
+      h("div", { class: "label" }, "Sidebar width"), width,
+      h("div", { class: "lod" }, h("button", {
+        type: "button", class: L.sidebarHidden ? "" : "chosen",
+        onclick: () => this.a.setLayout({ sidebarHidden: !L.sidebarHidden }),
+      }, L.sidebarHidden ? "Sidebar hidden beside an open thread" : "Sidebar beside an open thread",
+      h("small", {}, "The ◧ button and ctrl+\\ hide and show it. With no thread open, the sidebar always shows."))));
   }
 
   /**
@@ -1049,6 +1115,7 @@ export class Renderer {
     clear(this.header);
     this.header.append(
       h("button", { class: "back", type: "button", "aria-label": "Back", onclick: () => this.a.back() }, "‹"),
+      this.sidebarToggle(s),
       h("div", { class: "text" },
         h("div", { class: "title" }, t?.title ?? "…"),
         h("div", { class: `sub tone-${t ? threadTone(t) : "idle"}` }, s.machines.size > 1 ? `${s.machines.get(v.machine)?.name ?? ""} · ` : "", v.loading ? "loading…" : v.error ? v.error : t ? threadStatusLabel(t) : "", t ? this.refChips(v.machine, t, true) : null),
@@ -1188,6 +1255,7 @@ export class Renderer {
     const label = item ? itemStateLabel(item) : null;
     this.itemHeader.append(
       h("button", { class: "back", type: "button", "aria-label": "Back", onclick: () => this.a.back() }, "‹"),
+      this.sidebarToggle(s),
       h("div", { class: "text" },
         h("div", { class: "title" }, item ? `#${item.number} ${item.title}` : `#${iv.number}`),
         h("div", { class: "sub" },
