@@ -4405,6 +4405,22 @@ export function modelVersion(m: ModelChoice | undefined): string {
 }
 
 /**
+ * The model that Claude Code's own default runs, in the words of the picker
+ * (#325). The row it resolves to gives the name, because the text of the
+ * "Default" row changes between versions of Claude Code: one wrote
+ * `Use the default model (currently Opus 5.5)`, and that text in a title read
+ * as a label. "" when nothing names the model.
+ */
+export function defaultModelName(def: ModelChoice | undefined, models: ModelChoice[]): string {
+  if (!def) return "";
+  const row = models.find((m) => m.id !== "" && modelIsCurrent(m, def.resolved));
+  const named = modelVersion(row);
+  if (named) return named;
+  const currently = /\(currently ([^)]+)\)/.exec(def.description ?? "")?.[1]?.trim();
+  return currently || modelVersion(def);
+}
+
+/**
  * The words for a model id, from the list the machine sent.
  *
  * A row matches on `id` or on what it resolves to, because covey may hold a
