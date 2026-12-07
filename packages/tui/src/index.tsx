@@ -4,6 +4,7 @@ import type { BuildInfo, MachineSource, SavedMachine } from "@covey/protocol";
 import { Store, type RelaunchRequest } from "./store.js";
 import { App } from "./components/App.js";
 import { enableMouse, disableMouse } from "./mouse.js";
+import { loadInkInstances, repaintWholeOnResize } from "./repaint.js";
 
 export interface RunTuiOptions {
   machines: SavedMachine[];
@@ -68,6 +69,9 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   // still falls through to the terminal's own selection in every emulator we
   // know of, which is the escape hatch for copying across panes.
   enableMouse();
+  // Before `render()`, so that this handler runs before Ink's own on a resize:
+  // it clears the screen and makes Ink write its next frame whole (#340).
+  const stopRepaint = repaintWholeOnResize(process.stdout, await loadInkInstances());
   const inst = render(<App store={store} />, inkOptions(store));
   // Mouse reporting must be switched off even on an abnormal exit, or the
   // user's shell is left emitting escape codes on every click. This covers
@@ -79,6 +83,7 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
     process.on(sig, () => { restore(); process.exit(0); });
   }
   await inst.waitUntilExit();
+  stopRepaint();
   store.shutdown();
   restore();
   return { relaunch: store.getState().relaunch ?? undefined };
