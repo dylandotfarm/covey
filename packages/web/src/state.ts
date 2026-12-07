@@ -13,7 +13,7 @@
  * and a thread on screen is named by its machine and its id.
  */
 import {
-  DEFAULT_LOD, KNOWN_MODELS, isChatProject, modelIsCurrent, modelLabel, modelVersion, threadAwaitsSupervisor, threadIsBusy, threadModel, threadShownStatus, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
+  DEFAULT_LOD, KNOWN_MODELS, isChatProject, modelIsCurrent, modelLabel, defaultModelName, threadAwaitsSupervisor, threadIsBusy, threadModel, threadShownStatus, threadIsFinished, threadIsHidden, threadOnLimit, threadOnTimer, threadReviewing, type Lod,
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type PanelPlace, type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
@@ -1221,7 +1221,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
 export function modelChoices(current: string | null | undefined, models: ModelChoice[], inherited?: string): SheetChoice[] {
   return [
     // A machine that has not said what its default resolves to leaves the row
-    // saying only where the setting comes from — `modelVersion` answers "" there.
+    // saying only where the setting comes from — `defaultModelName` answers "" there.
     { id: "", label: "From Claude settings", hint: inherited || "the model the machine's Claude settings pick", current: !current },
     ...models.map((k) => ({ id: k.id, label: k.label, hint: k.description ?? k.id, current: modelIsCurrent(k, current) })),
   ];
@@ -1269,7 +1269,7 @@ export function inheritedModel(s: State, sheet: SheetState): string | undefined 
   const m = sheetMachine(s, sheet);
   const t = sheetThread(s, sheet);
   const { model } = threadModel(null, t ? m?.projects.get(t.projectId) : null, m?.info?.settings);
-  return model ? modelLabel(model, machineModels(m)) : modelVersion(m?.info?.claudeDefaultModel);
+  return model ? modelLabel(model, machineModels(m)) : defaultModelName(m?.info?.claudeDefaultModel, machineModels(m));
 }
 
 /** The settings of a sheet's machine, or empty ones while it is not connected. */
@@ -1354,7 +1354,7 @@ export function sheetChoices(s: State, sheet: SheetState): SheetChoice[] {
   switch (sheet.page) {
     // Not `inheritedModel`: the row being unset here *is* the machine default,
     // so what it falls back to is Claude Code's own pick and nothing else.
-    case "model": return modelChoices(g.defaultModel, machineModels(m), modelVersion(m?.info?.claudeDefaultModel));
+    case "model": return modelChoices(g.defaultModel, machineModels(m), defaultModelName(m?.info?.claudeDefaultModel, machineModels(m)));
     case "mode": return modeChoices(g.defaultPermissionMode, true);
     case "streaming": return onOffChoices(g.defaultStreaming === true, "new threads show text as it arrives", "new threads show each reply whole");
     case "web": return onOffChoices(g.webEnabled === true, "this machine serves the phone client", "this machine serves nothing");

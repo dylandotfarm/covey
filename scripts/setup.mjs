@@ -57,7 +57,12 @@ if (pnpmVersion) ok(`pnpm ${pnpmVersion}`);
 if (has("--skip-build")) {
   info("skipped the install and the build (--skip-build)");
 } else {
-  step("pnpm install", pnpm, ["install", "--frozen-lockfile"]);
+  // `pnpm run setup` installs before it starts this script (#325), so a
+  // second install only prints the same lines again. `node scripts/setup.mjs`
+  // gets no install from pnpm, and does its own.
+  const pnpmInstalled = process.env.npm_lifecycle_event === "setup" && existsSync(join(root, "node_modules", ".modules.yaml"));
+  if (pnpmInstalled) info("pnpm installed the dependencies before it started this script");
+  else step("pnpm install", pnpm, ["install", "--frozen-lockfile"]);
   step("pnpm run build", pnpm, ["run", "build"]);
 }
 
