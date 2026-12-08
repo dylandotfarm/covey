@@ -11,6 +11,7 @@
  * way a terminal delivers a paste, so a case that typed the characters one at a
  * time would pass with the wiring cut.
  */
+import { Outbox } from "@covey/client";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
@@ -40,7 +41,7 @@ function appState(): AppState {
   return {
     machines: new Map([["pi", m]]), order: ["pi"], selected: { machine: "pi", threadId: "t" }, view, focus: "composer",
     sidebarCollapsed: true, showHidden: false, expanded: {}, toggledRows: new Set(), lod: "compact",
-    overlay: null, notice: null, scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(),
+    overlay: null, notice: null, scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), outbox: new Outbox(),
     pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, run: null, attention: new Map(),
     selection: null, relaunch: null, clientBuild: null, clientStale: false,
   };
@@ -62,7 +63,7 @@ async function composer() {
     setFocus: () => {}, select: async () => {}, loadOlder: async () => {},
     clearSelection: () => {}, notify: () => {}, setOverlay: () => {},
     isExpanded: () => true, toggleExpanded: () => {}, shutdown: () => {},
-    setScroll: () => {}, syncAttachments: () => [], sendTurn: async () => {},
+    setScroll: () => {}, syncAttachments: () => [], sendMessage: () => null, sendCommand: async () => false,
   } as unknown as Store;
   const stdout = new FakeStdout();
   const stdin = new FakeStdin();

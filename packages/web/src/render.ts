@@ -8,13 +8,13 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { UPLOADING_REASON, approvalFold, askRouteLabel, askTurnLead, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
+import { UPLOADING_REASON, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, askTurnLead, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, isSending, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, layoutOf, layoutNote, autoSidebarPx, WIDE_FROM_CHOICES, SIDEBAR_MIN_PX, SIDEBAR_MAX_PX, type LayoutPrefs, type Layout, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, layoutOf, layoutNote, autoSidebarPx, WIDE_FROM_CHOICES, SIDEBAR_MIN_PX, SIDEBAR_MAX_PX, type LayoutPrefs, type Layout, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
 import type { ChainRow, LinkForm, LiveAction, PanelBox, TimelineRow } from "@covey/client";
 
 export interface Actions {
@@ -30,6 +30,10 @@ export interface Actions {
   /** Open the thread above (`-1`) or below (`1`) the open one in the list (#342). */
   stepThread(step: -1 | 1): void;
   send(text: string): void;
+  /** Send a message that failed again. */
+  retrySend(turnId: string): void;
+  /** Take a message that failed back into the composer. */
+  editSend(turnId: string): void;
   interrupt(): void;
   respondApproval(item: ApprovalItem, behavior: "allow" | "deny", always: boolean): void;
   respondQuestion(item: QuestionItem, answers: string[]): void;
@@ -334,10 +338,9 @@ export class Renderer {
       if (this.shownThread) { const [machine, threadId] = splitKey(this.shownThread); this.a.refuseSend(machine, threadId, UPLOADING_REASON); }
       return;
     }
-    // A send already on its way: the second press waits for the first.
     if (this.sendBtn.disabled) return;
-    // The draft stays until the daemon has the message (#335). The state
-    // takes the sent text out then, and the paint reads it back.
+    // The composer empties at once and the message goes into the transcript,
+    // marked while it goes. A failure keeps it there, with its files.
     this.a.send(text);
     this.atBottom = true;
   }
@@ -407,12 +410,12 @@ export class Renderer {
   }
 
   /**
-   * The draft and the message on its way out (#335, #336).
+   * The draft, and the line about a send the composer refused (#336).
    *
    * The send waits while the page reads a photograph or pushes one up the
-   * link, because the message is not whole until its files are, and while the
-   * last send waits for the daemon. When covey took the sent text out of the
-   * draft, the composer reads what is left.
+   * link, because the message is not whole until its files are. When covey
+   * rewrote the draft (a send emptied it, or an edit put a message back), the
+   * composer reads it again.
    */
   private paintOutbox(s: State, v: View, key: string) {
     if (this.shownRev !== s.draftRev) {
@@ -420,13 +423,12 @@ export class Renderer {
       if (this.composer.value !== now) { this.composer.value = now; this.grow(); this.paintMenu(); }
     }
     this.shownRev = s.draftRev;
-    const sending = isSending(s, v.machine, v.threadId);
-    this.reading = !!s.attaching && !sending;
-    this.sendBtn.disabled = !!s.attaching || sending;
+    this.reading = !!s.attaching;
+    this.sendBtn.disabled = !!s.attaching;
     const line = outgoingLine(s, v.machine, v.threadId);
     this.sendLine.textContent = line ?? "";
     this.sendLine.classList.toggle("hidden", !line);
-    this.sendLine.classList.toggle("failed", !!line && !sending);
+    this.sendLine.classList.toggle("failed", !!line);
   }
 
   /** The draft is different: size the box, keep the text, and refilter the popover. */
@@ -1423,6 +1425,26 @@ function splitKey(key: string): [string, string] {
   return [key.slice(0, i), key.slice(i + 1)];
 }
 
+/**
+ * A message the reader sent that the daemon has not put in the transcript
+ * yet. It looks like the message it will be, with one quiet mark under it
+ * while it goes. A failed one says so, and a click sends it again; "Edit"
+ * puts it back in the composer.
+ */
+function localMessage(item: LocalUserItem, a: Actions): HTMLElement {
+  const turnId = item.turnId!;
+  const failed = item.local === "failed" || item.local === "waiting";
+  const mark = localItemMark(item, "Click");
+  return h("div", { class: `msg user local ${item.local}` },
+    h("div", { class: "body" }, item.text),
+    mark === null ? null : failed
+      ? h("span", { class: "tag local-mark" },
+        item.local === "failed" ? h("button", { type: "button", class: "link", onclick: () => a.retrySend(turnId) }, mark) : mark,
+        " · ",
+        h("button", { type: "button", class: "link", onclick: () => a.editSend(turnId) }, "Edit"))
+      : h("span", { class: "tag local-mark" }, mark));
+}
+
 function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: LinkForm[] }, actions: ReadonlyMap<string, LiveAction>, fileSrc: (threadId: string, path: string) => string): HTMLElement {
   switch (item.kind) {
     case "user": {
@@ -1430,6 +1452,7 @@ function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: str
       // reader (#331): one folded covey line that opens on a tap.
       const ask = askTurnLead(item);
       if (ask !== null) return h("details", { class: "note info ask-turn" }, h("summary", {}, h("b", {}, "covey ask"), ` · ${ask}`), h("div", { class: "body" }, item.text));
+      if (isLocalItem(item)) return localMessage(item, a);
       return h("div", { class: `msg user${item.queued ? " queued" : ""}` },
         h("div", { class: "body" }, ...refNodes(item.text, markdown.references ?? [])),
         userAttachments(item, fileSrc),

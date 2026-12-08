@@ -12,7 +12,7 @@ import type { PastedText } from "@covey/client";
 process.env.COVEY_CONFIG = mkdtempSync(join(tmpdir(), "covey-cfg-"));
 const { Store } = await import("./store.js");
 
-interface Sent { type: string; text: string; attachments?: Attachment[] }
+interface Sent { type: string; text: string; turnId?: string; attachments?: Attachment[] }
 
 /** A store with one thread open and a client that records what it is asked to send. */
 function harness(pending: TaggedAttachment[], held: PastedText[] = []) {
@@ -31,23 +31,26 @@ const clientsOf = (store: object) => (store as unknown as { clients: Map<string,
 
 const tagged = (name: string, tag: string): TaggedAttachment => ({ name, path: `/a/${name}`, mimeType: "image/png", tag });
 
+/** Let the promises of a send settle. */
+const settle = () => new Promise((r) => setImmediate(r));
+
 test("a file whose tag the user deleted does not go with the turn", async () => {
   const { store, sent } = harness([tagged("shot.png", "[shot.png]"), tagged("shot.png", "[shot.png 2]")]);
-  await store.sendTurn("compare [shot.png] with what I said");
+  store.sendMessage("compare [shot.png] with what I said");
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0]!.attachments?.map((a) => a.name), ["shot.png"], "only the file whose tag survived should be sent");
   assert.equal(store.attachments("t").length, 0, "the send clears the pending list");
 });
 
-test("deleting every tag sends a turn with no attachments at all", async () => {
+test("deleting every tag sends a turn with no attachments at all", () => {
   const { store, sent } = harness([tagged("shot.png", "[shot.png]")]);
-  await store.sendTurn("never mind");
+  store.sendMessage("never mind");
   assert.equal(sent[0]!.attachments, undefined);
 });
 
-test("the tag stays in the client and never reaches the wire", async () => {
+test("the tag stays in the client and never reaches the wire", () => {
   const { store, sent } = harness([{ ...tagged("shot.png", "[shot.png]"), paths: "/a/shot.png" }]);
-  await store.sendTurn("look at [shot.png]");
+  store.sendMessage("look at [shot.png]");
   const a = sent[0]!.attachments![0]!;
   assert.ok(!("tag" in a), `the wire attachment must carry no tag, got ${JSON.stringify(a)}`);
   assert.ok(!("paths" in a), "nor the path text the chip reveals, which is the composer's alone");
@@ -56,55 +59,115 @@ test("the tag stays in the client and never reaches the wire", async () => {
 
 const LOG = "Traceback:\n  line one\n  line two";
 
-test("a held paste goes to the wire as its lines, where the chip stood", async () => {
+test("a held paste goes to the wire as its lines, where the chip stood", () => {
   const { store, sent } = harness([], [{ tag: "[pasted 3 lines]", text: LOG }]);
-  await store.sendTurn("what is this [pasted 3 lines] about");
+  store.sendMessage("what is this [pasted 3 lines] about");
   assert.equal(sent[0]!.text, `what is this ${LOG} about`, "the agent reads the lines, never the chip");
   assert.equal(store.pastes("t").length, 0, "the send clears the held text");
 });
 
-test("text whose chip the reader deleted does not go with the turn", async () => {
+test("text whose chip the reader deleted does not go with the turn", () => {
   const { store, sent } = harness([], [{ tag: "[pasted 3 lines]", text: LOG }]);
-  await store.sendTurn("never mind");
+  store.sendMessage("never mind");
   assert.equal(sent[0]!.text, "never mind");
   assert.equal(store.pastes("t").length, 0);
 });
 
-test("a chip is a whole turn on its own", async () => {
+test("a chip is a whole turn on its own", () => {
   const { store, sent } = harness([], [{ tag: "[pasted 3 lines]", text: LOG }]);
-  await store.sendTurn("[pasted 3 lines]");
+  store.sendMessage("[pasted 3 lines]");
   assert.equal(sent[0]!.text, LOG);
 });
 
-test("a send that fails keeps the files and the held text, and says so in one line (#335)", async () => {
+// ---- the message in the transcript before the daemon has it ----------------
+
+const locals = (store: InstanceType<typeof Store>) => store.state.outbox.of("m", "t");
+
+test("a send empties the composer's files at once and puts the message in the transcript, marked", () => {
+  const { store } = harness([tagged("shot.png", "[shot.png]")]);
+  clientsOf(store).set("m", { command: () => new Promise(() => {}) });
+  const m = store.sendMessage("look at [shot.png]")!;
+  assert.equal(store.attachments("t").length, 0, "the files leave the composer with the text");
+  assert.deepEqual(locals(store).map((x) => [x.text, x.state]), [["look at [shot.png]", "sending"]]);
+  assert.equal(m.attachments.length, 1, "the message keeps its files for a retry");
+});
+
+test("the daemon's confirm and its item take the local message's place, with no copy", async () => {
+  const { store } = harness([]);
+  const m = store.sendMessage("hello")!;
+  await settle();
+  assert.equal(locals(store)[0]?.state, "sent", "the answer came; the item has not");
+  (store as unknown as { applyThread(machine: string, threadId: string, ev: unknown): void }).applyThread("m", "t", { kind: "item.upserted", seq: 1, item: { id: `u:${m.turnId}`, threadId: "t", turnId: m.turnId, seq: 1, createdAt: "", updatedAt: "", kind: "user", text: "hello", attachments: [] } });
+  assert.equal(locals(store).length, 0, "the daemon's item is the message now");
+});
+
+test("a send that fails stays in the transcript with its files and pastes, and says why once", async () => {
   const { store } = harness([tagged("shot.png", "[shot.png]")], [{ tag: "[pasted 3 lines]", text: LOG }]);
-  clientsOf(store).set("m", { command: async () => { throw new Error("not connected"); } });
-  const ok = await store.sendTurn("look at [shot.png] and [pasted 3 lines]");
-  assert.equal(ok, false, "the caller keeps the draft");
-  assert.equal(store.attachments("t").length, 1);
-  assert.equal(store.pastes("t").length, 1);
-  assert.equal(store.state.notice?.text, "Not sent: not connected. Your message is still here.");
+  clientsOf(store).set("m", { command: async () => { throw new Error("thread not found"); } });
+  store.sendMessage("look at [shot.png] and [pasted 3 lines]");
+  await settle();
+  const m = locals(store)[0]!;
+  assert.equal(m.state, "failed");
+  assert.equal(m.attachments.length, 1);
+  assert.equal(m.pastes?.length, 1);
+  assert.equal(store.state.notice?.text, "Not sent: thread not found.");
 });
 
-test("a send to a machine with no connection keeps the draft and says so", async () => {
-  const { store } = harness([]);
-  clientsOf(store).delete("m");
-  assert.equal(await store.sendTurn("hello"), false);
-  assert.equal(store.state.notice?.text, "Not sent: not connected. Your message is still here.");
-});
-
-test("a confirmed send answers true, so the caller empties the draft", async () => {
-  const { store } = harness([]);
-  assert.equal(await store.sendTurn("hello"), true);
-});
-
-test("a second enter while the first send waits sends nothing", async () => {
+test("a retry sends the failed message again under a new turn id", async () => {
   const { store, sent } = harness([]);
+  let fail = true;
+  clientsOf(store).set("m", { command: async (c: Sent) => { sent.push(c); if (fail) throw new Error("thread not found"); return {}; } });
+  const first = store.sendMessage("hello")!;
+  await settle();
+  fail = false;
+  assert.equal(store.failedSend()?.turnId, first.turnId);
+  store.retrySend(first.turnId);
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]!.text, "hello");
+  assert.notEqual(sent[1]!.turnId, sent[0]!.turnId);
+  assert.equal(locals(store)[0]?.state, "sent");
+  assert.equal(store.failedSend(), undefined);
+});
+
+test("an edit puts the failed message back in the composer, before the draft typed since", async () => {
+  const { store } = harness([tagged("shot.png", "[shot.png]")]);
+  clientsOf(store).set("m", { command: async () => { throw new Error("thread not found"); } });
+  const m = store.sendMessage("look at [shot.png]")!;
+  await settle();
+  store.setDraft("t", "and another thing");
+  assert.equal(store.editSend(m.turnId), "look at [shot.png]\n\nand another thing");
+  assert.equal(store.draft("t"), "look at [shot.png]\n\nand another thing");
+  assert.deepEqual(store.attachments("t").map((a) => a.tag), ["[shot.png]"]);
+  assert.equal(locals(store).length, 0, "the message left the transcript");
+});
+
+test("a draft typed while a send goes is not touched by it", async () => {
+  const { store } = harness([]);
   let answer!: () => void;
-  clientsOf(store).set("m", { command: (c: Sent) => { sent.push(c); return new Promise<void>((r) => { answer = r; }); } });
-  const first = store.sendTurn("hello");
-  assert.equal(await store.sendTurn("hello"), false);
+  clientsOf(store).set("m", { command: () => new Promise<void>((r) => { answer = r; }) });
+  store.sendMessage("first");
+  store.setDraft("t", "second");
+  // A second message goes at once too; nothing waits for the first.
+  store.sendMessage("second");
+  store.setDraft("t", "third, still typing");
   answer();
-  assert.equal(await first, true);
+  await settle();
+  assert.equal(store.draft("t"), "third, still typing");
+  assert.deepEqual(locals(store).map((x) => x.text), ["first", "second"]);
+});
+
+test("with no connection the message waits, and goes when the machine connects", async () => {
+  const { store, sent } = harness([]);
+  clientsOf(store).delete("m");
+  const m = store.sendMessage("hello")!;
+  await settle();
+  assert.equal(locals(store)[0]?.state, "waiting");
+  assert.equal(store.state.notice, null, "a wait is a mark, not an error");
+  clientsOf(store).set("m", { command: async (c: Sent) => { sent.push(c); return {}; } });
+  store.sendWaiting("m");
+  await settle();
   assert.equal(sent.length, 1);
+  assert.notEqual(locals(store)[0]?.turnId, m.turnId);
+  assert.equal(locals(store)[0]?.state, "sent");
 });

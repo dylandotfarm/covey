@@ -100,7 +100,7 @@ test("/clear is run by the client and never sent to the agent", async (t) => {
   storeWithClient(store, c);
   store.state.view = openThread("t");
 
-  await store.sendTurn("/clear");
+  await store.sendCommand("/clear");
 
   assert.deepEqual(c.sent, [{ type: "thread.clear", threadId: "t" }],
     "no turn.send: the line is covey's own work, and an agent asked to /clear would answer in prose");
@@ -116,8 +116,8 @@ test("an ordinary message that starts with a slash still goes to the agent", asy
 
   // `/compact` is the SDK's, and `/clear the deck` is prose: every covey
   // command takes no argument, so only the bare name is one.
-  await store.sendTurn("/compact");
-  await store.sendTurn("/clear the deck");
+  store.sendMessage("/compact");
+  store.sendMessage("/clear the deck");
 
   assert.deepEqual(c.sent.map((x: any) => x.type), ["turn.send", "turn.send"]);
 });
@@ -129,7 +129,7 @@ test("a clear the daemon refuses says so, and says nothing else", async (t) => {
   storeWithClient(store, c);
   store.state.view = openThread("t");
 
-  await store.sendTurn("/clear");
+  await store.sendCommand("/clear");
 
   assert.equal(store.getState().notice?.text, "interrupt the running turn first");
   assert.equal(store.getState().notice?.tone, "error");

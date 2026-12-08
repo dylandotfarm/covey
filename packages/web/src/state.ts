@@ -17,7 +17,7 @@ import {
   type AppBuildRun, type GitHubAction, type GitHubItem, type GitHubPullRequest, type MachineAccess, type MachineInfo, type MachineSettings, type MachineUpdate, type ModelChoice, type PermissionMode, type Project, type ShellEvent, type ShellSnapshot, type SlashCommandInfo, type Thread, type ThreadEvent,
   type PanelPlace, type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
-import { SENDING_LINE, afterSend, sendableAttachments, unsentLine } from "@covey/client";
+import { Outbox, mergeDraft, sendableAttachments, unsentLine, uuid, withLocal, type LocalMessage } from "@covey/client";
 import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
@@ -112,16 +112,21 @@ export interface State {
    */
   attaching: string | null;
   /**
-   * The message each composer has on its way out, per `machine:thread`
-   * (#335). The draft stays in the composer until the daemon confirms it,
-   * and this says whether it is going or failed. No entry is a composer with
-   * nothing in flight.
+   * The messages the reader sent that the daemon has not put in the
+   * transcript yet, per thread. A send empties the composer at once and puts
+   * the message here; the transcript paints it, marked, until the daemon's
+   * own item takes its place (`Outbox` in `@covey/client`).
    */
-  outbox: Map<string, Outgoing>;
+  outbox: Outbox;
   /**
-   * Goes up by one each time covey itself rewrites a draft: a confirmed send
-   * takes the sent text out. A composer that holds its own copy of the text
-   * reads the draft again when this moves.
+   * Why the composer refused a send before anything went, per
+   * `machine:thread`: for example a file that still uploads. The draft stays.
+   */
+  refused: Map<string, string>;
+  /**
+   * Goes up by one each time covey itself rewrites a draft: a send empties
+   * it, and an edit puts a failed message back. A composer that holds its own
+   * copy of the text reads the draft again when this moves.
    */
   draftRev: number;
   /** The token and the other addresses of the primary daemon, once asked for. */
@@ -177,7 +182,7 @@ export interface State {
 }
 
 export function emptyState(): State {
-  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, outbox: new Map(), draftRev: 0, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set(), wide: false, layout: { ...DEFAULT_LAYOUT } };
+  return { machines: new Map(), folded: new Set(), view: null, item: null, drafts: new Map(), attachments: new Map(), attaching: null, outbox: new Outbox(), refused: new Map(), draftRev: 0, access: null, showAddresses: false, choosing: null, sheet: null, media: null, lod: DEFAULT_LOD, showHidden: false, toggledRows: new Set(), wide: false, layout: { ...DEFAULT_LAYOUT } };
 }
 
 export function addMachine(s: State, key: string, name: string, primary = false, token?: string): MachineSlot {
@@ -262,12 +267,12 @@ export function applyThreadEvent(s: State, machine: string, threadId: string, ev
   const v = s.view;
   if (!v || v.machine !== machine || v.threadId !== threadId) return false;
   switch (ev.kind) {
-    case "item.upserted": v.items.set(ev.item.id, ev.item); break;
+    case "item.upserted": v.items.set(ev.item.id, ev.item); s.outbox.settle(machine, threadId, (id) => v.items.has(id)); break;
     case "item.removed": v.items.delete(ev.itemId); break;
     case "thread.updated": v.thread = ev.thread; s.machines.get(machine)?.threads.set(ev.thread.id, ev.thread); break;
     // `/clear` (#16): the whole transcript at once, and there is no older page
     // behind an empty one.
-    case "thread.cleared": v.items.clear(); v.hasMore = false; break;
+    case "thread.cleared": v.items.clear(); v.hasMore = false; s.outbox.cleared(machine, threadId); break;
     case "commands.updated": v.commands = ev.commands; break;
   }
   // A resent snapshot carries each item's own seq, older than the
@@ -991,58 +996,73 @@ export function syncAttachments(s: State, machine: string, threadId: string, tex
  */
 export { sendableAttachments } from "@covey/client";
 
-/** A message on its way out of one composer (#335). */
-export type Outgoing = { phase: "sending" } | { phase: "failed"; line: string };
-
-/** The one line a composer shows about its message in flight, or null. */
+/** The one line a composer shows about a send it refused, or null. */
 export function outgoingLine(s: State, machine: string, threadId: string): string | null {
-  const o = s.outbox.get(composerKey(machine, threadId));
-  if (!o) return null;
-  return o.phase === "sending" ? SENDING_LINE : o.line;
-}
-
-/** Whether a composer waits for the daemon to confirm a send. */
-export function isSending(s: State, machine: string, threadId: string): boolean {
-  return s.outbox.get(composerKey(machine, threadId))?.phase === "sending";
+  return s.refused.get(composerKey(machine, threadId)) ?? null;
 }
 
 /**
- * Send a draft, and keep it until the daemon confirms it (#335).
- *
- * `go` sends the command with the attachments it is given, and throws when
- * there is no connection. The draft and its chips stay where they are until
- * `go` resolves; then the sent part goes out of the draft, and whatever the
- * reader typed meanwhile stays (`afterSend`). A failure keeps the draft and
- * the chips whole and leaves one line in the outbox. A second send while one
- * is in flight does nothing.
- *
- * @returns true when the daemon has the message.
+ * How a client sends one local message: the command with the files it is
+ * given. It throws "not connected" when there is no connection.
  */
-export async function sendDraft(
-  s: State, machine: string, threadId: string, text: string,
-  go: (attachments: Attachment[]) => Promise<unknown>, schedule: () => void,
-): Promise<boolean> {
+export type SendGo = (m: LocalMessage, attachments: Attachment[]) => Promise<unknown>;
+
+/**
+ * Send a draft. The composer empties at once, and the message goes into the
+ * transcript as a local message, marked while it goes. The daemon's own item
+ * takes its place when it arrives. A failure leaves the message in the
+ * transcript with a mark, and the text and the files stay in it, so the
+ * reader can send it again (`retrySend`) or edit it (`editSend`). Whatever the
+ * reader types meanwhile is a new draft, and nothing touches it.
+ *
+ * @returns null when the daemon has the message, or the reason it failed.
+ */
+export function sendDraft(s: State, machine: string, threadId: string, text: string, go: SendGo, schedule: () => void): Promise<string | null> {
   const key = composerKey(machine, threadId);
-  if (s.outbox.get(key)?.phase === "sending") return false;
-  // The draft as it stands, untrimmed, so the confirmed send can take it out.
-  const sent = s.drafts.get(key) ?? text;
+  // The draft as it stands, chips and all, so an edit gives back what the reader saw.
+  const draft = s.drafts.get(key) ?? text;
   // The tag in the text is the file. Whatever lost its tag does not go.
-  const attachments = sendableAttachments(syncAttachments(s, machine, threadId, text));
-  s.outbox.set(key, { phase: "sending" });
-  schedule();
-  try {
-    await go(attachments);
-  } catch (e) {
-    s.outbox.set(key, { phase: "failed", line: unsentLine(e instanceof Error ? e.message : String(e)) });
-    schedule();
-    return false;
-  }
-  s.outbox.delete(key);
-  const rest = afterSend(s.drafts.get(key) ?? "", sent);
-  if (rest) s.drafts.set(key, rest); else s.drafts.delete(key);
-  if (rest) syncAttachments(s, machine, threadId, rest); else setPendingAttachments(s, machine, threadId, []);
+  const attachments = syncAttachments(s, machine, threadId, text);
+  const m = s.outbox.add({ machine, threadId, turnId: uuid(), draft, text, attachments });
+  s.drafts.delete(key);
+  setPendingAttachments(s, machine, threadId, []);
+  s.refused.delete(key);
   s.draftRev++;
   schedule();
+  return s.outbox.deliver(m, (x) => go(x, sendableAttachments(x.attachments)), schedule);
+}
+
+/** Send a failed or waiting message again, under a new turn id. */
+export function retrySend(s: State, machine: string, threadId: string, turnId: string, go: SendGo, schedule: () => void): Promise<string | null> {
+  const m = s.outbox.again(machine, threadId, turnId, uuid());
+  if (!m) return Promise.resolve(null);
+  schedule();
+  return s.outbox.deliver(m, (x) => go(x, sendableAttachments(x.attachments)), schedule);
+}
+
+/**
+ * Send every message of one machine that waited for its connection. A
+ * message that waits never reached the daemon, so it cannot go twice.
+ */
+export function sendWaiting(s: State, machine: string, go: SendGo, schedule: () => void): void {
+  for (const m of s.outbox.waiting(machine)) void retrySend(s, machine, m.threadId, m.turnId, go, schedule);
+}
+
+/**
+ * Take a failed message out of the transcript and put it back in the
+ * composer, text and files. A draft the reader started meanwhile stays after
+ * it, under a blank line (`mergeDraft`).
+ */
+export function editSend(s: State, machine: string, threadId: string, turnId: string): boolean {
+  const m = s.outbox.find(machine, threadId, turnId);
+  if (!m || m.state === "sending" || m.state === "sent") return false;
+  s.outbox.remove(machine, threadId, turnId);
+  const key = composerKey(machine, threadId);
+  s.drafts.set(key, mergeDraft(m.draft, s.drafts.get(key) ?? ""));
+  const held = pendingAttachments(s, machine, threadId);
+  const tags = new Set(held.map((a) => a.tag));
+  setPendingAttachments(s, machine, threadId, [...m.attachments.filter((a) => !tags.has(a.tag)), ...held]);
+  s.draftRev++;
   return true;
 }
 
@@ -1054,7 +1074,7 @@ export async function sendDraft(
 export function takeDraft(s: State, machine: string, threadId: string): void {
   s.drafts.delete(composerKey(machine, threadId));
   setPendingAttachments(s, machine, threadId, []);
-  s.outbox.delete(composerKey(machine, threadId));
+  s.refused.delete(composerKey(machine, threadId));
   s.draftRev++;
 }
 
@@ -1063,19 +1083,19 @@ export function takeDraft(s: State, machine: string, threadId: string): void {
  * before anything went over the wire, for example while a file uploads.
  */
 export function refuseSend(s: State, machine: string, threadId: string, reason: string): void {
-  s.outbox.set(composerKey(machine, threadId), { phase: "failed", line: unsentLine(reason) });
+  s.refused.set(composerKey(machine, threadId), unsentLine(reason));
 }
 
 /**
- * The reader changed the draft. A failed line goes when the draft is empty,
+ * The reader changed the draft. A refusal line goes when the draft is empty,
  * because then there is no message left for it to talk about.
  *
  * @returns true when the line went, so the caller paints.
  */
 export function draftEdited(s: State, machine: string, threadId: string, text: string): boolean {
   const key = composerKey(machine, threadId);
-  if (text.trim() || s.outbox.get(key)?.phase !== "failed") return false;
-  s.outbox.delete(key);
+  if (text.trim() || !s.refused.has(key)) return false;
+  s.refused.delete(key);
   return true;
 }
 
@@ -1446,7 +1466,8 @@ export function rowSignature(row: TimelineRow): string {
 
 /** The rows the open thread paints, at this device's level of detail. */
 export function viewRows(s: State, v: View): TimelineRow[] {
-  return timelineRows(orderedItems(v), { lod: s.lod, toggled: s.toggledRows });
+  s.outbox.settle(v.machine, v.threadId, (id) => v.items.has(id));
+  return timelineRows(withLocal(orderedItems(v), s.outbox.of(v.machine, v.threadId)), { lod: s.lod, toggled: s.toggledRows });
 }
 
 // ---- every picture in a conversation (#172) ---------------------------------

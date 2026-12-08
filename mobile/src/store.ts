@@ -26,14 +26,14 @@
  * goes.
  */
 import { Alert, AppState } from "react-native";
-import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, type TaggedAttachment } from "@covey/client";
+import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, failedLine, type TaggedAttachment } from "@covey/client";
 import {
   APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type Command, type GitHubAction, type Lod, type MachineInfo,
   type PeerMachine, type QuestionItem, type Thread,
 } from "@covey/protocol";
 import {
   CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, composerKey, emptyState,
-  draftEdited, isSending, machineHttpBase, openView, outgoingLine, pendingAttachments, pendingBytes, primaryMachine, refuseSend, sendDraft, takeDraft,
+  draftEdited, editSend, retrySend, sendWaiting, type SendGo, machineHttpBase, openView, outgoingLine, pendingAttachments, pendingBytes, primaryMachine, refuseSend, sendDraft, takeDraft,
   setPendingAttachments, syncAttachments, type MachineSlot, type SheetTarget, type State, type View,
 } from "@covey/web";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel, type PickedFile } from "@covey/web/attach";
@@ -271,6 +271,9 @@ class Store {
         if (s === "connected") this.watchView();
         // A `!` command outlives the socket; its screen comes back with it.
         if (s === "connected") this.run.reconnected(slot.key);
+        // A message that waited for this machine goes now. It never reached
+        // the daemon, so it cannot arrive twice.
+        if (s === "connected") sendWaiting(this.state, slot.key, this.sendTurn, this.schedule);
         // And a machine that has stopped trying owes it a sentence. `watchView`
         // waits for `connected`, so without this the view keeps the spinner it
         // opened with and says nothing at all: a client that runs out of its
@@ -649,19 +652,18 @@ class Store {
     const v = this.state.view;
     if (!v) return;
     const { machine, threadId } = v;
-    // Taken once, and nothing goes without it: a draft dropped into a machine
-    // this app cannot reach is a message the reader would have to write again.
-    const client = this.clients.get(machine);
-    if (!client) { this.refuseSend(machine, threadId, "not connected"); return; }
     // A covey command is the app's own work and never reaches the agent (#16).
     // There is no `/` menu on this screen yet, so the command is typed whole.
     // A `!` command runs on the daemon's machine, in a pty (#253). What it
     // prints comes back in its `shell` item; a screen it draws, `RunView` shows.
     const command = shellCommand(text);
-    if (command !== null) { this.runShell(machine, threadId, client, command); return; }
-    const own = coveyCommand(text);
-    if (own) {
-      if (own.name !== "clear") { this.fail(new Error(`/${own.name} is not a command covey answers`)); return; }
+    const own = command === null ? coveyCommand(text) : null;
+    if (command !== null || own) {
+      // Both need the machine now, and both keep the draft until it answers.
+      const client = this.clients.get(machine);
+      if (!client) { this.refuseSend(machine, threadId, "not connected"); return; }
+      if (command !== null) { this.runShell(machine, threadId, client, command); return; }
+      if (own!.name !== "clear") { this.fail(new Error(`/${own!.name} is not a command covey answers`)); return; }
       // The draft and its chips go only once the daemon has taken the command,
       // as they do in the TUI: `thread.clear` is refused under a running turn,
       // and a reader must not lose the files they picked to a refusal.
@@ -671,26 +673,43 @@ class Store {
       }).catch(this.fail);
       return;
     }
-    // The draft and its chips stay in the composer until the daemon has the
-    // message (#335). The reader typed a long message on a link that had gone,
-    // and the send that cleared the box first lost it.
-    void sendDraft(this.state, machine, threadId, text, (attachments) => this.whenMade(machine, threadId, () => {
-      const bytes = pendingBytes(attachments);
-      // A phone on a mobile link takes seconds over a photograph, and the
-      // socket says nothing meanwhile, so the composer says what it sends.
-      if (bytes > 0) { this.state.attaching = sendingLabel(bytes); this.schedule(); }
-      return client.command({
-        type: "turn.send", threadId, turnId: uuid(), text,
-        ...(attachments.length ? { attachments } : {}),
-      }).finally(() => { if (bytes > 0) { this.state.attaching = null; this.schedule(); } });
-    }), this.schedule);
+    // The composer empties at once, and the message goes into the transcript
+    // marked while it goes. A failure keeps it there, with its files: the
+    // reader typed a long message on a link that had gone, and must not lose it.
+    void sendDraft(this.state, machine, threadId, text, this.sendTurn, this.schedule).then(this.saySendFailed);
   };
 
-  /** The one line about the open composer's message in flight, or null (#335). */
-  sendLine = (machine: string, threadId: string): string | null => outgoingLine(this.state, machine, threadId);
+  /** Send a message that failed again, or take it back into the composer, text and files. */
+  localSend = (machine: string, threadId: string, turnId: string, act: "retry" | "edit"): void => {
+    if (act === "retry") void retrySend(this.state, machine, threadId, turnId, this.sendTurn, this.schedule).then(this.saySendFailed);
+    else if (editSend(this.state, machine, threadId, turnId)) this.schedule();
+  };
 
-  /** Whether the open composer waits for the daemon to confirm a send. */
-  sending = (machine: string, threadId: string): boolean => isSending(this.state, machine, threadId);
+  /**
+   * Send one local message as a `turn.send`. A phone on a mobile link takes
+   * seconds over a photograph, and the socket says nothing meanwhile, so the
+   * mark under the message says how much goes.
+   */
+  private sendTurn: SendGo = (m, attachments) => {
+    const client = this.clients.get(m.machine);
+    if (!client) return Promise.reject(new Error("not connected"));
+    return this.whenMade(m.machine, m.threadId, () => {
+      const bytes = pendingBytes(attachments);
+      if (bytes > 0) { this.state.outbox.update(m.machine, m.threadId, m.turnId, { progress: sendingLabel(bytes) }); this.schedule(); }
+      return client.command({
+        type: "turn.send", threadId: m.threadId, turnId: m.turnId, text: m.text,
+        ...(attachments.length ? { attachments } : {}),
+      });
+    });
+  };
+
+  /** A send that failed says why once, where every other failure says it. The mark stays on the message. */
+  private saySendFailed = (why: string | null): void => {
+    if (why !== null && why !== "not connected") this.fail(new Error(failedLine(why)));
+  };
+
+  /** The one line about a send the open composer refused, or null (#336). */
+  sendLine = (machine: string, threadId: string): string | null => outgoingLine(this.state, machine, threadId);
 
   /** Keep the draft and say why it did not go (#336). */
   refuseSend = (machine: string, threadId: string, reason: string): void => {

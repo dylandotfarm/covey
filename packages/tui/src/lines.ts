@@ -1,5 +1,5 @@
-import { questionAnswers, questionAsks, type ApprovalItem, type QuestionItem, type ShellRunItem, type TimelineItem, type ToolCallItem } from "@covey/protocol";
-import { actionTarget, approvalFold, askRouteLabel, askTurnLead, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
+import { questionAnswers, questionAsks, type ApprovalItem, type QuestionItem, type ShellRunItem, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
+import { actionTarget, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, askTurnLead, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
 import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
 import { clusterWidth, cutTo, expandTabs, graphemes, padTo, width } from "./width.js";
@@ -30,6 +30,11 @@ export interface Span {
    * asks the reader first.
    */
   action?: string;
+  /**
+   * What a click on this span does to a message that did not send: send it
+   * again, or put it back in the composer. The turn id names the message.
+   */
+  local?: { turnId: string; act: "retry" | "edit" };
   /**
    * Blank columns the renderer added to draw a block, not content: the run
    * that pushes a message to the right edge, and the block's own padding
@@ -359,6 +364,36 @@ function agentOnlyActions(item: TimelineItem, o: RenderOpts): RenderOpts {
   return o.links?.actions && item.kind !== "assistant" ? { ...o, links: { ...o.links, actions: undefined } } : o;
 }
 
+/**
+ * The last line under the reader's message: where it went, or, for a local
+ * message, where it is. A local message is neither folded nor queued, because
+ * the daemon has not got it.
+ */
+function userTail(item: UserMessageItem): Span[] | null {
+  if (isLocalItem(item)) return localFoot(item);
+  // Deliberately not "will be read next": the CLI folds this in at a tool
+  // boundary and does not say when, so claiming a moment would be a guess.
+  if (item.folded) return [{ text: "↳ sent into the turn already running", color: T.info, italic: true }];
+  if (item.queued) return [{ text: "queued · will send when the current turn finishes", color: T.subtle, italic: true }];
+  return null;
+}
+
+/**
+ * The mark under a message the daemon has not put in the transcript yet:
+ * quiet while it goes, and red with two clicks when it did not go.
+ */
+function localFoot(item: LocalUserItem): Span[] | null {
+  const mark = localItemMark(item, "Click");
+  if (mark === null) return null;
+  if (item.local !== "failed" && item.local !== "waiting") return [{ text: mark, color: T.subtle, italic: true }];
+  const turnId = item.turnId!;
+  return [
+    item.local === "failed" ? { text: mark, color: T.danger, local: { turnId, act: "retry" } } : { text: mark, color: T.subtle, italic: true },
+    { text: " · ", color: T.subtle },
+    { text: "edit", color: T.subtle, local: { turnId, act: "edit" } },
+  ];
+}
+
 /** Render one item to lines, including its trailing blank line. */
 export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
   const w = Math.max(20, o.width); o = agentOnlyActions(item, o); const own = coveyOwn(item, w, o); if (own) return own;
@@ -414,10 +449,8 @@ export function renderItem(item: TimelineItem, o: RenderOpts): Line[] {
         return true;
       });
       if (unnamed.length) foot([{ text: [...shown].map((l) => `⎘ ${l}`).join("  "), color: T.subtle }]);
-      // Deliberately not "will be read next": the CLI folds this in at a tool
-      // boundary and does not say when, so claiming a moment would be a guess.
-      if (item.folded) foot([{ text: "↳ sent into the turn already running", color: T.info, italic: true }]);
-      else if (item.queued) foot([{ text: "queued · will send when the current turn finishes", color: T.subtle, italic: true }]);
+      const tail = userTail(item);
+      if (tail) foot(tail);
       lines.push([]);
       return lines;
     }
@@ -818,6 +851,17 @@ export function colToIndex(line: Line, col: number): number {
     }
   }
   return i;
+}
+
+/** What a click at a display column does to a message that did not send, if anything. */
+export function localAt(line: Line, col: number): Span["local"] {
+  let w = 0;
+  for (const sp of line) {
+    const next = w + width(sp.text);
+    if (col >= w && col < next) return sp.local;
+    w = next;
+  }
+  return undefined;
 }
 
 /** The action under a display column, for alt+click (#277). The same arithmetic as `linkAt`. */

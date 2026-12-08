@@ -18,7 +18,7 @@
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Image } from "expo-image";
-import { approvalFold, askRouteLabel, askTurnLead, chainLabel, shellFailed, shellStatus, type TimelineRow } from "@covey/client";
+import { approvalFold, askRouteLabel, askTurnLead, chainLabel, isLocalItem, localItemMark, shellFailed, shellStatus, type LocalUserItem, type TimelineRow } from "@covey/client";
 import { attachmentKind, relTime, rowSignature } from "@covey/web";
 import { questionAnswers, questionAsks, type ApprovalItem, type Attachment, type QuestionItem, type ShellRunItem, type TimelineItem } from "@covey/protocol";
 import { MONO, SIZE, T } from "../theme";
@@ -35,6 +35,33 @@ export interface RowContext extends MarkdownContext {
   fileSrc: (path: string) => string;
   /** Show the screen of a running `!` command the reader put away (#253). */
   onShowRun: (terminalId: string) => void;
+  /** Send a message that failed again, or take it back into the composer. */
+  onLocalSend: (turnId: string, act: "retry" | "edit") => void;
+}
+
+/**
+ * A message the reader sent that the daemon has not put in the transcript
+ * yet. It looks like the message it will be, with one quiet mark under it
+ * while it goes. A failed one says so: a tap sends it again, and "Edit" puts
+ * it back in the composer.
+ */
+function LocalMessageView({ item, ctx }: { item: LocalUserItem; ctx: RowContext }) {
+  const mark = localItemMark(item, "Tap");
+  const failed = item.local === "failed" || item.local === "waiting";
+  const turnId = item.turnId!;
+  return (
+    <View style={[st.user, failed ? { borderWidth: StyleSheet.hairlineWidth, borderColor: T.danger } : null]}>
+      <Text style={{ color: T.text, fontSize: SIZE.body }}>{item.text}</Text>
+      {mark === null ? null : failed ? (
+        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 12, marginTop: 4 }}>
+          {item.local === "failed"
+            ? <Pressable onPress={() => ctx.onLocalSend(turnId, "retry")} hitSlop={8}><Text style={{ color: T.danger, fontSize: SIZE.small }}>{mark}</Text></Pressable>
+            : <Text style={{ color: T.subtle, fontSize: SIZE.small }}>{mark}</Text>}
+          <Pressable onPress={() => ctx.onLocalSend(turnId, "edit")} hitSlop={8}><Text style={{ color: T.subtle, fontSize: SIZE.small, textDecorationLine: "underline" }}>Edit</Text></Pressable>
+        </View>
+      ) : <Text style={{ color: T.subtle, fontSize: 10, marginTop: 3, textAlign: "right" }}>{mark}</Text>}
+    </View>
+  );
 }
 
 /** An approval: the act it asks for, and Allow and Deny while nobody has answered. */
@@ -280,6 +307,7 @@ function ItemView({ item, open, ctx, onToggle }: {
       // the left; the reader's own go to the right edge. The same split the TUI
       // makes, for the same reason: a reader must tell the two apart at a glance.
       if (askTurnLead(item) !== null) return <AskTurn item={item} open={open} ctx={ctx} onToggle={onToggle} />;
+      if (isLocalItem(item)) return <LocalMessageView item={item} ctx={ctx} />;
       return item.system ? (
         <View style={st.system}>
           <Text style={{ color: T.awaiting, fontSize: 10, marginBottom: 2 }}>covey</Text>

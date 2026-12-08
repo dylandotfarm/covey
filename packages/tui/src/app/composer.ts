@@ -8,7 +8,7 @@ import { acceptMention } from "../mentions.js";
 import type { AppCtx, AppKey } from "./model.js";
 import { handleEscape } from "./keys.js";
 import { chipTags, pasteClipboard } from "./paste.js";
-import { afterSend, unsentLine, UPLOADING_REASON } from "@covey/client";
+import { coveyCommand, unsentLine, UPLOADING_REASON } from "@covey/client";
 
 export function handleComposerKey(app: AppCtx, input: string, key: AppKey) {
   const { caret, draft, setCaret } = app;
@@ -130,7 +130,6 @@ function handleQuestionKey(app: AppCtx, pending: QuestionRequest, input: string,
 /** Handle the enter that sends the draft. Return true when the key was that enter. */
 function handleSendKey(app: AppCtx, key: AppKey): boolean {
   const { draft, setCaret, setDraft, state, store } = app;
-  const running = state.view?.thread?.latestTurn?.state === "running";
   // Enter sends; any modifier on Return means "newline" instead. Shift+Enter
   // only reaches us when the kitty keyboard protocol is active (see
   // index.tsx) — ctrl+j is the universal fallback.
@@ -142,17 +141,40 @@ function handleSendKey(app: AppCtx, key: AppKey): boolean {
   // A file still on its way up has no chip yet, so the message would go
   // without it. Keep the draft and say so (#336).
   if (app.uploading.current.size > 0) { store.notify(unsentLine(UPLOADING_REASON), "warning"); return true; }
-  // The draft stays until the daemon has the message (#335). Then the sent
-  // text goes, and whatever the reader typed meanwhile stays (`afterSend`).
   const threadId = state.view.threadId;
-  void store.sendTurn(text, runPaneSize(app.mainW, app.transcriptH)).then((ok) => {
-    if (!ok) return;
-    const rest = afterSend(store.draft(threadId), draft);
-    store.setDraft(threadId, rest);
-    if (store.state.selected?.threadId === threadId) { setDraft(rest); setCaret(rest.length); }
-    if (running && shellCommand(text) === null) store.notify("sent — the agent picks it up at its next tool call");
-  });
+  // A `!` command or a `/clear` keeps the draft until the daemon has taken
+  // it, because a refusal must not cost the reader what they typed.
+  if (shellCommand(text) !== null || coveyCommand(text)) {
+    void store.sendCommand(text, runPaneSize(app.mainW, app.transcriptH)).then((ok) => {
+      if (!ok) return;
+      // Whatever the reader typed meanwhile stays.
+      const rest = store.draft(threadId) === draft ? "" : store.draft(threadId);
+      store.setDraft(threadId, rest);
+      if (store.state.selected?.threadId === threadId) { setDraft(rest); setCaret(rest.length); }
+    });
+    return true;
+  }
+  // A message empties the composer at once and goes into the transcript,
+  // marked while it goes. A failure keeps it there, with its files.
+  if (!store.sendMessage(text)) return true;
+  store.setDraft(threadId, "");
+  setDraft("");
+  setCaret(0);
   return true;
+}
+
+/**
+ * Put a message that did not send back in the composer: a click on "edit"
+ * under it, or ctrl+r's neighbour in the palette. A draft the reader typed
+ * since stays after it, under a blank line.
+ */
+export function editSend(app: AppCtx, turnId: string): void {
+  const { setCaret, setDraft, store } = app;
+  const draft = store.editSend(turnId);
+  if (draft === null) return;
+  setDraft(draft);
+  setCaret(draft.length);
+  store.setFocus("composer");
 }
 
 /** Handle backspace and delete in the draft. Return true when the key was one of them. */

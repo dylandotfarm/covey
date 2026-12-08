@@ -119,6 +119,11 @@ button[disabled] { opacity: .45; }
 .msg.user { align-self: flex-end; max-width: 88%; background: var(--user-bg); border: 1px solid var(--border); border-radius: 14px 14px 4px 14px; padding: 8px 12px; white-space: pre-wrap; word-break: break-word; }
 .msg.user.queued { opacity: .6; }
 .msg.user .tag { display: block; font-size: 11px; color: var(--subtle); text-align: right; }
+/* A message the daemon has not put in the transcript yet: the same block, a
+   quiet mark while it goes, and a red one when it did not. */
+.msg.user.local.failed, .msg.user.local.waiting { border-color: #f2b8b5; }
+.msg.user.local.failed .local-mark { color: #f2b8b5; }
+.msg.user .local-mark button.link { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
 .msg.assistant { max-width: 100%; word-break: break-word; }
 .msg.assistant p { margin: 0 0 8px; }
 .msg.assistant h1, .msg.assistant h2, .msg.assistant h3 { font-size: 16px; margin: 10px 0 4px; }

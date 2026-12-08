@@ -18,12 +18,15 @@ import { SIDEBAR_W } from "./shared.js";
 import { commandToken, commandMenu, LOCAL_COMMANDS, commandRows } from "../commands.js";
 import { mentionAt, mentionDir, filterEntries, mentionLeaf, entryRows } from "../mentions.js";
 import { type MenuView, menuHeight } from "../composerMenu.js";
-import { fleetOf, forgeForms, liveActions, projectPool, referenceForms } from "@covey/client";
+import { fleetOf, forgeForms, liveActions, projectPool, referenceForms, type LocalMessage } from "@covey/client";
 import type { ForgeLinks } from "@covey/protocol";
 import { httpBaseFor, type LinkContext } from "../links.js";
 import { ItemLines, activityLine, diffToLines } from "../lines.js";
 import { themeGeneration } from "../theme.js";
 import { layoutTranscript } from "../components/Transcript.js";
+
+/** No local messages, as one list, so the layout memo sees no change. */
+const NO_LOCALS: readonly LocalMessage[] = [];
 import { resolveScroll, anchorAt } from "../scroll.js";
 
 /**
@@ -313,7 +316,10 @@ function useTranscriptLayout(m: M6) {
   // changes, or a new theme paints the frame around a transcript still in the
   // old colours. `themeGeneration` is the number that says it did.
   const themeGen = themeGeneration();
-  const baseLayout = useMemo(() => layoutTranscript(state.view, mainW - 2, state.toggledRows, questionUi, state.lod, linkCtx, itemLines.current), [state.view, mainW, state.toggledRows, questionUi, state.lod, linkCtx, themeGen]);
+  // The outbox changes in place and gives a new list for a thread when its
+  // messages change, so the list is the memo's key.
+  const locals = state.view ? state.outbox.of(state.view.machine, state.view.threadId) : NO_LOCALS;
+  const baseLayout = useMemo(() => layoutTranscript(state.view, mainW - 2, state.toggledRows, questionUi, state.lod, linkCtx, itemLines.current, locals), [state.view, mainW, state.toggledRows, questionUi, state.lod, linkCtx, themeGen, locals]);
   // Append the live activity row outside the heavy memo, so the spinner can
   // animate without re-rendering every timeline item.
   const layout = useMemo(() => {
@@ -579,7 +585,7 @@ function usePane(m: M11) {
   }, [termOpen, mainW, transcriptH, store]);
   /**
    * A `!` command's screen follows the pane it would take. The size it
-   * starts at goes with the command (`sendTurn`); this follows a resize
+   * starts at goes with the command (`sendCommand`); this follows a resize
    * while it runs, which the program reads as its window resized.
    */
   useEffect(() => {

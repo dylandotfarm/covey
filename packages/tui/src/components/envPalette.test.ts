@@ -12,6 +12,7 @@
  * nothing about the row covey actually offers, and the row and its keywords are
  * built inside App.
  */
+import { Outbox } from "@covey/client";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -54,7 +55,7 @@ function appState(): AppState {
     order: ["pi", "mac"], selected: null, view: null, focus: "sidebar",
     sidebarCollapsed: false, showHidden: false, expanded: {}, toggledRows: new Set(), lod: "compact",
     overlay: null, notice: null, scrollFromBottom: 0, scrollAnchor: null,
-    drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(),
+    drafts: new Map(), outbox: new Outbox(), pendingAttachments: new Map(), pendingPastes: new Map(),
     tick: 0, diffView: null, terminal: null, attention: new Map(), selection: null, relaunch: null,
     clientBuild: null, clientStale: false,
   } as unknown as AppState;
