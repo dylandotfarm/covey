@@ -853,7 +853,6 @@ export function colToIndex(line: Line, col: number): number {
   return i;
 }
 
-/** The action under a display column, for alt+click (#277). The same arithmetic as `linkAt`. */
 /** What a click at a display column does to a message that did not send, if anything. */
 export function localAt(line: Line, col: number): Span["local"] {
   let w = 0;
@@ -865,6 +864,7 @@ export function localAt(line: Line, col: number): Span["local"] {
   return undefined;
 }
 
+/** The action under a display column, for alt+click (#277). The same arithmetic as `linkAt`. */
 export function actionAt(line: Line, col: number): string | undefined {
   let w = 0;
   for (const sp of line) {

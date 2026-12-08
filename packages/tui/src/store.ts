@@ -9,7 +9,6 @@ import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
 import { expandPastes, failedLine, mergeDraft, Outbox, sendableAttachments, unsentLine, type LocalMessage, type PastedText } from "@covey/client";
 
-/** How long a send waits before the title bar says it is still going (#335). */
 import { modelApplyNotice, type ModelScope, type ScopeFacts } from "@covey/client";
 import { threadModel } from "@covey/protocol";
 import { ViewCache } from "./viewCache.js";
@@ -1939,8 +1938,6 @@ export class Store {
     }
   }
 
-  /** The threads whose last send still waits for the daemon (#335). */
-
   /**
    * Run a `!` command or a `/` command covey answers itself. `size` is the
    * pane a `!` command's screen would take; see `runPaneSize`.
@@ -2042,7 +2039,9 @@ export class Store {
 
   /** Send one local message, and say once why it failed. */
   private async deliver(m: LocalMessage): Promise<void> {
-    const running = this.state.view?.thread?.latestTurn?.state === "running";
+    // The message's own thread, not the open one: a message that waited may go
+    // when the reader looks at another thread.
+    const running = this.state.machines.get(m.machine)?.threads.get(m.threadId)?.latestTurn?.state === "running";
     const why = await this.state.outbox.deliver(m, (x) => {
       const client = this.clients.get(x.machine);
       if (!client) return Promise.reject(new Error("not connected"));

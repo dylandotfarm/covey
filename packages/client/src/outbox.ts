@@ -173,7 +173,9 @@ export function localItem(m: LocalMessage, seq: number): LocalUserItem {
  *
  * `items` is in `seq` order. A local message whose item the daemon already
  * sent is left out, which is the swap, and so is a confirmed one older than
- * `LOCAL_LINGER_MS`.
+ * `LOCAL_LINGER_MS`. A local message always paints after the newest item, so
+ * a failed one moves down while the agent writes. That is on purpose: it
+ * keeps the failure in view, at the end, where the reader looks.
  */
 export function withLocal(items: TimelineItem[], locals: readonly LocalMessage[], now = Date.now()): TimelineItem[] {
   if (locals.length === 0) return items;
