@@ -423,7 +423,7 @@ const HELP: [string, string][] = [
   ["", "  a furled group still shows a child that failed or is waiting"],
   ["  n", "new thread, in its own worktree — asks which machine when the pool has several"],
   ["  a", "add project — a repository, or a local one with none"],
-  ["  g / b", "on a project: make it a git repository / base branch"],
+  ["  g / b", "local project: make it a git repository · b: base branch"],
   ["  m", "move thread to another machine"],
   ["  r", "rename thread, or a project"],
   // Both faces of the panel on one row, because the list is already taller

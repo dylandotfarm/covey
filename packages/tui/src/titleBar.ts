@@ -133,8 +133,7 @@ export function layoutTitleBar(parts: BarPart[], right: BarRight, room: number):
  *
  * This is the rule for every keybinding hint, not only the title bar's: a
  * hint cut from either end names a key with no word, or a word with no key,
- * and a reader cannot tell what the cut took. The summary pane's key row
- * (#221) uses it too. List the forms longest first.
+ * and a reader cannot tell what the cut took. List the forms longest first.
  */
 export function fitHint(forms: readonly string[], room: number): string {
   for (const form of forms) if (width(form) <= room) return form;
