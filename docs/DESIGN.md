@@ -2128,7 +2128,7 @@ A stack trace, a log, a whole file: a person pastes one so the agent will *read*
 they can look at it. Two hundred lines in the draft push the transcript off the screen and
 scroll the composer's own window, so the sentence being written goes with them. So a paste of
 **more than two lines** goes aside and the draft gets `[pasted 200 lines]` in its place
-(`packages/client/src/paste.ts`, `AppState.pendingPastes`). `sendTurn` puts the lines back
+(`packages/client/src/paste.ts`, `AppState.pendingPastes`). `sendMessage` puts the lines back
 where the chip stood (`expandPastes`), so the agent reads what was pasted and never the chip.
 
 Three lines, because one line and two read as part of the sentence: a path, a branch name or a

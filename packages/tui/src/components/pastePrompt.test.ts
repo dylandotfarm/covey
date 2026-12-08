@@ -12,6 +12,7 @@
  * terminal does with a paste — so a test that typed the characters one at a
  * time would pass with the defect put back, and protect nothing.
  */
+import { Outbox } from "@covey/client";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
@@ -30,7 +31,7 @@ function appState(overlay: Overlay | null): AppState {
   return {
     machines: new Map([["pi", m]]), order: ["pi"], selected: null, view: null, focus: "sidebar",
     sidebarCollapsed: false, showHidden: false, expanded: {}, toggledRows: new Set(), lod: "compact",
-    overlay, notice: null, scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(),
+    overlay, notice: null, scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), outbox: new Outbox(),
     pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, run: null, attention: new Map(),
     selection: null, relaunch: null, clientBuild: null, clientStale: false,
   };

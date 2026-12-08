@@ -121,7 +121,7 @@
   A path is also the thing a reader writes *about*, so there are two ways back from the
   file to the path and neither attaches anything. **Paste the same path again and the chip
   becomes the path** (`revealDrop`), which is `revealPaste`'s rule for a drop; the chip
-  records the paths it stands for (`TaggedAttachment.paths`, client only — `sendTurn`
+  records the paths it stands for (`TaggedAttachment.paths`, client only — `sendMessage`
   strips it with the tag), so the test is the paths a chunk *names* and a path cut in two
   reveals from the join as readily as whole, and the reveal comes before any read because
   `droppedPaths` is a `stat` and `readDroppedFiles` is megabytes. And shift+cmd+v reads the
@@ -134,19 +134,32 @@
   paste carries characters and no modifier — which is why paste-again is the route every
   terminal has. Every row added to the keyboard help costs a row of the reader's screen,
   so the clipboard keeps the three lines it had.
-- **A send keeps its draft until the daemon confirms it** (#335, #336), on all three
-  clients. The page and the phone send through `sendDraft` in `@covey/web`, and the TUI
-  through `Store.sendTurn`, which answers true only when the daemon has the message.
-  Then `afterSend` in `@covey/client` takes the sent text out and keeps what the reader
-  typed meanwhile. A failure keeps the text and the chips and says one line,
-  `unsentLine`: "Not sent: why. Your message is still here." A socket that closed or an
-  answer that timed out says "Not confirmed", because the daemon may have the message.
-  A send while a file is still read or uploaded never goes without it: the phone holds
-  the send until the file lands (`afterUpload`), and the page and the TUI refuse it with
-  that line. Code that runs after an await reads the draft again and never carries it
+- **A send empties the composer at once, and a failure never loses the message**
+  (#335, #336), on all three clients. The message goes into the transcript as a *local
+  message* (`Outbox` in `@covey/client`), with a quiet `sending…` mark. The daemon names
+  its own item `u:<turnId>`, and the local item has that id, so the daemon's item takes
+  its place by id and never by text: no flicker and no copy, in either order of the
+  answer and the item (`withLocal`, `settle`). The page and the phone send through
+  `sendDraft` in `@covey/web`, and the TUI through `Store.sendMessage`. A failure leaves
+  the message in the transcript with its text, its files and its pastes, and a short mark
+  whose action comes last, `localMark`: "Not sent. Tap to retry" ("Click" on the page and
+  in the TUI), and "Not confirmed" for a socket that closed or an answer that timed out,
+  because the daemon may have the message. The reason is said once, where that client
+  says every failure (`failedLine`). A retry goes under a **new** turn id, because under
+  the old one a message the daemon did get would be replaced and run twice. "Edit"
+  takes the message back into the composer, before the draft typed since and a blank
+  line (`mergeDraft`), so a new draft is never touched by a send. "not connected" means
+  nothing went, so the message waits ("Sends when connected") and goes by itself when
+  that machine connects again (`waiting`); an unsure failure never goes by itself. The
+  TUI's mark is two click targets (`Span.local`), ctrl+r sends the newest failed message
+  again, and the palette offers both. A `!` command and `/clear` still keep the draft
+  until the daemon takes them, because they are not messages. A send while a file is
+  still read or uploaded never goes without it: the phone holds the send until the file
+  lands (`afterUpload`), and the page and the TUI refuse it and keep the draft, with
+  `unsentLine`. Code that runs after an await reads the draft again and never carries it
   across the await, because the reader types through an upload.
 - A paste of more than two lines is a chip as well: the draft gets `[pasted 200 lines]`
-  and `AppState.pendingPastes` holds the lines, which `sendTurn` puts back where the chip
+  and `AppState.pendingPastes` holds the lines, which `sendMessage` puts back where the chip
   stood (`expandPastes`). The rules are `packages/client/src/paste.ts`, beside the drop's
   own, because a chip is a chip whatever stands behind it — one tag, ordinary text, one key
   to delete. Three lines is the floor because one line and two are something the reader

@@ -194,6 +194,9 @@ export function handleKey(app: AppCtx, input: string, key: AppKey) {
   // taking too long. It keeps running and reports back when it is done.
   if (key.ctrl && input === "b") { void store.background(); return; }
   if (key.ctrl && input === "n") { void newThread(app); return; }
+  // ctrl+r sends the newest message that did not send again. With none, the
+  // key does nothing.
+  if (key.ctrl && input === "r") { const m = store.failedSend(); if (m) store.retrySend(m.turnId); return; }
   // Tab completes the highlighted command before it cycles the focus. The
   // menu is only ever open with the composer focused and a command name in
   // the draft, so this costs the focus key nothing anywhere else.

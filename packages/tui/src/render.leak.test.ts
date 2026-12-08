@@ -22,6 +22,7 @@
  * lives in covey's own state, or one that needs an hour to show, passes this
  * test.
  */
+import { Outbox } from "@covey/client";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -91,7 +92,7 @@ function initialState(): AppState {
   return {
     machines: new Map([["pi", machine]]), order: ["pi"], selected: { machine: "pi", threadId: "alpha" },
     view, focus: "composer", sidebarCollapsed: false, showHidden: false, expanded: {}, toggledRows: new Set(),
-    lod: "steps", overlay: null, notice: null, scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(),
+    lod: "steps", overlay: null, notice: null, scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), outbox: new Outbox(),
     pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, run: null, attention: new Map(), selection: null,
     relaunch: null, clientBuild: null, clientStale: false,
   };

@@ -17,7 +17,7 @@ export { acceptCommand, commandMenu, commandToken, coveyCommand, shellCommand } 
  * Commands covey answers itself, without the agent (#16).
  *
  * The list is `COVEY_COMMANDS` in `@covey/client`, because the phone offers
- * the same menu; `Store.sendTurn` is where one is taken out of the send path
+ * the same menu; `Store.sendCommand` is where one is taken out of the send path
  * and run. A local command with the same name as an SDK one hides the SDK one.
  */
 export const LOCAL_COMMANDS: SlashCommandInfo[] = COVEY_COMMANDS;

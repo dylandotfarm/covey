@@ -57,11 +57,9 @@ export interface ComposerProps {
   /** What the composer says while it reads or sends files. */
   attaching: string | null;
   busy: boolean;
-  /** The one line about the message in flight: going, or failed (#335). */
+  /** The one line about a send the composer refused (#336). */
   sendLine: string | null;
-  /** Whether the last send still waits for the daemon. */
-  sending: boolean;
-  /** Moves when covey rewrote the draft, as a confirmed send does. */
+  /** Moves when covey rewrote the draft: a send empties it, an edit puts a message back. */
   draftRev: number;
   /** The chips the draft holds now, read at the moment of asking. */
   chips: () => Chip[];

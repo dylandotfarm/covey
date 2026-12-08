@@ -57,14 +57,13 @@ import type { Routes } from "../nav";
 type Props = NativeStackScreenProps<Routes, "Thread">;
 
 /**
- * The composer's half of the store: the draft, and the message on its way
- * out (#335). One send at a time per thread, and the draft stays until the
- * daemon has it.
+ * The composer's half of the store: the draft, and the line about a send it
+ * refused. A send empties the composer at once; the message is then in the
+ * transcript, with its own mark.
  */
 function draftProps(machine: string, threadId: string) {
   return {
     sendLine: store.sendLine(machine, threadId),
-    sending: store.sending(machine, threadId),
     draftRev: store.state.draftRev,
     chips: () => store.attachments(machine, threadId),
     onDraft: (t: string) => store.setDraft(machine, threadId, t),
@@ -154,7 +153,7 @@ export function ThreadScreen({ route, navigation }: Props) {
     onToggle: store.toggleRow,
     onApproval: store.respondApproval,
     onQuestion: store.respondQuestion,
-    onShowRun: (terminalId) => store.run.show(terminalId),
+    onShowRun: (terminalId) => store.run.show(terminalId), onLocalSend: (turnId, act) => store.localSend(machine, threadId, turnId, act),
   }), [slot, threadId, thread?.projectId, machine, navigation, references, actions]);
 
   const rows = view ? viewRows(s, view) : [];

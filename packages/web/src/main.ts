@@ -5,10 +5,10 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid } from "@covey/client";
+import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, failedLine } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, readLayoutPrefs, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, retrySend, editSend, sendWaiting, type SendGo, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, readLayoutPrefs, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -80,6 +80,9 @@ function dial(slot: MachineSlot, token: string | undefined) {
       slot.conn = s; slot.connError = err ?? null; schedule();
       if (s === "connected" && slot.primary) askAccess(client);
       if (s === "connected") runPanel.reconnected(slot.key);
+      // A message that waited for this machine goes now. It never reached
+      // the daemon, so it cannot arrive twice.
+      if (s === "connected") sendWaiting(state, slot.key, sendTurn, schedule);
     },
     shellSnapshot: (snap) => {
       applyShellSnapshot(slot, snap);
@@ -330,18 +333,17 @@ const actions: Actions = {
       }).catch((e: Error) => fail(new Error(`!${command}: ${e.message}`)));
       return;
     }
-    // The draft and its chips stay in the composer until the daemon has the
-    // message (#335): a send that fails must not cost the reader what they wrote.
-    void sendDraft(state, machine, threadId, text, (attachments) => {
-      const client = clients.get(machine);
-      if (!client) throw new Error("not connected");
-      const bytes = pendingBytes(attachments);
-      // A phone on a mobile link takes seconds over a photograph, and the
-      // socket says nothing meanwhile, so the composer says what it sends.
-      if (bytes > 0) { state.attaching = sendingLabel(bytes); schedule(); }
-      return client.command({ type: "turn.send", threadId, turnId: uuid(), text, ...(attachments.length ? { attachments } : {}) })
-        .finally(() => { if (bytes > 0) { state.attaching = null; schedule(); } });
-    }, schedule);
+    // The composer empties at once, and the message goes into the transcript
+    // marked while it goes. A failure keeps it there, with its files.
+    void sendDraft(state, machine, threadId, text, sendTurn, schedule).then(saySendFailed);
+  },
+  retrySend(turnId) {
+    const v = state.view;
+    if (v) void retrySend(state, v.machine, v.threadId, turnId, sendTurn, schedule).then(saySendFailed);
+  },
+  editSend(turnId) {
+    const v = state.view;
+    if (v && editSend(state, v.machine, v.threadId, turnId)) schedule();
   },
   attachTags() {
     const v = state.view;
@@ -613,6 +615,24 @@ function decisionAct(machine: string, field: string) {
 }
 
 const viewClient = () => (state.view ? clients.get(state.view.machine) : undefined);
+
+/**
+ * Send one local message as a `turn.send`. A photograph on a mobile link
+ * takes seconds, and the socket says nothing meanwhile, so the mark under the
+ * message says how much goes.
+ */
+const sendTurn: SendGo = (m, attachments) => {
+  const client = clients.get(m.machine);
+  if (!client) return Promise.reject(new Error("not connected"));
+  const bytes = pendingBytes(attachments);
+  if (bytes > 0) { state.outbox.update(m.machine, m.threadId, m.turnId, { progress: sendingLabel(bytes) }); schedule(); }
+  return client.command({ type: "turn.send", threadId: m.threadId, turnId: m.turnId, text: m.text, ...(attachments.length ? { attachments } : {}) });
+};
+
+/** A send that failed says why once, where every other failure says it. The mark stays on the message. */
+const saySendFailed = (why: string | null) => {
+  if (why !== null && why !== "not connected") fail(new Error(failedLine(why)));
+};
 
 function fail(e: Error) {
   const p = primaryMachine(state);

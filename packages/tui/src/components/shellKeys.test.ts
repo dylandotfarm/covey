@@ -10,6 +10,7 @@
  * different ways depending on whether the kitty keyboard protocol negotiated,
  * and both have to land on the same handler — so both bytes are typed here.
  */
+import { Outbox } from "@covey/client";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
@@ -46,7 +47,7 @@ function mount(opts: { open: boolean; busy?: boolean; draft?: string; output?: s
     view: { machine: "pi", threadId: "t1", thread: { id: "t1", title: "work" }, items: new Map(), seq: 1 } as unknown as ThreadView,
     focus: "composer", sidebarCollapsed: true, showHidden: false, expanded: {}, toggledRows: new Set(),
     lod: "compact", overlay: null, notice: null, scrollFromBottom: 0, scrollAnchor: null,
-    drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, run: null,
+    drafts: new Map(), outbox: new Outbox(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, run: null,
     diffView: opts.diff
       ? { threadId: "t1", loading: false, scroll: 0, diff: { turnId: "t1", additions: 1, deletions: 0, files: [{ path: "a.ts", additions: 1, deletions: 0, status: "M" }], patch: "diff --git a/a.ts b/a.ts\n+one\n" } }
       : null,

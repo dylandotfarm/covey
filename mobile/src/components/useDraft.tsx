@@ -1,12 +1,12 @@
 /**
- * The composer's draft, and the message on its way out (#335, #336).
+ * The composer's draft (#335, #336).
  *
  * The draft lives in the composer and not in the store, for the frame budget
  * (`Composer.tsx` says why). This hook holds the rules about it:
  *
- * - The box empties when the store says the daemon has the message
- *   (`draftRev`), never before. A send that fails keeps the text and the
- *   chips, and the store gives the one line that says so.
+ * - The box empties when the store moves `draftRev`, which a send does at
+ *   once. The message is then in the transcript, with its own mark, and a
+ *   send that fails keeps the text and the chips there.
  * - The text is read through a ref after every await. The reader types
  *   through a pick and an upload, and the closure's text is the text of the
  *   render that started them.
@@ -25,7 +25,6 @@ export interface DraftProps {
   initial: string;
   attaching: string | null;
   sendLine: string | null;
-  sending: boolean;
   draftRev: number;
   chips: () => Chip[];
   onDraft: (text: string) => void;
@@ -61,7 +60,7 @@ export function useDraft(p: DraftProps) {
     reread();
   }, [key, p.initial]);
 
-  // covey rewrote the draft: a confirmed send took the sent text out (#335).
+  // covey rewrote the draft: a send emptied it, or an edit put a message back.
   const rev = useRef(p.draftRev);
   useEffect(() => {
     if (rev.current === p.draftRev) return;
@@ -82,7 +81,6 @@ export function useDraft(p: DraftProps) {
     const out = textRef.current.trim();
     if (!out) return;
     if (picking) { sendAfter.current = true; setWaiting(true); return; }
-    if (p.sending) return;
     p.onSend(out);
   };
 
@@ -95,18 +93,17 @@ export function useDraft(p: DraftProps) {
     else if (next === "refuse") p.onRefuse(UPLOAD_FAILED_REASON);
   };
 
-  return { text, textRef, caret, change, send, afterAttach, held: p.sending || waiting, status: sendStatus(p, waiting) };
+  return { text, textRef, caret, change, send, afterAttach, held: waiting, status: sendStatus(p, waiting) };
 }
 
 /**
- * One short line about the message in flight: held for an upload, going, or
- * failed with the draft kept. "Sending" stands aside while the strip already
- * says how many bytes go.
+ * One short line about the draft: held for an upload, or refused with the
+ * draft kept. A message that went is in the transcript, with its own mark.
  */
 function sendStatus(p: DraftProps, waiting: boolean) {
-  const line = waiting ? UPLOAD_WAIT_LINE : p.sending && p.attaching ? null : p.sendLine;
+  const line = waiting ? UPLOAD_WAIT_LINE : p.sendLine;
   if (!line) return null;
-  const failed = !waiting && !p.sending;
+  const failed = !waiting;
   return (
     <Text
       style={{ color: failed ? T.danger : T.muted, fontSize: SIZE.small, paddingHorizontal: 14 + (p.leftInset ?? 0), paddingTop: 6 }}

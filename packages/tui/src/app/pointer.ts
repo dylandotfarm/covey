@@ -1,7 +1,8 @@
 import { type MouseEvent, copyToClipboard, wheelDelta, countClick } from "../mouse.js";
 import { type Selection, selectionBounds, paneOf, secretPanelKeys } from "../store.js";
-import { lineWidth, truncate, type Line, selectedText, wordRangeAt, wrappedRun, linkAt, actionAt } from "../lines.js";
+import { lineWidth, truncate, type Line, selectedText, wordRangeAt, wrappedRun, linkAt, actionAt, localAt } from "../lines.js";
 import { clickAction } from "./actionLink.js";
+import { editSend } from "./composer.js";
 import { openCommand } from "../links.js";
 import { spawn } from "node:child_process";
 import { filterOptions } from "../components/Overlay.js";
@@ -409,6 +410,11 @@ function pressTranscript(app: AppCtx, ev: MouseEvent, run: ReturnType<typeof cou
   const { layout, pressedLine, state, store, termOpen } = app;
   store.setFocus("composer");
   const hit = hitTest(app, ev);
+  // The mark under a message that did not send: a plain click sends it
+  // again, or puts it back in the composer. It is covey's own text, so the
+  // click is not a selection.
+  const local = hit?.exact && run.count === 1 && !state.diffView && !termOpen ? localAt(layout.lines[hit.line] ?? [], hit.col) : undefined;
+  if (local) { if (local.act === "retry") store.retrySend(local.turnId); else editSend(app, local.turnId); return; }
   if (hit?.exact && (ev.alt || ev.ctrl) && !state.diffView && !termOpen) {
     // An action link runs on this gesture and asks first (#277). It is never
     // a plain click: a plain click selects, and a link the reader only meant

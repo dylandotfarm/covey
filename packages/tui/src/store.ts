@@ -7,10 +7,9 @@ import { DEFAULT_FLEET, MachineClient, chatOpenError, moveChat, planChatMove, ty
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
-import { expandPastes, sendableAttachments, SENDING_LINE, unsentLine, type PastedText } from "@covey/client";
+import { expandPastes, failedLine, mergeDraft, Outbox, sendableAttachments, unsentLine, type LocalMessage, type PastedText } from "@covey/client";
 
 /** How long a send waits before the title bar says it is still going (#335). */
-const SENDING_NOTICE_MS = 400;
 import { modelApplyNotice, type ModelScope, type ScopeFacts } from "@covey/client";
 import { threadModel } from "@covey/protocol";
 import { ViewCache } from "./viewCache.js";
@@ -277,6 +276,13 @@ export interface PickOption {
 
 export interface Notice { text: string; tone: "info" | "warning" | "error" | "success"; at: number; }
 
+/** The newest message of the open thread that did not send, if any. */
+export function failedSendOf(state: AppState): LocalMessage | undefined {
+  const v = state.view;
+  if (!v) return undefined;
+  return [...state.outbox.of(v.machine, v.threadId)].reverse().find((m) => m.state === "failed" || m.state === "waiting");
+}
+
 export interface AppState {
   machines: Map<string, MachineState>;
   order: string[]; // machine keys in display order
@@ -316,13 +322,20 @@ export interface AppState {
    */
   scrollAnchor: ScrollAnchor | null;
   drafts: Map<string, string>;
+  /**
+   * The messages the reader sent that the daemon has not put in the
+   * transcript yet (`Outbox` in `@covey/client`). The transcript paints them,
+   * marked, until the daemon's own item takes their place. It changes in
+   * place, so a memo reads `outbox.rev`.
+   */
+  outbox: Outbox;
   /** Files dropped into the composer, per thread, pending the next send. */
   pendingAttachments: Map<string, TaggedAttachment[]>;
   /**
    * Text pasted into the composer and held aside as a chip, per thread.
    *
    * The draft holds `[pasted 40 lines]` and this holds the forty lines;
-   * `sendTurn` puts them back. Beside the attachments and not inside them,
+   * `sendMessage` puts them back. Beside the attachments and not inside them,
    * because nothing of a paste is a file: it carries no bytes to the wire, it
    * has no size cap, and it goes into the text itself.
    */
@@ -625,7 +638,7 @@ export class Store {
       showHidden: this.config.prefs.showHidden ?? false,
       expanded: this.config.prefs.expanded ?? {}, toggledRows: new Set(),
       lod: startingLod(this.config.prefs), overlay: null, notice: null,
-      scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, run: null, attention: new Map(),
+      scrollFromBottom: 0, scrollAnchor: null, drafts: new Map(), outbox: new Outbox(), pendingAttachments: new Map(), pendingPastes: new Map(), tick: 0, diffView: null, terminal: null, run: null, attention: new Map(),
       selection: null, relaunch: null, setup: null,
       clientBuild: opts.build ?? null, clientStale: false,
     };
@@ -755,6 +768,7 @@ export class Store {
         // A restarting daemon cannot report its own success — it is gone by
         // then. Reconnecting is the success, so say so here.
         if (s === "connected") void this.drainPending(ms.key);
+        if (s === "connected") this.sendWaiting(ms.key);
         // The machine needs the list as this client knows it now, and it may
         // have changed while it was away.
         // A token rotated on the machine is learned first (#319), so the
@@ -912,12 +926,17 @@ export class Store {
     if (process.env.COVEY_EVLOG) { try { appendFileSync(process.env.COVEY_EVLOG, JSON.stringify({ t: Date.now(), ev: ev.kind, seq: ev.seq, item: (ev as any).item?.kind, viewThread: v?.threadId?.slice(0, 8), evThread: threadId.slice(0, 8), items: v?.items.size, loading: v?.loading }) + "\n"); } catch { /* ignore */ } }
     if (!v || v.machine !== machine || v.threadId !== threadId) return;
     switch (ev.kind) {
-      case "item.upserted": v.items.set(ev.item.id, ev.item); if (ev.item.kind === "shell") this.adoptRun(); break;
+      case "item.upserted":
+        v.items.set(ev.item.id, ev.item);
+        if (ev.item.kind === "shell") this.adoptRun();
+        // The daemon's own item takes the place of the local message.
+        if (ev.item.kind === "user") this.state.outbox.settle(machine, threadId, (id) => v.items.has(id));
+        break;
       case "item.removed": v.items.delete(ev.itemId); break;
       case "thread.updated": v.thread = ev.thread; break;
       // `/clear` (#16): the whole transcript at once, and there is no older
       // page behind an empty one.
-      case "thread.cleared": v.items.clear(); v.hasMore = false; break;
+      case "thread.cleared": v.items.clear(); v.hasMore = false; this.state.outbox.cleared(machine, threadId); break;
       // The SDK replaces its command list rather than patching it, so we do too.
       case "commands.updated": v.commands = ev.commands; break;
     }
@@ -1921,56 +1940,117 @@ export class Store {
   }
 
   /** The threads whose last send still waits for the daemon (#335). */
-  private sendingTo = new Set<string>();
 
   /**
-   * Send the draft. `size` is the pane a `!` command's screen would take; see
-   * `runPaneSize`.
+   * Run a `!` command or a `/` command covey answers itself. `size` is the
+   * pane a `!` command's screen would take; see `runPaneSize`.
    *
-   * The caller keeps the draft until this answers true (#335): a send that
-   * fails says why in one line, and the reader still has what they wrote.
+   * The caller keeps the draft until this answers true: a command that fails
+   * says why in one line, and the reader still has what they wrote.
    *
-   * @returns true when the daemon has the message or the command.
+   * @returns true when the daemon took the command.
    */
-  async sendTurn(text: string, size?: { cols: number; rows: number }): Promise<boolean> {
+  async sendCommand(text: string, size?: { cols: number; rows: number }): Promise<boolean> {
     const v = this.state.view;
     const client = v && this.clients.get(v.machine);
     if (!v) return false;
     if (!client) { this.notify(unsentLine("not connected"), "error"); return false; }
-    // A covey command is the client's own work and never reaches the agent.
     const own = coveyCommand(text);
     if (own) return this.runCoveyCommand(own.name);
     const shell = shellCommand(text);
     if (shell !== null) return this.runShell(shell, size);
-    // A second enter while the first send waits would send the draft twice.
-    if (this.sendingTo.has(v.threadId)) { this.notify(SENDING_LINE); return false; }
+    return false;
+  }
+
+  /**
+   * Send a message. The composer empties at once, and the message goes into
+   * the transcript as a local message, marked while it goes. The daemon's own
+   * item takes its place when it arrives. A failure leaves it there with a
+   * mark, its text, its files and its pastes, so the reader can send it again
+   * (`retrySend`) or take it back to edit (`editSend`).
+   *
+   * @returns the local message, or null when no thread is open.
+   */
+  sendMessage(text: string): LocalMessage | null {
+    const v = this.state.view;
+    if (!v) return null;
     // The tag in the text is the file. Whatever lost its tag does not go.
-    const kept = this.syncAttachments(v.threadId, text);
-    // A chip for a file that did not attach is text in the draft and nothing
-    // else: it has no bytes, so nothing of it goes over the wire.
-    const attachments = sendableAttachments(kept);
+    const attachments = this.syncAttachments(v.threadId, text);
     // A held paste is text, so it goes into the text — the chip reads as the
     // lines it stood for. Measured against the draft the reader sees, before
     // the lines go in, so a chip inside a pasted block is never read as one.
-    const full = expandPastes(text, this.syncPastes(v.threadId, text));
-    this.sendingTo.add(v.threadId);
-    // An answer on a local link is a few milliseconds, and a line that
-    // flashes for that long is noise. Only a slow answer is said.
-    const slow = setTimeout(() => this.notify(SENDING_LINE), SENDING_NOTICE_MS);
-    try {
-      await client.command({ type: "turn.send", threadId: v.threadId, turnId: randomUUID(), text: full, ...(attachments.length ? { attachments } : {}) });
-      this.clearAttachments(v.threadId);
-      this.clearPastes(v.threadId);
-      if (this.state.notice?.text === SENDING_LINE) this.set({ notice: null });
-      this.set({ scrollFromBottom: 0, scrollAnchor: null });
-      return true;
-    } catch (e: any) {
-      this.notify(unsentLine(e?.message ?? String(e)), "error");
-      return false;
-    } finally {
-      clearTimeout(slow);
-      this.sendingTo.delete(v.threadId);
-    }
+    const pastes = this.syncPastes(v.threadId, text);
+    const full = expandPastes(text, pastes);
+    const m = this.state.outbox.add({
+      machine: v.machine, threadId: v.threadId, turnId: randomUUID(), draft: text, text: full, attachments,
+      ...(pastes.length ? { pastes } : {}),
+    });
+    this.clearAttachments(v.threadId);
+    this.clearPastes(v.threadId);
+    this.set({ scrollFromBottom: 0, scrollAnchor: null });
+    void this.deliver(m);
+    return m;
+  }
+
+  /**
+   * Send a message that failed, or that waited for the connection, again.
+   * `m` names one on another thread; without it the open thread is meant.
+   */
+  retrySend(turnId: string, m?: LocalMessage): void {
+    const v = this.state.view;
+    const machine = m?.machine ?? v?.machine;
+    const threadId = m?.threadId ?? v?.threadId;
+    if (!machine || !threadId) return;
+    const next = this.state.outbox.again(machine, threadId, turnId, randomUUID());
+    if (!next) return;
+    this.touch();
+    void this.deliver(next);
+  }
+
+  /**
+   * Take a message that did not send out of the transcript, for the composer.
+   * The draft the reader typed since stays after it, under a blank line, and
+   * its files and pastes join the ones the draft holds.
+   *
+   * @returns the new draft, or null when there is no such message.
+   */
+  editSend(turnId: string): string | null {
+    const v = this.state.view;
+    if (!v) return null;
+    const m = this.state.outbox.find(v.machine, v.threadId, turnId);
+    if (!m || m.state === "sending" || m.state === "sent") return null;
+    this.state.outbox.remove(v.machine, v.threadId, turnId);
+    const draft = mergeDraft(m.draft, this.draft(v.threadId));
+    this.setDraft(v.threadId, draft);
+    const held = this.attachments(v.threadId);
+    this.setAttachments(v.threadId, [...m.attachments.filter((a) => !held.some((h) => h.tag === a.tag)), ...held]);
+    const pasted = this.pastes(v.threadId);
+    this.setPastes(v.threadId, [...(m.pastes ?? []).filter((p) => !pasted.some((h) => h.tag === p.tag)), ...pasted]);
+    return draft;
+  }
+
+  /**
+   * Send every message that waited for this machine's connection. A message
+   * that waits never reached the daemon, so it cannot arrive twice.
+   */
+  sendWaiting(machine: string): void {
+    for (const m of this.state.outbox.waiting(machine)) this.retrySend(m.turnId, m);
+  }
+
+  /** The newest message of the open thread that did not send, if any. */
+  failedSend(): LocalMessage | undefined { return failedSendOf(this.state); }
+
+  /** Send one local message, and say once why it failed. */
+  private async deliver(m: LocalMessage): Promise<void> {
+    const running = this.state.view?.thread?.latestTurn?.state === "running";
+    const why = await this.state.outbox.deliver(m, (x) => {
+      const client = this.clients.get(x.machine);
+      if (!client) return Promise.reject(new Error("not connected"));
+      const attachments = sendableAttachments(x.attachments);
+      return client.command({ type: "turn.send", threadId: x.threadId, turnId: x.turnId, text: x.text, ...(attachments.length ? { attachments } : {}) });
+    }, () => this.touchFromMachine());
+    if (why === null) { if (running) this.notify("sent — the agent picks it up at its next tool call"); return; }
+    if (why !== "not connected") this.notify(failedLine(why), "error");
   }
 
   /**

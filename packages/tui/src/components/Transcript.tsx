@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import { Box, Text } from "ink";
 import { DEFAULT_LOD, type Lod, type TimelineItem } from "@covey/protocol";
-import { askTurnLead, noteFold, timelineRows } from "@covey/client";
+import { askTurnLead, noteFold, timelineRows, withLocal, type LocalMessage } from "@covey/client";
 import { selectionBounds, type Selection, type ThreadView } from "../store.js";
 import { ItemLines, renderItem, renderChainHead, renderSaidHead, highlightLine, colToIndex, lineText, type Line, type QuestionUi } from "../lines.js";
 import { hyperlinksEnabled, osc8, type LinkContext } from "../links.js";
@@ -55,7 +55,7 @@ const EMPTY_ITEMS: Map<string, TimelineItem> = new Map();
  * laid out afresh — which is what a test wants, and what the first layout of a
  * thread does anyway.
  */
-export function layoutTranscript(view: ThreadView | null, width: number, toggled: Set<string>, question: QuestionUi = { cursor: 0, answered: [] }, lod: Lod = DEFAULT_LOD, links?: LinkContext, cache?: ItemLines): TranscriptLayout {
+export function layoutTranscript(view: ThreadView | null, width: number, toggled: Set<string>, question: QuestionUi = { cursor: 0, answered: [] }, lod: Lod = DEFAULT_LOD, links?: LinkContext, cache?: ItemLines, locals: readonly LocalMessage[] = []): TranscriptLayout {
   const lines: Line[] = [];
   const itemStarts: TranscriptLayout["itemStarts"] = [];
   const toggles = new Map<number, string>();
@@ -64,7 +64,9 @@ export function layoutTranscript(view: ThreadView | null, width: number, toggled
   // case `prune` exists for, and `state.view` is null the moment they do.
   cache?.prune(view?.items ?? EMPTY_ITEMS);
   if (!view) return { lines, itemStarts, toggles, media };
-  const items = [...view.items.values()].sort((a, b) => a.seq - b.seq);
+  // The messages the daemon has not put in the transcript yet go after the
+  // rest, and the daemon's own item takes the place of each (`withLocal`).
+  const items = withLocal([...view.items.values()].sort((a, b) => a.seq - b.seq), locals);
 
   for (const row of timelineRows(items, { lod, toggled })) {
     const start = lines.length;
