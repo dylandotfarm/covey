@@ -1,17 +1,14 @@
 /**
- * The key row of the summary pane, for a project the reader put away.
+ * The foot of the summary pane, for a project the reader put away.
  *
- * A project inside ARCHIVED is one row and holds no fold, so the pane beside
- * the cursor is where a reader reads it — and that row is the one place they
- * look for the keys. It names `x` and `n`, which are the two doors back in.
+ * The pane names no keys: the keys are in the `?` help overlay. It says
+ * that the project is archived, and only when the sidebar row says so.
  *
  * What this holds is *which* flag it reads. A pool is archived only when every
  * machine of it says so, and `archiveProject` fails in that direction on
  * purpose: one machine that did not answer keeps the project in the live list.
- * `pool[0].project.archivedAt` is then true of a row standing in the list with
- * a caret over it, and the sentence would name two keys that do the opposite
- * of what it says — `x` would open the archive confirmation and `n` would
- * start a thread with no unarchive, because both read `SidebarRow.archived`.
+ * `pool[0].project.archivedAt` is then true of a row that stands in the list
+ * with a caret over it, and the pane must not call that row archived.
  *
  * It mounts App rather than the pane, the way `moveArchived.test.ts` does,
  * because the flag is handed down inside a React closure.
@@ -80,7 +77,7 @@ function mount(store: unknown) {
   return { stdout, stdin, ink };
 }
 
-test("a pool archived on one machine only keeps the live keys, whichever machine leads it", async () => {
+test("a pool archived on one machine only is not called archived, whichever machine leads it", async () => {
   // `away` says archived and `box` does not, so the project stands in the
   // list with a caret and `enter` folds it. The pane must say so.
   const store = harness(null);
@@ -89,12 +86,12 @@ test("a pool archived on one machine only keeps the live keys, whichever machine
     await until(() => stdout.lastFrame.includes("covey"));
     await settle(80);
     const frame = stdout.lastFrame;
-    assert.match(frame, /enter fold · n new · b base · e env/, frame);
-    assert.ok(!frame.includes("archived ·"), frame);
+    assert.ok(!frame.includes("this project is archived"), frame);
+    assert.ok(!frame.includes("enter fold"), frame);
   } finally { ink.unmount(); }
 });
 
-test("a pool every machine archived says which two keys bring it back", async () => {
+test("a pool every machine archived says so, and names no keys", async () => {
   const store = harness("2026-11-10T00:00:00Z");
   (store as any).state.expanded["projects:archived"] = true;
   const { stdout, stdin, ink } = mount(store);
@@ -104,9 +101,8 @@ test("a pool every machine archived says which two keys bring it back", async ()
     stdin.type("j");
     await settle(60);
     stdin.type("j");
-    await until(() => stdout.lastFrame.includes("x restore"), 4000);
+    await until(() => stdout.lastFrame.includes("this project is archived"), 4000);
     const frame = stdout.lastFrame;
-    assert.match(frame, /archived · x restore · n restore \+ new · e env/, frame);
-    assert.ok(!frame.includes("enter fold"), frame);
+    assert.ok(!frame.includes("x restore"), frame);
   } finally { ink.unmount(); }
 });

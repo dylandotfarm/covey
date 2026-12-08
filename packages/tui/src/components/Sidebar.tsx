@@ -44,7 +44,7 @@ export function Sidebar({ state, rows, cells, cursor, width, focused, panel }: {
           : <Row key={rows[c.index]!.key} row={rows[c.index]!} state={state} selected={c.index === cursor && focused} active={isActive(state, rows[c.index]!)} width={inner} />)}
       </Box>
       <Box paddingX={1} height={1}>
-        <Text color={T.faint}>{focused ? "n new  a add  m move  ? help" : "tab focus"}</Text>
+        <Text color={T.faint}>{focused ? "? help" : "tab focus"}</Text>
       </Box>
     </Box>
   );
