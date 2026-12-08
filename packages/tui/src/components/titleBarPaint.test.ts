@@ -32,8 +32,8 @@ const { Store } = await import("../store.js");
 
 const AT = "2026-01-01T00:00:00Z";
 const PI = "ws://pi:3790";
-/** The hints App offers for a sidebar that has the focus, longest form first. */
-const BROWSE = ["↑↓ browse · enter open · click works too", "↑↓ browse · enter open", "enter open"];
+/** The hints App offers for a sidebar that has the focus: none, because the keys are in the `?` help. */
+const BROWSE: string[] = [];
 
 const info: MachineInfo = {
   machineId: "m1", name: "pi", os: "linux", arch: "arm64", homeDir: "/home/pi",
@@ -111,9 +111,9 @@ function want(parts: BarPart[], forms: string[], cols: number): { left: string; 
   return { left, right: out.right };
 }
 
-test("the bar names the project and steps the hint down a form, rather than cutting either", async () => {
+test("the bar names the project and its pool, and cuts neither", async () => {
   // The sidebar's cursor starts on the project row, which puts the project
-  // summary on the bar and makes the browsing hint the one on the row.
+  // summary on the bar. The sidebar's focus puts no hint on the row.
   const store = harness("fix the title bar", "sidebar");
   const parts: BarPart[] = [{ text: "covey", keep: true }, { text: "pi" }];
   // 70 columns is as narrow as the sidebar goes; below it the pane is the
@@ -131,13 +131,12 @@ test("the bar names the project and steps the hint down a form, rather than cutt
   }
 });
 
-test("a hint on the bar is one of its own forms, and the title beside it is whole", async () => {
+test("the sidebar's focus puts no key hint on the bar, and the title is whole", async () => {
   const store = harness("fix the title bar", "sidebar");
   for (const cols of [120, 100, 94, 90, 80, 70]) {
     const painted = await bar(store, cols);
-    const form = BROWSE.find((f) => painted.includes(f));
-    assert.ok(form, `no whole hint form on the bar at ${cols} columns: ${JSON.stringify(painted)}`);
-    assert.ok(painted.includes("covey"), `the project's name went to make room for a hint at ${cols}`);
+    assert.ok(!/enter open|↑↓ browse/.test(painted), `a key hint on the bar at ${cols} columns: ${JSON.stringify(painted)}`);
+    assert.ok(painted.includes("covey"), `the project's name is not on the bar at ${cols}`);
     assert.ok(!painted.includes("…"), `something on the bar was cut at ${cols}: ${JSON.stringify(painted)}`);
   }
 });

@@ -38,9 +38,10 @@ function titleBarHints(app: AppCtx): string[] {
   // The shell's two ladders end on a key and not on a word, because the panel
   // already says it is a shell and already says `running`: what the screen
   // does not say is how to get out of it, and how to stop the thing it runs.
-  // The conversation gets no hint. A reader stops reading chrome that is on
-  // the screen all the time, so the same keys there are noise; the `?` help
-  // overlay lists them.
+  // The conversation and the sidebar get no hint. A reader stops reading
+  // chrome that is on the screen all the time, so the same keys there are
+  // noise. The `?` help overlay lists them, and the sidebar's foot shows
+  // `? help` when the sidebar has the focus.
   return pane === "run"
     ? ["every key goes to the program · ctrl+` hides", "ctrl+` hides"]
     : pane === "terminal"
@@ -49,7 +50,6 @@ function titleBarHints(app: AppCtx): string[] {
       : ["shell · ↑ recall · ctrl+l clear · ctrl+d end · ctrl+` hides", "↑ recall · ctrl+d end · ctrl+` hides", "ctrl+d end · ctrl+` hides", "ctrl+` hides"])
     : pane === "diff" ? ["diff: j/k scroll · d close", "d close"]
     : scrollFromBottom > 0 ? ["scrolled · cmd+shift+g follows", "scrolled"]
-    : state.focus === "sidebar" ? ["↑↓ browse · enter open · click works too", "↑↓ browse · enter open", "enter open"]
     : [];
 }
 

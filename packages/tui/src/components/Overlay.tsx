@@ -423,7 +423,7 @@ const HELP: [string, string][] = [
   ["", "  a furled group still shows a child that failed or is waiting"],
   ["  n", "new thread, in its own worktree — asks which machine when the pool has several"],
   ["  a", "add project — a repository, or a local one with none"],
-  ["  g", "on a local project: make it a git repository"],
+  ["  g / b", "on a project: make it a git repository / base branch"],
   ["  m", "move thread to another machine"],
   ["  r", "rename thread, or a project"],
   // Both faces of the panel on one row, because the list is already taller
@@ -432,7 +432,7 @@ const HELP: [string, string][] = [
   ["", "  the agent uses them by name ($NAME, covey env) and never reads a value"],
   ["  x", "archive / unarchive a thread, or a whole project"],
   ["", "  a thread gives back its worktree; a project keeps all of its own"],
-  ["  D", "delete thread"],
+  ["  D", "delete thread, or remove a project"],
   ["ctrl+k", "…also: revert to before a turn (esc esc too), model, mode"],
   ["ctrl+k", "…and: usage — tokens and estimated cost, per period"],
   ["ctrl+k", "…and: start a run — one task each, across machines"],

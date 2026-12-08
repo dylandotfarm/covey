@@ -8,8 +8,6 @@ import { T, connColor, connDot, statusColor } from "../theme.js";
 import { relTime, truncate } from "../lines.js";
 import { padTo } from "../width.js";
 import { buildLine, buildSkew } from "../build.js";
-import { fitHint } from "../titleBar.js";
-import { projectKeyForms } from "../summaryKeys.js";
 import { PanelRows } from "./PanelRows.js";
 import type { PanelCell } from "../panelRows.js";
 
@@ -95,22 +93,10 @@ function ProjectSummary({ state, pool, archived, width, height, tick }: { state:
       {threads.length === 0 && <Text color={T.subtle} italic>no threads yet — press n to start one</Text>}
       {threads.length > shown.length && <Text color={T.faint}>  … {threads.length - shown.length} more</Text>}
       <Box flexGrow={1} />
-      {/* The row has three forms and the pane paints the longest that fits
-          whole (#221): a key row cut at the edge hides the keys at its end
-          and tells nobody that it did. `projectKeyForms` says which keys a
-          row answers.
-
-          `archived` comes from the row and never from `p.archivedAt`. A pool
-          is archived only when *every* machine of it says so, which is the
-          direction `archiveProject` fails in on purpose: one machine that did
-          not answer keeps the project in the live list. `pool[0]` is then a
-          project with an `archivedAt` standing on a row with a caret, and this
-          line would name two keys that do the opposite of what it says — `x`
-          would open the archive confirmation and `n` would start a thread with
-          no unarchive, because both of them read `SidebarRow.archived`. One
-          flag for the row, the keys and this sentence, so the three cannot
-          drift. */}
-      <Text color={T.faint} wrap="truncate">{fitHint(projectKeyForms({ local: p.kind === "local", archived }), width)}</Text>
+      {/* No key row here: the keys are in the `?` help overlay. `archived`
+          comes from the row and never from `p.archivedAt`, because a pool is
+          archived only when every machine of it says so. */}
+      {archived && <Text color={T.faint}>this project is archived</Text>}
     </>
   );
 }
@@ -173,8 +159,6 @@ function MachinesSummary({ state, fleet, height }: { state: AppState; fleet?: st
         );
       })}
       {keys.length === 0 && <Text color={T.subtle} italic>no machines — ctrl+k adds one</Text>}
-      <Box flexGrow={1} />
-      <Text color={T.faint} wrap="truncate">enter unfold · enter on a machine opens its control panel · ctrl+k add machine</Text>
     </>
   );
 }
@@ -238,10 +222,7 @@ function MachineSummary({ m, state, width, height, tick }: { m: MachineState; st
       {shown.map((p) => <ProjectLine key={p.id} m={m} p={p} width={width} showHidden={state.showHidden} />)}
       {projects.length === 0 && <Text color={T.subtle} italic>{m.conn === "connected" ? "no projects yet — press a to add one" : "nothing to show until it connects"}</Text>}
       {projects.length > shown.length && <Text color={T.faint}>  … {projects.length - shown.length} more</Text>}
-      <Box flexGrow={1} />
-      <Text color={T.faint} wrap="truncate">{m.conn === "offline"
-        ? "nobody is dialling this machine any more · enter tries again"
-        : "enter control panel — update, restart, web server, default model and mode · a add project"}</Text>
+      {m.conn === "offline" && <><Box flexGrow={1} /><Text color={T.faint} wrap="truncate">nobody is dialling this machine any more</Text></>}
     </>
   );
 }
