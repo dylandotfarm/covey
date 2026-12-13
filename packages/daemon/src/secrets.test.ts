@@ -297,16 +297,16 @@ test("a value inside the repository's own name stands, so covey's own URL is sti
   const s = setup();
   t.after(s.cleanup);
   const p1 = s.db.getProject("p1")!;
-  p1.repositoryIdentity = "github.com/dylandotfarm/app";
+  p1.repositoryIdentity = "github.com/exampleowner/app";
   s.db.putProject(p1);
   s.newThread("t1");
-  await s.send({ type: "project.setSecrets", projectId: "p1", secrets: [{ key: "MODAL_PROFILE", value: "dylandotfarm" }] });
+  await s.send({ type: "project.setSecrets", projectId: "p1", secrets: [{ key: "EXAMPLE_PROFILE", value: "exampleowner" }] });
   await s.turn("t1");
-  s.clis[0]!.reply("see https://github.com/dylandotfarm/app/pull/37 — dylandotfarm opened it");
+  s.clis[0]!.reply("see https://github.com/exampleowner/app/pull/37 — exampleowner opened it");
   await settle();
 
   const said = s.items("t1").filter((i) => i.kind === "assistant").map((i) => (i as { text: string }).text);
-  assert.deepEqual(said, ["see https://github.com/dylandotfarm/app/pull/37 — [secret] opened it"]);
+  assert.deepEqual(said, ["see https://github.com/exampleowner/app/pull/37 — [secret] opened it"]);
 });
 
 // ---- the session that already copied the old values --------------------------

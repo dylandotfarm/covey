@@ -1,5 +1,11 @@
 # covey
 
+**Several Claude coding agents work on one codebase at the same time.**
+
+Each agent works in its own git worktree, each turn leaves a diff you can review, and you can approve, stop or revert the work at any point.
+
+Built by its own agents: 220+ pull requests and about 2,600 tests.
+
 A multi-agent terminal UI for Claude Code, built from scratch on the official
 [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk).
 

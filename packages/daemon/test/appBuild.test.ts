@@ -135,7 +135,7 @@ test("the update URL is read from the two places Expo reads it", async (t) => {
   const was = process.env.EXPO_PUBLIC_COVEY_UPDATES_URL;
   delete process.env.EXPO_PUBLIC_COVEY_UPDATES_URL;
   t.after(() => { if (was !== undefined) process.env.EXPO_PUBLIC_COVEY_UPDATES_URL = was; });
-  const URL = "http://box.lonk-adder.ts.net:3790/updates";
+  const URL = "http://box.example.ts.net:3790/updates";
 
   assert.equal(await updatesUrl(await checkout()), null, "no file, nowhere to update from");
   assert.equal(await updatesUrl(await checkout(`EXPO_PUBLIC_COVEY_UPDATES_URL=${URL}\n`)), URL);
