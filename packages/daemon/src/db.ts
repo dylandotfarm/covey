@@ -83,6 +83,7 @@ export class Db {
     this.sql = new DatabaseSync(join(dir, "covey.db"));
     this.sql.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;");
     this.migrate();
+    this.indexItems();
     ownerOnly(dir);
   }
 
@@ -161,6 +162,26 @@ export class Db {
     // A row from before the column has no time and sorts last.
     const commandCols = (this.sql.prepare("PRAGMA table_info(thread_commands)").all() as any[]).map((c) => c.name);
     if (!commandCols.includes("updated_at")) this.sql.exec("ALTER TABLE thread_commands ADD COLUMN updated_at TEXT");
+  }
+
+  /**
+   * The watch tick asks for the pending requests of every thread, and the
+   * start asks for the running shell commands. Without these two partial
+   * indexes, each question reads every item of every thread. On a machine with
+   * 270 MB of items and a busy disk, that scan held the daemon's one thread
+   * for minutes, and every client called the machine gone.
+   *
+   * Each index holds only the few rows that it names. A query uses one only
+   * when its WHERE repeats the index's term exactly, so keep the queries in
+   * that form. `dbIndex.test.ts` holds them.
+   */
+  private indexItems() {
+    this.sql.exec(`
+      CREATE INDEX IF NOT EXISTS items_pending ON items(thread_id)
+        WHERE json_extract(json,'$.status') = 'pending';
+      CREATE INDEX IF NOT EXISTS items_running ON items(thread_id)
+        WHERE json_extract(json,'$.status') = 'running';
+    `);
   }
 
   private txDepth = 0;
