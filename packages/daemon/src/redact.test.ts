@@ -23,9 +23,9 @@ test("the marker names no secret, so a reader who knows the words cannot read a 
   // reader who can work out what stood there — a URL anybody can look up, a
   // word they read two lines above — learns the value, and the name used to
   // tell them which secret it was. What is left is that a string is a secret.
-  const r = redactor({ MODAL_PROFILE: "dylandotfarm" })!;
-  assert.equal(r("the account is dylandotfarm"), "the account is [secret]");
-  assert.doesNotMatch(r("the account is dylandotfarm"), /MODAL_PROFILE/);
+  const r = redactor({ EXAMPLE_PROFILE: "exampleowner" })!;
+  assert.equal(r("the account is exampleowner"), "the account is [secret]");
+  assert.doesNotMatch(r("the account is exampleowner"), /EXAMPLE_PROFILE/);
 });
 
 test("a thread with no secret gets no redactor at all, and pays nothing", () => {
@@ -146,40 +146,40 @@ test("a string covey already stores in the clear keeps the value inside it", () 
   // owner out of a URL covey itself wrote writes nothing new away. It cost the
   // reader a link that opens, and it was the marker at its plainest: anybody
   // can look the repository up and read the owner back out of the gap.
-  const r = redactor({ MODAL_PROFILE: "dylandotfarm" }, ["github.com/dylandotfarm/app"])!;
+  const r = redactor({ EXAMPLE_PROFILE: "exampleowner" }, ["github.com/exampleowner/app"])!;
   assert.equal(
-    r("covey watch: news on pull request #37 (https://github.com/dylandotfarm/app/pull/37)."),
-    "covey watch: news on pull request #37 (https://github.com/dylandotfarm/app/pull/37).",
+    r("covey watch: news on pull request #37 (https://github.com/exampleowner/app/pull/37)."),
+    "covey watch: news on pull request #37 (https://github.com/exampleowner/app/pull/37).",
   );
 });
 
 test("the same value outside that string is redacted all the same", () => {
-  const r = redactor({ MODAL_PROFILE: "dylandotfarm" }, ["github.com/dylandotfarm/app"])!;
+  const r = redactor({ EXAMPLE_PROFILE: "exampleowner" }, ["github.com/exampleowner/app"])!;
   assert.equal(
-    r("dylandotfarm owns github.com/dylandotfarm/app, and dylandotfarm again"),
-    "[secret] owns github.com/dylandotfarm/app, and [secret] again",
+    r("exampleowner owns github.com/exampleowner/app, and exampleowner again"),
+    "[secret] owns github.com/exampleowner/app, and [secret] again",
   );
 });
 
 test("an ssh remote is kept too, because it spells the owner another way", () => {
   // `github.com/owner/repo` is no substring of `git@github.com:owner/repo.git`.
-  const r = redactor({ OWNER: "dylandotfarm" }, ["github.com/dylandotfarm/app", "git@github.com:dylandotfarm/app.git"])!;
-  assert.equal(r("origin\tgit@github.com:dylandotfarm/app.git (push)"), "origin\tgit@github.com:dylandotfarm/app.git (push)");
+  const r = redactor({ OWNER: "exampleowner" }, ["github.com/exampleowner/app", "git@github.com:exampleowner/app.git"])!;
+  assert.equal(r("origin\tgit@github.com:exampleowner/app.git (push)"), "origin\tgit@github.com:exampleowner/app.git (push)");
 });
 
 test("a project with nothing to vouch for redacts exactly as it did", () => {
-  const r = redactor({ OWNER: "dylandotfarm" }, [])!;
-  assert.equal(r("github.com/dylandotfarm/app"), "github.com/[secret]/app");
+  const r = redactor({ OWNER: "exampleowner" }, [])!;
+  assert.equal(r("github.com/exampleowner/app"), "github.com/[secret]/app");
 });
 
 // ---- the files covey stored itself ----------------------------------------
 
 /** The thread's own file store, which is where a path covey kept must be. */
-const STORE = "/p/github.com/dylandotfarm/app/t1/.covey/threads/t1/files";
+const STORE = "/p/github.com/exampleowner/app/t1/.covey/threads/t1/files";
 const held = (path: string) => path.startsWith(STORE + "/");
 
 test("a file covey stored keeps the path covey gave it", () => {
-  const r = redactor({ OWNER: "dylandotfarm" })!;
+  const r = redactor({ OWNER: "exampleowner" })!;
   const raw = {
     id: "note:1", threadId: "t1", kind: "note", text: "the sidebar after the fix",
     files: [{ name: "shot.png", path: `${STORE}/shot.png`, mimeType: "image/png" }],
@@ -194,9 +194,9 @@ test("a file covey stored keeps the path covey gave it", () => {
 });
 
 test("the words around a kept path are redacted all the same", () => {
-  const r = redactor({ OWNER: "dylandotfarm" })!;
+  const r = redactor({ OWNER: "exampleowner" })!;
   const raw = {
-    id: "user:1", threadId: "t1", kind: "user", text: "here is dylandotfarm",
+    id: "user:1", threadId: "t1", kind: "user", text: "here is exampleowner",
     attachments: [{ name: "a.png", path: `${STORE}/a.png` }],
   };
   const out = keepFilePaths(redactDeep(raw, r), raw, held);
@@ -209,17 +209,17 @@ test("an attachment covey left where it was keeps the marker", () => {
   // (`materialiseAttachments`), and that path is anywhere on the machine. The
   // route refuses it whatever it is spelled with, so keeping the value would
   // write one down for no picture at all.
-  const r = redactor({ OWNER: "dylandotfarm" })!;
+  const r = redactor({ OWNER: "exampleowner" })!;
   const raw = {
     id: "user:2", threadId: "t1", kind: "user", text: "look at this",
-    attachments: [{ name: "notes.txt", path: "/home/dylandotfarm/notes.txt" }],
+    attachments: [{ name: "notes.txt", path: "/home/exampleowner/notes.txt" }],
   };
   const out = keepFilePaths(redactDeep(raw, r), raw, held);
   assert.equal(out.attachments[0]!.path, "/home/[secret]/notes.txt");
 });
 
 test("an item with no files of its own is the object redaction made", () => {
-  const r = redactor({ OWNER: "dylandotfarm" })!;
+  const r = redactor({ OWNER: "exampleowner" })!;
   const raw = { id: "a", text: "ordinary" };
   const red = redactDeep(raw, r);
   assert.equal(keepFilePaths(red, raw, held), red);
@@ -229,8 +229,8 @@ test("an item with no files of its own is the object redaction made", () => {
 // ---- putting a value back into a path -------------------------------------
 
 test("a path covey redacted is spelled back from the thread's own secrets", () => {
-  const back = unredactor({ OWNER: "dylandotfarm", SHORT: "abc" })!;
-  assert.equal(back("/p/github.com/[secret OWNER]/app/files/shot.png"), "/p/github.com/dylandotfarm/app/files/shot.png");
+  const back = unredactor({ OWNER: "exampleowner", SHORT: "abc" })!;
+  assert.equal(back("/p/github.com/[secret OWNER]/app/files/shot.png"), "/p/github.com/exampleowner/app/files/shot.png");
   // A name this thread does not hold stays as it is, and so does a value too
   // short for `redactor` to have replaced.
   assert.equal(back("/p/[secret GONE]/x.png"), "/p/[secret GONE]/x.png");

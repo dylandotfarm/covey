@@ -77,7 +77,7 @@ test("a secret in the project's own path leaves the picture openable (#126)", as
     const thread = (await rpc(d.port, "shell.snapshot", {})).result.threads.find((t: { id: string }) => t.id === threadId);
 
     // The project directory is named after the repository, and a value the
-    // reader keeps can be the very same word — a Modal profile that is also a
+    // reader keeps can be the very same word — a cloud account name that is also a
     // GitHub login is what found this. Redacting the path covey wrote made
     // `/file` refuse every picture of that project.
     const owner = basename(dirname(dirname(thread.worktreePath)));
