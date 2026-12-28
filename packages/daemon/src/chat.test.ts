@@ -433,6 +433,7 @@ test("a fleet and a project each have one chat, beside the covey chat, and each 
   assert.equal(new Set([covey.projectId, fleet.projectId, project.projectId]).size, 3);
   assert.deepEqual([covey, fleet, project].map((c) => chatLevel(s.db.getProject(c.projectId)!)), ["covey", "fleet", "project"]);
   assert.equal(s.db.getProject(project.projectId)!.chatOf, "p1");
+  assert.deepEqual([fleet, project].map((c) => s.db.getThread(c.threadId)!.title), ["covey fleet chat", "Notes chat"], "the title says what it is about");
   assert.deepEqual(await s.engine.openScopedChat("p1"), project, "a later call answers the same thread");
   assert.deepEqual(await s.engine.openChat(), { projectId: covey.projectId, threadId: covey.threadId }, "and the covey chat is still its own");
   await assert.rejects(s.engine.openScopedChat("nope"), /project not found/);

@@ -1311,7 +1311,7 @@ export class Engine {
   openScopedChat(projectId?: string): Promise<{ projectId: string; threadId: string }> {
     return this.oneChatAtATime(() => {
       const p = this.ensureScopedChat(projectId);
-      return this.openChatNow(p, projectId ? `${p.title} chat` : "fleet chat", false);
+      return this.openChatNow(p, projectId ? `${p.title} chat` : `${fleetOf(this.machine.settings.fleet)} fleet chat`, false);
     });
   }
 

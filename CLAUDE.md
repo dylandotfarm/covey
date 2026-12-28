@@ -704,7 +704,7 @@
   a local project the daemon makes on `chat.open`, whose `localId` is `COVEY_CHAT_LOCAL_ID`
   (`.covey`) — a leading dot `localProjectId` strips, so no name a reader types can make it —
   and `isChatProject` is the one test. No client paints that project as a row. There is one
-  chat per fleet, and `chatTarget` in `@covey/client` says which machine to ask: the one that
+  covey chat for all the fleets, and `chatTarget` in `@covey/client` says which machine to ask: the one that
   holds it, else the only one, else the reader picks, because the chat's files and its tier
   stay where it starts. Three rules. **The admin tier is a key the daemon makes at start**
   and gives to the chat's session alone (`COVEY_ADMIN_KEY`, `chat.ts`); `covey admin` hands it
@@ -718,8 +718,8 @@
   is not one socket call from being skipped. **The tier is a gate on covey's verbs and not a
   sandbox**: an agent is the reader's own user on the reader's own machine. `admin.command`
   takes the ordinary commands in `ADMIN_COMMANDS` and nothing else, and acts on the chat's
-  own machine. **`covey admin --on <machine>` acts on another machine of the chat's fleet**,
-  because the chat is one per fleet and its admin work must not stop at the box it runs on.
+  own machine. **`covey admin --on <machine>` acts on another machine the chat reaches**,
+  because its admin work must not stop at the box it runs on.
   No daemon dials a daemon for it: the CLI asks its own daemon `admin.check` first, then
   `machine.access`, and dials that machine with the fleet's token, as `covey threads` does —
   so the other machine sees an ordinary client, which may already send every command there,
