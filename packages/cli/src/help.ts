@@ -23,6 +23,7 @@ import { TIMER_USAGE } from "./timer.js";
 import { ANSWER_USAGE } from "./answer.js";
 import { SETUP_USAGE } from "./setup.js";
 import { ADMIN_USAGE } from "./admin.js";
+import { SYNC_USAGE } from "./sync.js";
 import { TOKEN_USAGE } from "./token.js";
 
 const TUI_USAGE = `  covey                      open the TUI. Starts a daemon on this machine if none runs
@@ -60,6 +61,7 @@ Start here:
 This machine:
   covey info                 the addresses for another machine or a phone
   covey machines             the other machines you saved: add and rm change the list
+  covey sync                 the copies of the other machines' conversations kept here
   covey update               pull, rebuild and restart covey
   covey restart              restart the daemon. This ends every turn it runs
   covey stop [--port N]      stop the daemon on one port
@@ -80,6 +82,7 @@ ${FILES_USAGE}
 ${ANSWER_USAGE}
 ${ENV_USAGE}
 ${EVENTS_USAGE}
+${SYNC_USAGE}
 ${RULE_USAGE}
 ${DECIDE_USAGE}
 ${FORGE_USAGE}
@@ -111,6 +114,7 @@ const COMMAND_USAGE: Record<string, string> = {
   show: SHOW_USAGE,
   forge: FORGE_USAGE,
   events: EVENTS_USAGE,
+  sync: SYNC_USAGE,
   rule: RULE_USAGE,
   decide: DECIDE_USAGE,
 };

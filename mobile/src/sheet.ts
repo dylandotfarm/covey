@@ -34,6 +34,8 @@ export function sheetCommand(target: SheetTarget, page: string, id: string): Com
     case "mode": return { type: "machine.settings", defaultPermissionMode: (id || null) as PermissionMode | null };
     case "streaming": return { type: "machine.settings", defaultStreaming: id === "on" };
     case "web": return { type: "machine.settings", webEnabled: id === "on" };
+    case "archive": return { type: "machine.settings", archiveOnMerge: id === "on" };
+    case "copies": return { type: "machine.settings", keepCopies: id === "on" };
     case "live": return { type: "machine.settings", maxLiveSessions: budgetValue(id) };
     case "idle": return { type: "machine.settings", sessionIdleMinutes: budgetValue(id) };
     // The decision model (#206): the same three choices the page maps.

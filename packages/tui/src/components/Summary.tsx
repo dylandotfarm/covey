@@ -222,6 +222,7 @@ function MachineSummary({ m, state, width, height, tick }: { m: MachineState; st
       {shown.map((p) => <ProjectLine key={p.id} m={m} p={p} width={width} showHidden={state.showHidden} />)}
       {projects.length === 0 && <Text color={T.subtle} italic>{m.conn === "connected" ? "no projects yet — press a to add one" : "nothing to show until it connects"}</Text>}
       {projects.length > shown.length && <Text color={T.faint}>  … {projects.length - shown.length} more</Text>}
+      {m.copy && m.conn !== "connected" && <Text color={T.subtle} wrap="truncate">{machineLabel(state, m.copy.key)} holds a copy of its conversations{m.copy.source.syncedAt ? `, ${relTime(m.copy.source.syncedAt)} old` : ""}</Text>}
       {m.conn === "offline" && <><Box flexGrow={1} /><Text color={T.faint} wrap="truncate">nobody is dialling this machine any more</Text></>}
     </>
   );

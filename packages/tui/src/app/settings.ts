@@ -174,6 +174,7 @@ function machinePanelOptions(app: AppCtx, ctx: MachinePanelCtx): PickOption[] {
     { id: "web", label: `Web server: ${settings.webEnabled ? "on" : "off"}`, hint: settings.webEnabled ? (info.webAddresses?.find((a) => a.reachable)?.url ?? "serving the phone client") : "serve the phone client from this machine" },
     // On unless the machine says otherwise, so an absent setting reads as on.
     { id: "archive", label: `Archive when merged: ${settings.archiveOnMerge === false ? "off" : "on"}`, hint: settings.archiveOnMerge === false ? "the merge arrives as a turn" : "no turn when a watch merges" },
+    { id: "copies", label: `Keep copies of the fleet: ${settings.keepCopies === false ? "off" : "on"}`, hint: "to read and continue when a machine is away" },
     // A fleet is the machine's own answer, so this is where it is set: every
     // client reads it off the machine and groups it the same way.
     { id: "fleet", label: `Fleet: ${machineFleet(state, machineKey)}`, hint: "which machines this one works beside" },
@@ -227,6 +228,13 @@ function onMachinePanelPick(app: AppCtx, ctx: MachinePanelCtx, id: string) {
     case "web": {
       store.setOverlay(null);
       void store.setWebServer(machineKey, !settings.webEnabled);
+      return;
+    }
+    case "copies": {
+      store.setOverlay(null);
+      const on = settings.keepCopies === false;
+      void store.setMachineDefaults(machineKey, { keepCopies: on });
+      store.notify(`${info.name} ${on ? "copies the conversations of its fleet" : "copies no conversation"}`);
       return;
     }
     case "archive": {

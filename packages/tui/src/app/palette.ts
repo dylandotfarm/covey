@@ -1,5 +1,5 @@
 import { moveChatRow, openChatRow } from "./chat.js";
-import { failedSendOf, type PickOption, type SidebarRow, fleetRowKey, machinesKey, archiveKey, projectsArchiveKey } from "../store.js";
+import { failedSendOf, type PickOption, type SidebarRow, fleetRowKey, machineLabel, machinesKey, archiveKey, projectsArchiveKey } from "../store.js";
 import { modelSourceLabel, DEFAULT_FLEET } from "@covey/client";
 import { truncate } from "../lines.js";
 import { LOD_LABEL, type PermissionMode } from "@covey/protocol";
@@ -7,7 +7,7 @@ import { themeFor } from "../theme.js";
 import { PERMISSION_CYCLE } from "./shared.js";
 import { issueUrl, webUrl } from "../links.js";
 import type { AppCtx } from "./model.js";
-import { editSend } from "./composer.js";
+import { askToContinue, editSend } from "./composer.js";
 import { modelNow, modelSubject, modelSubjectName, openModelFlow } from "./models.js";
 import { addProject, addToPool, moveThread, newThread } from "./projects.js";
 import { openRewind } from "./keys.js";
@@ -42,6 +42,8 @@ function paletteOptions(app: AppCtx, t: PaletteThread, modelRow: PickOption | nu
   const opts: PickOption[] = [];
   // A message that did not send comes before the rows of its thread.
   if (failedSendOf(state)) opts.push({ id: "retrysend", label: "Send the message that did not send again", hint: "ctrl+r" }, { id: "editsend", label: "Edit the message that did not send" });
+  const on = state.view && store.continueOn();
+  if (on) opts.push({ id: "continue", label: `Continue this conversation on ${machineLabel(state, on)}`, hint: `${machineLabel(state, state.view!.machine)} is away` });
   if (t) opts.push(...threadOptions(t, modelRow));
   if (!t && modelRow) opts.push(modelRow);
   opts.push({ id: "new", label: "New thread — in its own worktree", hint: "n" });
@@ -147,6 +149,7 @@ function runPaletteCommand(app: AppCtx, id: string, t: PaletteThread, ms: Palett
     case "shell": return void store.toggleTerminal();
     case "background": return void store.background();
     case "revert": return openRewind(app);
+    case "continue": return askToContinue(app);
     case "retrysend": { const m = store.failedSend(); if (m) store.retrySend(m.turnId); return; }
     case "editsend": { const m = store.failedSend(); if (m) editSend(app, m.turnId); return; }
     case "clearqueue": { for (const it of [...(state.view?.items.values() ?? [])]) if (it.kind === "user" && it.queued) void store.cancelQueued(it.turnId!); return; }

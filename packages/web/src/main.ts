@@ -8,10 +8,11 @@
 import { actionPrompt, chatOpenCall, chatOpenError, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, failedLine } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, chatChoosing, chatStep, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, retrySend, editSend, sendWaiting, type SendGo, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, readLayoutPrefs, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, chatChoosing, chatStep, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, retrySend, editSend, sendWaiting, type SendGo, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, readLayoutPrefs, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget, type View } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
+import { CopyDesk } from "./copies.js";
 
 const TOKEN_KEY = "covey.token";
 /** Where this device keeps its level of detail (#149). */
@@ -83,6 +84,7 @@ function dial(slot: MachineSlot, token: string | undefined) {
       // A message that waited for this machine goes now. It never reached
       // the daemon, so it cannot arrive twice.
       if (s === "connected") sendWaiting(state, slot.key, sendTurn, schedule);
+      copies.follow(slot);
     },
     shellSnapshot: (snap) => {
       applyShellSnapshot(slot, snap);
@@ -129,8 +131,10 @@ function dialMember(m: PeerMachine) {
   if (m.machineId && primary?.info?.machineId === m.machineId) return;
   let key: string;
   try { key = new URL(m.url).toString().replace(/\/$/, ""); } catch { return; }
-  if (state.machines.has(key)) return;
-  dial(addMachine(state, key, m.name, false, m.token), m.token);
+  const known = state.machines.get(key);
+  const slot = known ?? addMachine(state, key, m.name, false, m.token);
+  slot.machineId = m.machineId;
+  if (known) copies.follow(known); else dial(slot, m.token);
 }
 
 /** Put a thread on screen. The URL already names it; this is what the URL means. */
@@ -139,13 +143,19 @@ function showThread(machine: string, threadId: string) {
   if (!client) return;
   if (state.view?.machine === machine && state.view.threadId === threadId) return;
   if (state.view) void clients.get(state.view.machine)?.unwatchThread();
-  const v = openView(state, machine, threadId);
+  loadView(openView(state, machine, threadId));
+}
+
+/** Read a view from its machine, or from the copy of a machine that is away. */
+function loadView(v: View) {
+  const client = clients.get(v.machine);
   schedule();
-  client.watchThread(threadId).then((snap) => {
+  if (!client || copies.load(v)) return;
+  client.watchThread(v.threadId).then((snap) => {
     if (state.view !== v) return; // the reader moved on
     applyThreadSnapshot(v, snap);
     schedule();
-  }).catch((e: Error) => { if (state.view === v) { v.loading = false; v.error = e.message; schedule(); } });
+  }).catch((e: Error) => { if (state.view === v && !v.fromCopy) { v.loading = false; v.error = e.message; schedule(); } });
 }
 
 /** Take the thread off the screen. The URL no longer names one. */
@@ -575,6 +585,7 @@ function sheetCommand(target: SheetTarget, page: string, id: string): Command | 
     case "mode": return { type: "machine.settings", defaultPermissionMode: (id || null) as PermissionMode | null };
     case "streaming": return { type: "machine.settings", defaultStreaming: id === "on" };
     case "web": return { type: "machine.settings", webEnabled: id === "on" };
+    case "copies": return { type: "machine.settings", keepCopies: id === "on" };
     case "archive": return { type: "machine.settings", archiveOnMerge: id === "on" };
     case "live": return { type: "machine.settings", maxLiveSessions: budgetValue(id) };
     case "idle": return { type: "machine.settings", sessionIdleMinutes: budgetValue(id) };
@@ -630,7 +641,8 @@ const sendTurn: SendGo = (m, attachments) => {
 
 /** A send that failed says why once, where every other failure says it. The mark stays on the message. */
 const saySendFailed = (why: string | null) => {
-  if (why !== null && why !== "not connected") fail(new Error(failedLine(why)));
+  if (why === "not connected") void copies.offer();
+  else if (why !== null) fail(new Error(failedLine(why)));
 };
 
 function fail(e: Error) {
@@ -640,6 +652,13 @@ function fail(e: Error) {
   schedule();
   setTimeout(() => { if (p.connError === e.message) { p.connError = null; schedule(); } }, 4000);
 }
+
+/** The conversations of a machine that is away, read from another one's copy. */
+const copies = new CopyDesk(state, clients, {
+  schedule, fail, reload: loadView, send: sendTurn,
+  ask: (question) => Promise.resolve(confirm(question)),
+  open: (machine, threadId) => actions.openThread(machine, threadId),
+});
 
 const renderer = new Renderer(document.getElementById("app")!, actions, token);
 const runPanel = new RunPanel(renderer.runSlot, renderer.threadScreen, (machine) => clients.get(machine), fail);

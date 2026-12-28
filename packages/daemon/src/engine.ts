@@ -8,6 +8,7 @@ import type {
 } from "@covey/protocol";
 import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, FLEET_CHAT_LOCAL_ID, chatLevel, projectChatLocalId, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
+import type { CopySettled, CopyShell, CopySource, SyncChanges, SyncPart } from "@covey/protocol";
 import type { AdminReach, AskRelay, AskRelayAnswer, PeerMachine } from "@covey/protocol";
 import type { ClaudeInstall, ForgeLinks, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
@@ -33,7 +34,11 @@ import { threadFileTarget } from "./threadFiles.js";
 import { normaliseRemote, projectSlug, repositoryNames, publishDirectory, listRemoteBranches, remoteUrl, currentBranch, createWorktree, removeWorktree, restoreWorktree, isGitRepo, gitInfo, defaultBranchRef, baseBranchRef, remoteHasBranch, isBranchName, cleanStartBase, cleanStartNote, cloneBare, fetchBranch, trackBranch, worktreePath, captureCheckpoint, diffCheckpoints, patchBetween, deleteCheckpointRefs, restoreTree, type CleanStart } from "./git.js";
 import { materialiseAttachments, attachmentsDir, keepAttachmentFile, removeThreadFiles, reserveUploadPath, storeShownFiles, threadFilesDir, type ShownFile } from "./attachments.js";
 import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, sharedDir, defaultLiveSessionLimit, DEFAULT_SESSION_IDLE_MINUTES, SESSION_MEMORY_BYTES, fleetSetting, projectsDir, readPeers, savePeers } from "./config.js";
-import { peerFor, relayAsk } from "./peerRelay.js";
+import { peerFor, relayAsk, type RelayRpc } from "./peerRelay.js";
+import { Copies } from "./copies.js";
+import { CopySync } from "./copySync.js";
+import { atRest, continuedFrom, conversationText, copyExport, copyShell, settledNote, settleState } from "./copyContinue.js";
+import { syncChanges, syncPart } from "./syncHeads.js";
 import { generateTitle, fallbackTitle, issueTitle } from "./title.js";
 import { ChainTracker, summariseActivity } from "./activity.js";
 import { ThreadTerminal, TerminalError } from "./terminal.js";
@@ -78,6 +83,14 @@ import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectP
  * for the agent of the chat, which reads them as the command's failure.
  */
 export const UNASKED = "this command prompts the reader, and the reader has not heard of it yet. Ask the reader in this conversation first, in one or two plain sentences: which work waits, what you want to do, and \"is that ok?\". Then end your turn, and run this command in the turn their answer starts";
+
+/**
+ * A setting that is on by default. Only the refusal is written down: a machine
+ * that says nothing has it on, and `daemon.json` holds `false` alone.
+ */
+function onByDefault<K extends string>(key: K, value: boolean | null | undefined): Partial<Record<K, false | null>> {
+  return value === undefined ? {} : { [key]: value === false ? false : null } as Record<K, false | null>;
+}
 
 export class EngineError extends Error {
   constructor(public code: string, message: string) { super(message); }
@@ -145,6 +158,10 @@ export interface EngineOptions {
   port?: number;
   /** The peer list (#306). With none, the list on disk (`readPeers`). A test hands in its own. */
   peers?: () => PeerMachine[];
+  /** Where the copies of the fleet's conversations are kept. With none, this daemon keeps no copy. */
+  copiesDir?: string;
+  /** How the copies reach another machine. A test hands in its own. */
+  copyConnect?: (url: string) => Promise<RelayRpc>;
   /** How a request reaches a supervisor on another machine (#306). With none, `relayAsk` over the peer list. */
   relay?: (machineId: string, params: AskRelay) => Promise<AskRelayAnswer>;
   /** The `fetch` the decision model is asked through (#206). A test hands in a stand-in. */
@@ -353,6 +370,13 @@ export class Engine {
   private daemonAsks = new Map<string, { item: ApprovalItem; settle: (status: "allowed" | "denied" | "expired") => void }>();
   /** The shared folders of this machine: one for each project, one for the fleet, one for all of covey. */
   readonly shared: SharedFiles;
+  /** The copies of the conversations of the other machines of the fleet, or null for a daemon that keeps none. */
+  readonly copies: Copies | null;
+  private readonly copySync: CopySync | null;
+  /** The threads that went on here and whose first machine has not answered yet. Kept in memory, so a tick reads no thread rows. */
+  private unsettled = new Set<string>();
+  /** The conversations being continued now, so two clients that ask together get one thread. */
+  private continuing = new Map<string, Promise<{ threadId: string; projectId: string }>>();
   /** The extensions of this machine (#248): the directories, the scope records and the approvals. */
   readonly extensions: Extensions;
   /**
@@ -375,12 +399,21 @@ export class Engine {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
     this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name, () => this.machine.machineId, () => this.machine.settings.fleet ?? null);
     this.shared = new SharedFiles(db, opts.sharedDir ?? sharedDir(), () => this.machine.settings.fleet);
+    this.copies = opts.copiesDir ? new Copies(opts.copiesDir) : null;
+    this.copySync = this.copies && new CopySync({
+      copies: this.copies, machineId: machine.machineId, fleet: () => this.machine.settings.fleet,
+      enabled: () => this.machine.settings.keepCopies !== false, peers: () => this.peers(),
+      answered: (id, call) => this.settleContinued(id, call),
+      ...(opts.copyConnect ? { connect: opts.copyConnect } : {}), now: () => this.now(), log: (m) => opts.log?.(m),
+    });
+    this.copySync?.start();
     this.events = this.makeEventBus();
     this.sources = new SourceRunner({ db, extensions: this.extensions, now: () => this.now(), emit: (d) => this.events.emit(d), changed: () => this.publishExtensions(), log: (m) => opts.log?.(m) });
     this.panels = new PanelRunner({ db, extensions: this.extensions, now: () => this.now(), journal: (kind, limit) => this.db.listEvents({ kind, limit }), changed: () => this.publishPanels(), log: (m) => opts.log?.(m) });
     this.events.start();
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
+      if (t.continuedFrom && !t.continuedFrom.settled) this.unsettled.add(t.id);
       const queued = db.flaggedUserItems(t.id, "queued");
       if (queued.length) this.queues.set(t.id, queued.map((i) => ({ turnId: i.turnId!, text: (i as any).text, attachments: (i as any).attachments ?? [] })));
       // A message folded into a turn that no longer exists was never read. It
@@ -1350,6 +1383,8 @@ export class Engine {
   /** The machine's hidden project for one chat, made on the first call. */
   private ensureChatProject(localId = COVEY_CHAT_LOCAL_ID, title = "covey", chatOf?: string): Project {
     const held = this.db.listProjects().find((p) => p.kind === "local" && p.localId === localId);
+    // The chat went on elsewhere, and somebody opens it here again: this machine holds one from now on.
+    if (held?.movedTo) return this.putChatHolder(held, null);
     if (held) return held;
     const root = join(this.projectsDir, "local", localId);
     try {
@@ -1696,9 +1731,8 @@ export class Engine {
           ...(cmd.sessionIdleMinutes !== undefined ? { sessionIdleMinutes: clampSetting(cmd.sessionIdleMinutes, 0) } : {}),
           ...(cmd.maxLiveSessions !== undefined ? { maxLiveSessions: clampSetting(cmd.maxLiveSessions, 1) } : {}),
           ...(cmd.webEnabled !== undefined ? { webEnabled: cmd.webEnabled === true ? true : null } : {}),
-          // On is the default, so only the refusal is written down: a machine
-          // that says nothing archives, and `daemon.json` holds `false` alone.
-          ...(cmd.archiveOnMerge !== undefined ? { archiveOnMerge: cmd.archiveOnMerge === false ? false : null } : {}),
+          ...onByDefault("archiveOnMerge", cmd.archiveOnMerge),
+          ...onByDefault("keepCopies", cmd.keepCopies),
           ...(cmd.decisions !== undefined ? { decisions: cmd.decisions === null ? null : mergeDecisions(this.machine.settings.decisions, cmd.decisions) } : {}),
           // The default fleet is where a machine that names none sits, so the
           // default name and `null` write the same thing: nothing.
@@ -3770,7 +3804,8 @@ export class Engine {
     // turn answers: a turn that dies on the credentials or the usage limit is
     // sent again by `restartWork`, and that turn must carry it too.
     const stopped = t.stoppedProcesses?.length ? t.stoppedProcesses : null;
-    session.sendTurn(turnId, stopped ? `${stoppedPreface(stopped)}\n\n${text}` : text, attachments);
+    const heads = [t.continuedFrom?.preface, stopped && stoppedPreface(stopped)].filter((h): h is string => !!h);
+    session.sendTurn(turnId, [...heads, text].join("\n\n"), attachments);
     const fresh = this.db.getThread(threadId)!;
     const firstMessage = fresh.lastMessageAt === null;
     fresh.latestTurn = { turnId, state: "running", startedAt: now, completedAt: null };
@@ -5467,6 +5502,7 @@ export class Engine {
     else if (!info.isError) t.usageLimit = null;
     // A turn that answered has read the list of stopped processes.
     if (!info.isError) t.stoppedProcesses = null;
+    if (!info.isError && t.continuedFrom?.preface) t.continuedFrom = { ...t.continuedFrom, preface: null };
     this.putThreadAndEmit(t);
     // The one sentence a cover screen shows instead of the reply (#172).
     // Beside the turn, as a title and a chain's sentence are: until it
@@ -5777,6 +5813,142 @@ export class Engine {
     return { delivered: true };
   }
 
+  // ---- copies of the fleet's conversations ----------------------------------
+
+  /** `sync.changes`: what moved here since a revision, for a machine that keeps a copy. */
+  syncChanges(since: number, store?: string): SyncChanges {
+    return syncChanges(this.db.sql, this.machine.settings.fleet ?? null, since, store);
+  }
+
+  /** `sync.items` and `sync.transcript`: one part of a conversation. */
+  async syncPart(part: "items" | "transcript", q: { threadId: string; epoch?: string; cursor: number }): Promise<SyncPart> {
+    const p = await syncPart(this.db.sql, part, q);
+    if (!p) throw new EngineError("not_found", "thread not found");
+    return p;
+  }
+
+  copyStatus(): { enabled: boolean; sources: CopySource[] } {
+    return { enabled: !!this.copies && this.machine.settings.keepCopies !== false, sources: this.copies?.sources() ?? [] };
+  }
+
+  private copySource(machineId: string): { copies: Copies; source: CopySource } {
+    const source = this.copies?.sources().find((s) => s.machineId === machineId);
+    if (!this.copies || !source) throw new EngineError("no_copy", `${this.machine.name} holds no copy of that machine`);
+    return { copies: this.copies, source };
+  }
+
+  copyShell(machineId: string): CopyShell {
+    const { copies, source } = this.copySource(machineId);
+    return copyShell(copies, source, { machineId: this.machine.machineId, threads: this.db.listThreads() });
+  }
+
+  copyThread(machineId: string, threadId: string, limit = 200, beforeSeq?: number): ThreadSnapshot {
+    const { copies, source } = this.copySource(machineId);
+    const held = copies.thread(machineId, threadId);
+    if (!held?.read) throw new EngineError("not_copied", `${this.machine.name} has not copied this conversation from ${source.name} yet`);
+    return { seq: 0, thread: atRest(held.thread), ...copies.items(machineId, threadId, limit, beforeSeq), commands: null };
+  }
+
+  copyForget(machineId: string): void {
+    this.copies?.forget(machineId);
+  }
+
+  /** Go on here with a conversation of a machine that is away. */
+  continueCopy(machineId: string, threadId: string): Promise<{ threadId: string; projectId: string }> {
+    const key = `${machineId}/${threadId}`;
+    const held = this.continuing.get(key);
+    if (held) return held;
+    const run = this.continueCopyNow(machineId, threadId).finally(() => this.continuing.delete(key));
+    this.continuing.set(key, run);
+    return run;
+  }
+
+  private async continueCopyNow(machineId: string, threadId: string): Promise<{ threadId: string; projectId: string }> {
+    const mine = this.db.listThreads().find((t) => t.continuedFrom?.machineId === machineId && t.continuedFrom.threadId === threadId && !t.movedTo && !t.archivedAt);
+    if (mine) return { threadId: mine.id, projectId: mine.projectId };
+    const { copies, source } = this.copySource(machineId);
+    const held = copies.thread(machineId, threadId);
+    if (!held?.read) throw new EngineError("not_copied", `${this.machine.name} has not copied this conversation from ${source.name} yet, so it cannot go on here`);
+    const exp = copyExport(copies, source, held);
+    const level = chatLevel(held.project);
+    const landed = level ? await this.importChat(exp, level === "project" ? await this.projectOfCopiedChat(copies, machineId, held.project) : undefined) : await this.importThread(exp, {});
+    const t = this.db.getThread(landed.threadId)!;
+    // The other machine may still be at work: only the network between the two
+    // is known to be down. So what covey does by itself for this thread stays
+    // there, or two machines would merge one pull request.
+    delete t.timer; delete t.usageLimit; delete t.stoppedProcesses;
+    if (t.watch?.state === "watching") this.endWatch(t, "dropped", `${source.name} may still watch it. When ${source.name} answers again, this machine takes the watch over. To watch it from here now, run \`covey pr watch ${t.watch.number}\`.`);
+    t.archivedAt = null;
+    t.continuedFrom = continuedFrom(exp, held.thread, t, exp.transcripts.length ? null : this.writeConversation(t, exp));
+    this.unsettled.add(t.id);
+    this.putThreadAndEmit(t);
+    this.opts.log?.(`continued thread=${t.id.slice(0, 8)} from the copy of ${source.name} thread=${threadId.slice(0, 8)}`);
+    return landed;
+  }
+
+  /** The project here that a copied project chat is about, cloned when this machine does not hold it. */
+  private async projectOfCopiedChat(copies: Copies, machineId: string, chat: Project): Promise<string> {
+    const about = copies.projects(machineId).find((p) => p.id === chat.chatOf);
+    if (!about) throw new EngineError("no_project", "the copy does not hold the project of this chat");
+    const project = { ...about, remoteUrl: cleanRemote({ remoteUrl: about.remoteUrl ?? null, repositoryIdentity: about.repositoryIdentity }) };
+    return (await this.projectForImport({ project }, {})).id;
+  }
+
+  /** The words of a conversation whose transcript was not copied, as a file the agent can read. */
+  private writeConversation(t: Thread, exp: ThreadExport): string {
+    const dir = threadFilesDir(this.threadCwd(t), t.id);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "conversation.md");
+    writeFileSync(file, conversationText(t.title, exp.items));
+    return file;
+  }
+
+  /** A machine that was away answers: tell it about each conversation of its own that went on here. */
+  private async settleContinued(machineId: string, call: RelayRpc["call"]): Promise<void> {
+    for (const id of [...this.unsettled]) {
+      const from = this.db.getThread(id)?.continuedFrom;
+      if (!from || from.settled) { this.unsettled.delete(id); continue; }
+      if (from.machineId !== machineId) continue;
+      const { state } = (await call("copy.settle", { threadId: from.threadId, machineId: this.machine.machineId, newThreadId: id, seq: from.seq, running: from.running === true })) as { state: CopySettled };
+      // The row is read again: a turn may have written it during the call.
+      const t = this.db.getThread(id);
+      if (!t?.continuedFrom || state === "busy") continue;
+      const settled = state === "diverged" ? "diverged" : "moved";
+      if (settled === "moved" && from.resumeWatch && t.watch && t.watch.state === "dropped" && !t.archivedAt) t.watch = { ...t.watch, state: "watching", reason: null, endedAt: null };
+      t.continuedFrom = { ...t.continuedFrom, settled };
+      this.unsettled.delete(id);
+      this.putThreadAndEmit(t);
+      this.note(id, settled === "moved" ? "info" : "warning", settledNote(settled, from.machineName, from.threadId, t.worktreePath ? t.branch : null));
+    }
+  }
+
+  /** `copy.settle`: another machine went on with this conversation while this one was away. */
+  copySettle(p: { threadId: string; machineId: string; newThreadId: string; seq: number; running: boolean }): { state: CopySettled } {
+    const t = this.db.getThread(p.threadId);
+    const project = t && this.db.getProject(t.projectId);
+    const isChat = isChatProject(project ?? undefined);
+    const busy = !!t && (this.heldOrRunning(t) || this.sessions.get(t.id)?.busy === true);
+    const state = settleState(t, busy, p, t && !busy ? this.db.listItems(t.id, 200).items : [], isChat);
+    const who = peerFor(this.peers(), p.machineId)?.name ?? "another machine";
+    if (state === "moved") {
+      this.note(p.threadId, "info", `This conversation went on on ${who} while this machine could not be reached, and it lives there now.`);
+      this.markMoved(p.threadId, p.machineId, p.newThreadId);
+      if (isChat && project) this.putChatHolder(project, { machineId: p.machineId });
+    } else if (state === "diverged") {
+      this.note(p.threadId, "warning", `This conversation went on on ${who} too, while this machine could not be reached. Both copies stay. Read the other one with \`covey threads read ${p.newThreadId.slice(0, 8)}\`.`);
+    }
+    return { state };
+  }
+
+  /** Write down which machine holds the chat of a hidden project: this one (`null`), or another. */
+  private putChatHolder(p: Project, movedTo: Project["movedTo"]): Project {
+    const next: Project = { ...p, movedTo, updatedAt: new Date().toISOString() };
+    if (!movedTo) delete next.movedTo;
+    this.db.putProject(next);
+    this.emitShell({ kind: "project.upserted", project: next });
+    return next;
+  }
+
   // ---- move between machines ----------------------------------------------
 
   async exportThread(threadId: string): Promise<ThreadExport> {
@@ -5804,10 +5976,13 @@ export class Engine {
     };
   }
 
-  async importThread(exp: ThreadExport, opts: { projectId?: string; url?: string }): Promise<{ threadId: string; projectId: string }> {
+  /** The project an export lands in: the one named, else this machine's own of the same pool, else a new one. */
+  private async projectForImport(exp: Pick<ThreadExport, "project">, opts: { projectId?: string; url?: string }): Promise<Project> {
     let project = opts.projectId ? this.db.getProject(opts.projectId) : null;
     if (!project && exp.project.repositoryIdentity) {
-      project = this.db.listProjects().find((p) => p.repositoryIdentity === exp.project.repositoryIdentity) ?? null;
+      // The same base branch first, because the same repository on another base is another project.
+      const pool = projectPool(exp.project);
+      project = this.db.listProjects().find((p) => pool !== null && projectPool(p) === pool) ?? this.db.listProjects().find((p) => p.repositoryIdentity === exp.project.repositoryIdentity) ?? null;
     }
     // A local thread moves to the machine's own copy of that local project,
     // and covey makes the directory when there is none — the same step a
@@ -5827,6 +6002,11 @@ export class Engine {
       project = this.db.listProjects().find((p) => p.repositoryIdentity === normaliseRemote(url)) ?? null;
     }
     if (!project) throw new EngineError("no_project", "no destination project; pass projectId or url");
+    return project;
+  }
+
+  async importThread(exp: ThreadExport, opts: { projectId?: string; url?: string }): Promise<{ threadId: string; projectId: string }> {
+    const project = await this.projectForImport(exp, opts);
     const threadId = randomUUID();
     const now = new Date().toISOString();
     // The thread's own worktree, here. Its branch comes along when the source
@@ -5866,7 +6046,7 @@ export class Engine {
       where = ` The thread works in a new worktree on ${t.branch}.`;
       if (exp.thread.branch) where += ` The branch ${exp.thread.branch} is not on origin, so its commits are still on ${exp.sourceMachineName}.`;
     }
-    this.persistItem({ id: `note:${randomUUID()}`, threadId, turnId: null, seq: 0, createdAt: noteNow, updatedAt: noteNow, kind: "note", tone: "info", text: `Moved here from ${exp.sourceMachineName} (${from}).${where}` });
+    this.persistItem({ id: `note:${randomUUID()}`, threadId, turnId: null, seq: 0, createdAt: noteNow, updatedAt: noteNow, kind: "note", tone: "info", text: `${exp.fromCopy ? `Continued here from this machine's copy, because ${exp.sourceMachineName} cannot be reached.` : `Moved here from ${exp.sourceMachineName} (${from}).`}${where}` });
     if (tree.cleanStart) this.note(threadId, ...cleanStartNote(tree.cleanStart));
     if (lostSecrets.length) {
       this.note(threadId, "warning", `This thread set ${lostSecrets.join(", ")} on ${exp.sourceMachineName}. A value never leaves the machine that holds it, so press e on this thread here to set them again.`);
@@ -5895,7 +6075,7 @@ export class Engine {
     if (!level) throw new EngineError("bad_request", "this export is not a covey chat");
     if (level === "project" && !projectId) throw new EngineError("bad_request", "a project chat lands beside its project, and none was named");
     const localId = level === "covey" ? COVEY_CHAT_LOCAL_ID : level === "fleet" ? FLEET_CHAT_LOCAL_ID : projectChatLocalId(projectId!);
-    if (this.db.listProjects().some((p) => p.kind === "local" && p.localId === localId)) {
+    if (this.db.listProjects().some((p) => p.kind === "local" && p.localId === localId && !p.movedTo)) {
       throw new EngineError("has_chat", `${this.machine.name} already holds a ${level} chat${level === "project" ? " for this project" : ""}, so moving one here would make two. Nothing was changed`);
     }
     const project = level === "covey" ? this.ensureChatProject() : this.ensureScopedChat(level === "project" ? projectId : undefined);
@@ -5922,7 +6102,9 @@ export class Engine {
     for (const tr of exp.transcripts) {
       this.db.appendTranscript(threadId, t.sessionId, tr.subpath, tr.entries.map((e) => rewriteCwd(e, exp.project.workspaceRoot, project.workspaceRoot)));
     }
-    this.note(threadId, "info", `Moved here from ${exp.sourceMachineName}. This machine's ${level} chat is this conversation from now on, and its files are in ${project.workspaceRoot}.`);
+    this.note(threadId, "info", exp.fromCopy
+      ? `Continued here from this machine's copy, because ${exp.sourceMachineName} cannot be reached. This machine's ${level} chat is this conversation from now on. The files of the chat are still on ${exp.sourceMachineName}, in ${exp.project.workspaceRoot}.`
+      : `Moved here from ${exp.sourceMachineName}. This machine's ${level} chat is this conversation from now on, and its files are in ${project.workspaceRoot}.`);
     if (lostSecrets.length) this.note(threadId, "warning", `This chat set ${lostSecrets.join(", ")} on ${exp.sourceMachineName}. A value never leaves the machine that holds it, so set them again here.`);
     this.emitShell({ kind: "thread.upserted", thread: this.db.getThread(threadId)! });
     return { threadId, projectId: project.id };
@@ -5969,6 +6151,7 @@ export class Engine {
   shutdown() {
     if (this.sweepTimer) { clearInterval(this.sweepTimer); this.sweepTimer = null; }
     if (this.watchTimer) { clearInterval(this.watchTimer); this.watchTimer = null; }
+    this.copySync?.stop();
     for (const s of this.sessions.values()) s.stop();
     this.sessions.clear();
     // A shell is a process this daemon started, so it goes with the daemon.

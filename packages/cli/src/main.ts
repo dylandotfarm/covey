@@ -11,6 +11,7 @@ import { parseEnvArgs, runEnv, ENV_USAGE } from "./env.js";
 import { RULE_USAGE, parseRuleArgs, runRule } from "./rule.js";
 import { DECIDE_USAGE, parseDecideArgs, runDecide } from "./decide.js";
 import { FORGE_USAGE, parseForgeArgs, runForge } from "./forge.js";
+import { SYNC_USAGE, parseSyncArgs, runSync } from "./sync.js";
 import { EVENTS_USAGE, parseEventsArgs, runEvents } from "./events.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
 import { PEER_BUDGET_MS, parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
@@ -109,7 +110,7 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": case "files": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule": case "decide":
+    case "threads": case "files": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule": case "decide": case "sync":
       return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -137,7 +138,7 @@ async function main() {
 
 /** `covey info`: this machine's daemon, and the addresses another machine or a phone uses. */
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
-function runAgentCommand(name: "threads" | "files" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide"): Promise<never> {
+function runAgentCommand(name: "threads" | "files" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide" | "sync"): Promise<never> {
   switch (name) {
     // The other threads of this thread's project, wherever in the fleet they
     // run. This one dials the other machines itself, which is what a
@@ -168,6 +169,8 @@ function runAgentCommand(name: "threads" | "files" | "answer" | "timer" | "setup
     case "forge": return agentCommand(parseForgeArgs(argv), FORGE_USAGE, (r) => runForge(r, agentEnv()));
     // The journal of events (#251): what happened here, and what each rule did.
     case "events": return agentCommand(parseEventsArgs(argv), EVENTS_USAGE, (r) => runEvents(r, agentEnv()));
+    // The copies of the fleet's conversations that this machine keeps.
+    case "sync": return agentCommand(parseSyncArgs(argv), SYNC_USAGE, (r) => runSync(r, agentEnv()));
     // Which rules match an event, and what would run (#251, step 4). Runs nothing.
     case "rule": return agentCommand(parseRuleArgs(argv), RULE_USAGE, (r) => runRule(r, agentEnv()));
     // The decision model (#313): the daemon holds the key and asks the host.

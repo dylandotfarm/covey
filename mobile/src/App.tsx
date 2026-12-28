@@ -52,6 +52,9 @@ const theme = {
   },
 };
 
+/** Put a conversation on screen from outside a screen. */
+const goTo = (to: { machine: string; threadId: string }) => { if (navigation.isReady()) navigation.navigate("Thread", to); };
+
 export function App() {
   const untap = useRef<(() => void) | null>(null);
 
@@ -87,9 +90,8 @@ export function App() {
             in the same commit as the navigator and has no such promise.
           */
           onReady={() => {
-            untap.current ??= onNoteTap((to) => {
-              if (navigation.isReady()) navigation.navigate("Thread", to);
-            });
+            store.onOpenThread = (machine, threadId) => goTo({ machine, threadId });
+            untap.current ??= onNoteTap(goTo);
           }}
         >
           <Stack.Navigator

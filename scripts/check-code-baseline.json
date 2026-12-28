@@ -1,7 +1,7 @@
 {
   "limit": 80,
   "functions": {
-    "mobile/src/App.tsx :: App": 83,
+    "mobile/src/App.tsx :: App": 82,
     "mobile/src/components/Composer.tsx :: Composer": 360,
     "mobile/src/components/ProjectList.tsx :: ProjectList": 128,
     "mobile/src/device/DeviceSection.tsx :: DeviceSection": 81,
@@ -18,7 +18,7 @@
     "packages/cli/src/main.ts :: main": 94,
     "packages/client/src/device.test.ts :: describe(…)": 154,
     "packages/daemon/src/claude.ts :: handle": 189,
-    "packages/daemon/src/engine.ts :: apply": 684,
+    "packages/daemon/src/engine.ts :: apply": 683,
     "packages/daemon/src/integrate/news.ts :: news": 89,
     "packages/daemon/src/integrate/testHost.ts :: fakeHost": 144,
     "packages/daemon/src/main.ts :: runDaemon": 136,

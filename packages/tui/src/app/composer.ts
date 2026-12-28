@@ -3,12 +3,12 @@ import * as Ed from "../editor.js";
 import { tagSpanAt, cutTag } from "../attachments.js";
 import { stepHistory, sentMessages } from "../history.js";
 import { acceptCommand, shellCommand } from "../commands.js";
-import { runPaneSize } from "../store.js";
+import { machineLabel, runPaneSize } from "../store.js";
 import { acceptMention } from "../mentions.js";
 import type { AppCtx, AppKey } from "./model.js";
 import { handleEscape } from "./keys.js";
 import { chipTags, pasteClipboard } from "./paste.js";
-import { coveyCommand, unsentLine, UPLOADING_REASON } from "@covey/client";
+import { continueNo, continuePrompt, continueYes, coveyCommand, unsentLine, UPLOADING_REASON } from "@covey/client";
 
 export function handleComposerKey(app: AppCtx, input: string, key: AppKey) {
   const { caret, draft, setCaret } = app;
@@ -127,6 +127,22 @@ function handleQuestionKey(app: AppCtx, pending: QuestionRequest, input: string,
   }
 }
 
+/**
+ * The machine of the open conversation is away and another one holds a copy:
+ * ask whether to go on there. The message waits either way until the reader
+ * answers, so a no costs nothing.
+ */
+export function askToContinue(app: AppCtx): void {
+  const { openPick, state, store } = app;
+  const on = store.continueOn();
+  if (!on || !state.view) return;
+  const away = machineLabel(state, state.view.machine), here = machineLabel(state, on);
+  openPick(continuePrompt(away, here), [{ id: "yes", label: continueYes(here) }, { id: "no", label: continueNo(away) }], (id) => {
+    store.setOverlay(null);
+    if (id === "yes") void store.continueHere();
+  });
+}
+
 /** Handle the enter that sends the draft. Return true when the key was that enter. */
 function handleSendKey(app: AppCtx, key: AppKey): boolean {
   const { draft, setCaret, setDraft, state, store } = app;
@@ -156,7 +172,10 @@ function handleSendKey(app: AppCtx, key: AppKey): boolean {
   }
   // A message empties the composer at once and goes into the transcript,
   // marked while it goes. A failure keeps it there, with its files.
+  const waits = store.failedSend()?.state === "waiting";
   if (!store.sendMessage(text)) return true;
+  // Asked once: with a message that waits already, the reader said "wait".
+  if (!waits) askToContinue(app);
   store.setDraft(threadId, "");
   setDraft("");
   setCaret(0);

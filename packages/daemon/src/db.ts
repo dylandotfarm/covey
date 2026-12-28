@@ -25,6 +25,7 @@ import type {
 import type { ExtensionRecord } from "./extensions.js";
 import type { SourceState } from "./sources.js";
 import type { PanelStored } from "./panels.js";
+import { makeSyncHeads } from "./syncHeads.js";
 
 /**
  * SQLite persistence using Node's built-in sqlite (no native deps).
@@ -39,6 +40,7 @@ import type { PanelStored } from "./panels.js";
  *  secrets                          — a project's or a thread's environment (#126)
  *  extensions                       — the scope record and approval of each extension (#248)
  *  shared_agreed                    — what a shared folder and a peer last held in common
+ *  sync_heads / sync_store          — what moved, for a machine that keeps a copy (`syncHeads.ts`)
  *  events                           — the journal of events and what each one did (#251)
  */
 /** Take over the database that the previous name of this program wrote. The
@@ -85,6 +87,7 @@ export class Db {
     this.sql.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;");
     this.migrate();
     this.indexItems();
+    makeSyncHeads(this.sql);
     ownerOnly(dir);
   }
 

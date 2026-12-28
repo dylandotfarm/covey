@@ -18,7 +18,10 @@ import {
   type PanelPlace, type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
 import { Outbox, mergeDraft, sendableAttachments, unsentLine, uuid, withLocal, type LocalMessage } from "@covey/client";
-import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, chatAwayError, chatName, chatOfflineError, chatProjectOf, chatTarget, chatThreadOf, type ChatScope, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, chatAwayError, chatName, chatOfflineError, chatProjectOf, chatTarget, chatThreadOf, type ChatScope, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type HeldCopy, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+
+/** Beside the state, so the phone gets it from this package's one entry and Metro bundles one copy of both. */
+export { CopyDesk } from "./copies.js";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -42,6 +45,10 @@ export interface MachineSlot {
    * machines a person typed in (`SavedMachine.fleet`), the way the TUI does.
    */
   fleet?: string;
+  /** Which machine this is, as the peer list named it, for one that never answered this client. */
+  machineId?: string;
+  /** The copy of this machine that another one holds, while this one is away. */
+  copy?: HeldCopy;
   /** The update in flight on that machine, or the last one it reported. */
   update: MachineUpdate | null;
   /** The app build in flight on that machine, or the last one it reported (#185). */
@@ -67,6 +74,8 @@ export interface View {
   loading: boolean;
   error: string | null;
   commands: SlashCommandInfo[] | null;
+  /** The items came from the copy of a machine that is away, so nothing streams into them. */
+  fromCopy?: boolean;
 }
 
 /**
@@ -552,11 +561,13 @@ export function chatMachines(s: State): ChatMachine[] {
 
 /**
  * The live thread of a chat and the machine that holds it, once a connected
- * machine does; else null, and a tap asks a machine to make one.
+ * machine does, or a machine that is away and that another one holds a copy
+ * of; else null, and a tap asks a machine to make one.
  */
 export function heldChat(s: State, scope: ChatScope): { machine: string; thread: Thread } | null {
   const target = chatTarget(chatMachines(s), scope);
-  const m = target.kind === "open" ? s.machines.get(target.key) : undefined;
+  const at = target.kind === "open" || target.kind === "away" ? s.machines.get(target.key) : undefined;
+  const m = target.kind === "away" && !at?.copy ? undefined : at;
   const p = m ? chatProjectOf(m.projects.values(), scope, m.key) : undefined;
   const thread = m && p ? chatThreadOf(m.threads.values(), p.id) : null;
   return m && thread ? { machine: m.key, thread } : null;
@@ -1392,6 +1403,7 @@ export function machineSheetRows(m: MachineSlot): SheetRow[] {
   ];
   if (!m.primary) rows.push({ id: "web", label: "Web server", value: g.webEnabled ? "On" : "Off", choices: true });
   // On unless the machine says otherwise, so an absent setting reads as on.
+  rows.push({ id: "copies", label: "Keep copies of the fleet's conversations", value: g.keepCopies === false ? "Off" : "On", choices: true });
   rows.push({ id: "archive", label: "Archive when merged", value: g.archiveOnMerge === false ? "Off" : "On", choices: true });
   // The memory this machine spends on live sessions. Not a default a new thread
   // inherits, which is why `sheetNote` says something else on these two pages.
@@ -1441,6 +1453,7 @@ export function sheetChoices(s: State, sheet: SheetState): SheetChoice[] {
     case "mode": return modeChoices(g.defaultPermissionMode, true);
     case "streaming": return onOffChoices(g.defaultStreaming === true, "new threads show text as it arrives", "new threads show each reply whole");
     case "web": return onOffChoices(g.webEnabled === true, "this machine serves the phone client", "this machine serves nothing");
+    case "copies": return onOffChoices(g.keepCopies !== false, "read and continue them here when their machine is away", "this machine copies no conversation");
     case "archive": return onOffChoices(g.archiveOnMerge !== false, "a merged pull request archives its thread", "the merge arrives as a turn, and the thread stays");
     case "live": return budgetSheetChoices(liveChoices(g.maxLiveSessions, m?.info?.sessionBudget));
     case "idle": return budgetSheetChoices(idleChoices(g.sessionIdleMinutes, m?.info?.sessionBudget));

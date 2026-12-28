@@ -73,3 +73,12 @@ test("with no chat yet, the row names no thread and the reader picks between two
   assert.equal(row.thread, undefined);
   assert.deepEqual(chatTarget(chatMachines(s, row.fleet!), row.fleet!), { kind: "choose", keys: ["box", "pi"] });
 });
+
+test("a chat of a machine that is away opens when another machine holds a copy, and a chat that answers comes first", () => {
+  const box = machine("box", [CHAT], [thread("c1", "chat")], "offline");
+  assert.equal(chatRow(state(box, machine("mac", [], []))).thread, undefined, "with no copy there is nothing to open");
+  box.copy = { key: "mac", machineId: "id-box", source: { machineId: "id-box", name: "box", syncedAt: null, threads: 1, behind: 0, error: null } };
+  assert.equal(chatRow(state(box, machine("mac", [], []))).thread?.id, "c1");
+  const on = chatRow(state(box, machine("mac", [CHAT], [thread("c2", "chat")])));
+  assert.deepEqual([on.machine, on.thread?.id], ["mac", "c2"]);
+});

@@ -285,7 +285,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       // unless they ask, which is what "enter to retry" says.
       // A connected machine with nothing on it says so, and what to press:
       // its emptiness has no row of its own now that projects lead the tree.
-      const meta = m.conn === "offline" ? "offline · enter" : m.conn !== "connected" ? m.conn : behind ? "⚠ old build" : machineProjects(m).length === 0 ? "no projects · a" : (m.info?.os ?? "");
+      const meta = m.copy && m.conn !== "connected" ? "offline · copy" : m.conn === "offline" ? "offline · enter" : m.conn !== "connected" ? m.conn : behind ? "⚠ old build" : machineProjects(m).length === 0 ? "no projects · a" : (m.info?.os ?? "");
       const indent = headIndent(row.depth);
       return (
         <Box paddingLeft={indent} paddingRight={1} height={1} backgroundColor={bg}>

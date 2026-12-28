@@ -378,6 +378,12 @@ export interface MachineSettings {
    */
   archiveOnMerge?: boolean | null;
   /**
+   * Whether this machine keeps a copy of the conversations of the other
+   * machines of its fleet, so that they can be read and continued here while
+   * their machine is away. Absent or `null` is the default, which is on.
+   */
+  keepCopies?: boolean | null;
+  /**
    * The small model that makes mechanical watch decisions (#206). Absent or
    * `null` means off: a machine that sets none behaves as covey always did.
    */
@@ -804,6 +810,12 @@ export interface Project {
    * hidden local project that holds such a chat (`chatLevel`), and on no other.
    */
   chatOf?: ProjectId;
+  /**
+   * Set on the hidden project of a chat that another machine continued while
+   * this one was away. The conversation lives there now, so this machine does
+   * not count as the holder of the chat (`chatProjectOf`).
+   */
+  movedTo?: { machineId: MachineId } | null;
   /**
    * The branch the project works from. Every new thread branches from
    * `origin/<baseBranch>`, and every pull request a thread opens targets it.
@@ -1404,6 +1416,11 @@ export interface Thread {
   /** Set when the thread has been moved elsewhere; kept as a tombstone. */
   movedTo: { machineId: MachineId; threadId: ThreadId } | null;
   /**
+   * Set on a thread that this machine continued from its copy, while the
+   * machine that held the conversation was away. Absent on every other thread.
+   */
+  continuedFrom?: ContinuedFrom | null;
+  /**
    * The loop of issue #94: the issue this thread took, the pull request it
    * opened, and the watch that turns what GitHub says about it into turns.
    * All three travel with the thread, so a restart or a move keeps the link.
@@ -1460,6 +1477,30 @@ export interface Thread {
   secretKeys?: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Where a continued thread came from. The daemon that holds it tells the
+ * machine it came from as soon as that machine answers (`copy.settle`), and
+ * writes down what became of the first copy.
+ */
+export interface ContinuedFrom {
+  machineId: MachineId;
+  machineName: string;
+  threadId: ThreadId;
+  /** The highest item `seq` in the copy. A later item over there is one this thread does not have. */
+  seq: number;
+  /** A turn ran when the copy was made, so its end may be missing here. */
+  running?: boolean;
+  /**
+   * Absent until the other machine answered. `moved`: it put its own away.
+   * `diverged`: it went on with the conversation too, so both stay.
+   */
+  settled?: "moved" | "diverged";
+  /** The watch ran over there. This machine takes it over when the first copy is put away. */
+  resumeWatch?: boolean;
+  /** Said to the agent at the head of its turns until one answers, then `null`. */
+  preface?: string | null;
 }
 
 /**
@@ -3343,6 +3384,8 @@ export type Command =
       webEnabled?: boolean | null;
       /** Archive a thread when its pull request merges; `false` turns it off. */
       archiveOnMerge?: boolean | null;
+      /** Keep a copy of the conversations of the other machines of the fleet; `false` turns it off. */
+      keepCopies?: boolean | null;
       /** The decision model (#206). The fields given are changed, the others stay; `null` clears all. */
       decisions?: DecisionPatch | null;
       /** Which fleet this machine belongs to; `null` or the default name puts it back in the default fleet. */
@@ -3689,9 +3732,70 @@ export interface ThreadExport {
   };
   thread: Thread;
   items: TimelineItem[];
+  /** Set when the export is a machine's copy of a conversation whose own machine is away. */
+  fromCopy?: true;
   /** SDK transcript, keyed by subpath ("" = main, else subagent id). */
   transcripts: { subpath: string; entries: Record<string, unknown>[] }[];
 }
+
+// ---------------------------------------------------------------------------
+// Copies of the conversations of other machines
+// ---------------------------------------------------------------------------
+
+/** What changed on a machine since a revision, for a machine that keeps a copy. */
+export interface SyncChanges {
+  /** Names the database. Another value means every revision before it says nothing. */
+  store: string;
+  /** The fleet that machine is in now. A machine of another fleet keeps no copy. */
+  fleet: string | null;
+  /** Ask with this value the next time. */
+  rev: number;
+  /** `thread` is null when the thread was deleted. */
+  threads: { id: ThreadId; rev: number; thread: Thread | null }[];
+  projects: { id: ProjectId; project: Project | null }[];
+}
+
+/**
+ * One part of a conversation: its items, or the lines of its transcript.
+ * `epoch` moves whenever a row is taken away (a revert, a `/clear`). When it is
+ * not the one the caller holds, the answer starts from the first row and the
+ * caller must drop what it has.
+ */
+export interface SyncPart {
+  epoch: string;
+  /** The part starts at the first row, so it replaces what the caller has. */
+  fromStart: boolean;
+  /** Ask with this cursor for the next part. */
+  cursor: number;
+  more: boolean;
+  count: number;
+  /** A gzipped JSON array of the rows, as base64. Empty when `count` is 0. */
+  data: string;
+}
+
+/** One machine whose conversations this machine keeps a copy of. */
+export interface CopySource {
+  machineId: MachineId;
+  name: string;
+  /** When this machine last read everything that was new, or null before the first time. */
+  syncedAt: string | null;
+  /** The conversations in the copy. */
+  threads: number;
+  /** The conversations with something still to read. */
+  behind: number;
+  /** Why the last try failed, or null when it worked. */
+  error: string | null;
+}
+
+/** The projects and threads of a machine that is away, from a copy. */
+export interface CopyShell {
+  source: CopySource;
+  projects: Project[];
+  threads: Thread[];
+}
+
+/** What became of the first copy of a conversation that another machine continued. */
+export type CopySettled = "moved" | "diverged" | "busy" | "gone";
 
 // ---------------------------------------------------------------------------
 // RPC framing
@@ -3826,6 +3930,25 @@ export interface RpcMethods {
     params: { export: ThreadExport; projectId?: ProjectId; url?: string };
     result: { threadId: ThreadId; projectId: ProjectId };
   };
+  /**
+   * The reads another machine keeps its copy with. They write nothing, and the
+   * socket is their gate, as for `thread.snapshot`.
+   */
+  "sync.changes": { params: { since: number; store?: string }; result: SyncChanges };
+  "sync.items": { params: { threadId: ThreadId; epoch?: string; cursor: number }; result: SyncPart };
+  "sync.transcript": { params: { threadId: ThreadId; epoch?: string; cursor: number }; result: SyncPart };
+  /** The machines this machine keeps a copy of, and how fresh each copy is. */
+  "copy.status": { params: Record<string, never>; result: { enabled: boolean; sources: CopySource[] } };
+  /** What a client paints for a machine that is away. */
+  "copy.shell": { params: { machineId: MachineId }; result: CopyShell };
+  /** `thread.snapshot`, read from the copy. */
+  "copy.thread": { params: { machineId: MachineId; threadId: ThreadId; limit?: number; beforeSeq?: number }; result: ThreadSnapshot };
+  /** Go on with a conversation here, from the copy. A second call answers the thread the first one made. */
+  "copy.continue": { params: { machineId: MachineId; threadId: ThreadId }; result: { threadId: ThreadId; projectId: ProjectId } };
+  /** Drop the copy of a machine. The next sync makes it again while the machine is in the fleet. */
+  "copy.forget": { params: { machineId: MachineId }; result: null };
+  /** From a daemon to the machine it continued a conversation of: put yours away, unless it went on too. */
+  "copy.settle": { params: { threadId: ThreadId; machineId: MachineId; newThreadId: ThreadId; seq: number; running: boolean }; result: { state: CopySettled } };
   "thread.markMoved": {
     params: { threadId: ThreadId; machineId: MachineId; newThreadId: ThreadId };
     result: null;
