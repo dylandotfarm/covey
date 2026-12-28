@@ -21,6 +21,7 @@ import { THREADS_USAGE } from "./threads.js";
 import { FILES_USAGE } from "./files.js";
 import { TIMER_USAGE } from "./timer.js";
 import { ANSWER_USAGE } from "./answer.js";
+import { CHECK_IN_USAGE } from "./checkIn.js";
 import { SETUP_USAGE } from "./setup.js";
 import { ADMIN_USAGE } from "./admin.js";
 import { SYNC_USAGE } from "./sync.js";
@@ -80,6 +81,7 @@ ${TIMER_USAGE}
 ${THREADS_USAGE}
 ${FILES_USAGE}
 ${ANSWER_USAGE}
+${CHECK_IN_USAGE}
 ${ENV_USAGE}
 ${EVENTS_USAGE}
 ${SYNC_USAGE}
@@ -109,6 +111,7 @@ const COMMAND_USAGE: Record<string, string> = {
   threads: THREADS_USAGE,
   files: FILES_USAGE,
   answer: ANSWER_USAGE,
+  "check-in": CHECK_IN_USAGE,
   timer: TIMER_USAGE,
   admin: ADMIN_USAGE,
   show: SHOW_USAGE,

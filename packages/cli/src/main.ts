@@ -17,6 +17,7 @@ import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
 import { PEER_BUDGET_MS, parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
 import { parseTimerArgs, runTimer, TIMER_USAGE } from "./timer.js";
 import { FILES_USAGE, parseFilesArgs, runFiles } from "./files.js";
+import { CHECK_IN_USAGE, parseCheckInArgs, runCheckIn } from "./checkIn.js";
 import { ANSWER_USAGE, parseAnswerArgs, runAnswer } from "./answer.js";
 import { parseSetupArgs, runSetup, SETUP_USAGE } from "./setup.js";
 import { parseAdminArgs, runAdmin, ADMIN_USAGE } from "./admin.js";
@@ -110,7 +111,7 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": case "files": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule": case "decide": case "sync":
+    case "threads": case "files": case "answer": case "check-in": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule": case "decide": case "sync":
       return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -138,7 +139,7 @@ async function main() {
 
 /** `covey info`: this machine's daemon, and the addresses another machine or a phone uses. */
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
-function runAgentCommand(name: "threads" | "files" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide" | "sync"): Promise<never> {
+function runAgentCommand(name: "threads" | "files" | "answer" | "check-in" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide" | "sync"): Promise<never> {
   switch (name) {
     // The other threads of this thread's project, wherever in the fleet they
     // run. This one dials the other machines itself, which is what a
@@ -152,6 +153,8 @@ function runAgentCommand(name: "threads" | "files" | "answer" | "timer" | "setup
     // The supervisor answers a thread it spawned (#54). The daemon checks
     // that this thread is the one that spawned the asker.
     case "answer": return agentCommand(parseAnswerArgs(argv), ANSWER_USAGE, (r) => runAnswer(r, agentEnv()));
+    // How often that supervisor hears of the threads it spawned.
+    case "check-in": return agentCommand(parseCheckInArgs(argv), CHECK_IN_USAGE, (r) => runCheckIn(r, agentEnv()));
     case "timer": return agentCommand(parseTimerArgs(argv), TIMER_USAGE, (r) => runTimer(r, agentEnv()));
     // This machine's setup checklist (#252). The covey chat reads it to set
     // the machine up with the reader; it reads and changes nothing.

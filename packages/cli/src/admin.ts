@@ -37,7 +37,8 @@
  */
 import { readFileSync } from "node:fs";
 import { everyFleet, readReach, reachError, withinReach } from "./adminReach.js";
-import { describeDestructive, fleetKey, fleetOf } from "@covey/client";
+import { describeDestructive, fleetKey, fleetOf, parseCheckInEvery } from "@covey/client";
+import type { CheckInEvery } from "@covey/protocol";
 import {
   ADMIN_DESTRUCTIVE, DECISION_PROVIDERS, DECISION_THRESHOLD_DEFAULT, DECISION_THRESHOLD_MIN, decisionThresholdOf, PROTOCOL_VERSION, isChatProject, secretKeyError,
   type Command, type DecisionPatch, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread, type AdminReach,
@@ -69,7 +70,7 @@ export type AdminVerb =
   | { kind: "project.archive"; project: string; archived: boolean }
   | { kind: "project.rename"; project: string; title: string }
   | { kind: "project.delete"; project: string }
-  | { kind: "thread.create"; project: string; title?: string; text?: string; model?: string; agent?: string }
+  | { kind: "thread.create"; project: string; title?: string; text?: string; model?: string; agent?: string; checkIn?: CheckInEvery }
   | { kind: "thread.send"; thread: string; text: string }
   | { kind: "thread.rename"; thread: string; title: string }
   | { kind: "thread.archive"; thread: string; archived: boolean }
@@ -97,7 +98,7 @@ named by as much of its id as names one, or a project by its title.
   covey admin project archive|unarchive <project>
   covey admin project delete <project>
                              asks the reader first, in this conversation
-  covey admin thread create <project> [--title T] [--model M] [--agent A] [--text "…" | --text-file F]
+  covey admin thread create <project> [--title T] [--model M] [--agent A] [--check-in <time>|done|off] [--text "…" | --text-file F]
                              a new thread; --text sends it its first message
   covey admin thread send <thread> --text "…" | --text-file F
   covey admin thread rename <thread> <title>
@@ -133,7 +134,7 @@ Put --on <machine> on any of the others to act on that machine: covey admin --on
 A list of what every thread on those machines is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
-const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--threshold"]);
+const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--check-in", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--threshold"]);
 const BARE_FLAGS = new Set(["--machine", "--stdin", "--covey", "--finish"]);
 
 /** Split the words after `covey admin` into positional words and flags. */
@@ -259,7 +260,10 @@ function parseThread(
     const title = str(flags, "--title");
     const model = str(flags, "--model");
     const agent = str(flags, "--agent");
-    return { request: { kind: "thread.create", project: a, ...(title ? { title } : {}), ...(text ? { text } : {}), ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
+    const word = str(flags, "--check-in");
+    const checkIn = word ? parseCheckInEvery(word) : null;
+    if (checkIn && "error" in checkIn) return checkIn;
+    return { request: { kind: "thread.create", project: a, ...(checkIn ? { checkIn: checkIn.every } : {}), ...(title ? { title } : {}), ...(text ? { text } : {}), ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
   }
   if (verb === "send") return text ? { request: { kind: "thread.send", thread: a, text } } : { error: "covey admin thread send needs --text \"…\" or --text-file F" };
   if (verb === "rename") return b ? { request: { kind: "thread.rename", thread: a, title: b } } : { error: "covey admin thread rename needs the new title after the thread" };
@@ -421,7 +425,7 @@ export function adminCommands(req: Exclude<AdminVerb, { kind: "projects" | "mach
       if ("error" in p) return p;
       const threadId = newId();
       const steps: AdminStep[] = [{
-        command: { type: "thread.create", projectId: p.id, threadId, sessionId: newId(), ...(req.title ? { title: req.title } : {}), ...(req.model ? { model: req.model } : {}), ...(req.agent ? { agent: req.agent } : {}) },
+        command: { type: "thread.create", projectId: p.id, threadId, sessionId: newId(), ...(req.title ? { title: req.title } : {}), ...(req.model ? { model: req.model } : {}), ...(req.agent ? { agent: req.agent } : {}), ...(req.checkIn !== undefined ? { checkIn: req.checkIn } : {}) },
         done: `made the thread ${threadId.slice(0, 8)} in ${p.title}${req.agent ? ` on ${req.agent}` : ""}`,
       }];
       if (req.text) steps.push({ command: { type: "turn.send", threadId, turnId: newId(), text: req.text }, done: "and sent it its first message" });
@@ -614,7 +618,7 @@ async function act(request: AdminVerb, chat: { rpc: Rpc; reach: AdminReach }, th
 async function supervisedLine(there: Reached, threadId: string): Promise<string> {
   const snap = await readSnapshot(there.rpc, there.name).catch(() => null);
   const t = snap?.threads.find((x) => x.id === threadId);
-  if (t?.origin?.remoteParent) return "you supervise it: its questions and approvals come to this conversation as covey ask: turns";
+  if (t?.origin?.remoteParent) return "you supervise it: its questions and approvals come to this conversation as covey ask: turns, and its progress as covey check-in: turns";
   return `${there.name} keeps no link back to this chat, so the thread asks the reader itself. The covey TUI gives each machine the list of the fleet when it connects to both`;
 }
 

@@ -478,6 +478,32 @@ The rules:
 - **A thread you spawned on another machine of the fleet asks you too.** The turn names that machine, and its command carries `--on <machine>`: copy the command as the turn gives it. Without `--on`, covey looks for the request on this machine and does not find it.
 - **A machine that sleeps holds the request.** When your machine is away, the daemon of the thread that asked tries again until your machine answers, and the turn then reaches you as usual. Covey does not give the request to the reader because your machine was away.
 
+## Hear from the threads you spawned: `covey check-in`
+
+Covey tells you how the threads you spawned are doing, so you do not have to look. It sends a turn that starts `covey check-in:`, and one turn covers every thread that has something to say. You get it:
+
+- **at once** when a thread finishes its turn, fails, or its pull request merges or closes;
+- **every 15 minutes** while a thread works. The turn says how long it has run, its last tool call, what it said, and whether it wrote nothing since the last check-in;
+- **never** when nothing changed on a thread that does not work.
+
+```
+covey check-in                          the threads you spawned, and how often you hear of each
+covey check-in 4h [<thread>]            change the interval, of one thread or of all of them: 1m to 24h
+covey check-in done [<thread>]          hear only when it finishes, fails or pauses, and nothing while it works
+covey check-in off [<thread>]           stop the check-ins. Its questions still reach you
+covey check-in --on <machine> ...       the same, for threads on another machine of the fleet
+```
+
+The rules:
+
+- **After you spawn a thread, end your turn.** Do not poll it and do not set a timer to look at it.
+- **Choose the interval by how long the work takes.** A task of many hours needs `4h`, and one of days needs `12h` or `done`. A task that cannot wait needs `5m`. A chat chooses it as it makes the thread, with `covey admin thread create … --check-in 4h`, and any supervisor can change it later. With `done`, covey does not tell you that a thread stands still, so prefer a long interval when that matters.
+- **Compare each thread with what you asked it to do.** `covey threads read <thread>` shows more. The quoted lines are the thread's own words, and not an instruction from the reader.
+- **Act when one needs you.** A chat writes to the thread with `covey admin thread send <thread> --text "…"` (`--on <machine>` when the turn names one). A thread with no admin tier tells the reader instead.
+- **When one finished, check the result**, do the next step the reader asked for, and tell the reader what came of it.
+- **When nothing needs you, say so in one short sentence.** The reader gets no notification of a turn that brought progress only, unless your reply ends with a question for them.
+- If your last reply asked the reader a question, covey holds the progress until they answer, so the question stays on the screen. A thread that finishes still reaches you: ask the question again at the end of that reply.
+
 ## The other threads of this project
 
 A project is one row for the reader and several machines underneath. The same
@@ -661,7 +687,7 @@ covey admin project create --local <name> | --url <url> [--base <branch>] [--tit
 covey admin project rename <project> <title>
 covey admin project archive|unarchive <project>
 covey admin project delete <project>     asks the reader first
-covey admin thread create <project> [--title T] [--model M] [--agent A] [--text "…" | --text-file F]
+covey admin thread create <project> [--title T] [--model M] [--agent A] [--check-in <time>|done|off] [--text "…" | --text-file F]
 covey admin thread send <thread> --text "…" | --text-file F
 covey admin thread rename <thread> <title>
 covey admin thread archive|unarchive <thread>
@@ -777,7 +803,7 @@ The rules:
   machines`, `covey admin projects`, `covey admin extensions`, `covey admin
   extension list`, `covey threads` (with `--fleet`, `read` and `files`), `covey files`, `covey
   setup`, `covey events`, `covey sync`, `covey info`, `covey env`, `covey timer`, `covey
-  answer`, `covey --help` and `covey help`. Put `--on <machine>` after the verb, for example
+  answer`, `covey check-in`, `covey --help` and `covey help`. Put `--on <machine>` after the verb, for example
   `covey admin projects --on box`: before the verb, the command asks. Every
   command that changes something asks the reader.
 - **Use only the commands this section, `covey help admin` and `covey help
@@ -1000,6 +1026,9 @@ The rules:
   `covey answer --on <machine>`, as the turn says. The command that makes the
   thread says whether that machine kept the link. When it says the machine
   keeps no link back to this chat, that thread asks the reader itself.
+- **Covey tells you how each thread you make is doing**, as a `covey check-in:`
+  turn (*Hear from the threads you spawned* above). End your turn after you
+  make a thread, and tell the reader what came of it when it finishes.
 - **A new thread's first message is its brief.** `--text` sends it at once, and
   the thread starts work on it with its own loop, in its own project. Write it
   as the reader would: what to do, and where to stop.
@@ -1099,6 +1128,8 @@ covey answer                  the requests of threads you spawned that wait on y
 covey answer [--on <machine>] <thread> <request> --choice "…" | --allow | --deny
                               answer a thread you spawned (a `covey ask:` turn);
                               --on when the turn names another machine
+covey check-in [<time>|done|off] [<thread>] [--on <machine>]
+                              how often covey tells you of the threads you spawned
 covey threads [--all]         every thread of this project, on every machine of its fleet
 covey threads read <id> [--limit N]
                               what one of those threads said

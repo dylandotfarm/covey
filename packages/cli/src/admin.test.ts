@@ -48,6 +48,8 @@ test("each spelling sends the ordinary command it stands for", () => {
     { type: "thread.create", projectId: "9f1e2d3c-notes", threadId: "id-1", sessionId: "id-2", title: "Groceries" },
     { type: "turn.send", threadId: "id-1", turnId: "id-3", text: "buy-milk" },
   ]);
+  assert.equal((commands("admin thread create Notes --check-in 4h")[0] as { checkIn?: unknown }).checkIn, 4 * 3_600_000);
+  assert.equal((commands("admin thread create Notes --check-in off")[0] as { checkIn?: unknown }).checkIn, null);
   n = 10;
   assert.deepEqual(commands("admin thread create Notes --agent opencode --model openrouter/qwen/qwen3-coder"), [
     { type: "thread.create", projectId: "9f1e2d3c-notes", threadId: "id-11", sessionId: "id-12", model: "openrouter/qwen/qwen3-coder", agent: "opencode" },

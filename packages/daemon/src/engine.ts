@@ -9,7 +9,7 @@ import type {
 import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, FLEET_CHAT_LOCAL_ID, chatLevel, projectChatLocalId, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
 import type { CopySettleAnswer, CopyShell, CopySource, SyncChanges, SyncPart } from "@covey/protocol";
-import type { AdminReach, AskRelay, AskRelayAnswer, PeerMachine } from "@covey/protocol";
+import type { AdminReach, AskRelay, AskRelayAnswer, CheckInRelay, LatestTurn, PeerMachine } from "@covey/protocol";
 import type { ClaudeInstall, ForgeLinks, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
@@ -34,7 +34,9 @@ import { threadFileTarget } from "./threadFiles.js";
 import { normaliseRemote, projectSlug, repositoryNames, publishDirectory, listRemoteBranches, remoteUrl, currentBranch, createWorktree, removeWorktree, restoreWorktree, isGitRepo, gitInfo, defaultBranchRef, baseBranchRef, remoteHasBranch, isBranchName, cleanStartBase, cleanStartNote, cloneBare, fetchBranch, trackBranch, worktreePath, captureCheckpoint, diffCheckpoints, patchBetween, deleteCheckpointRefs, restoreTree, type CleanStart } from "./git.js";
 import { materialiseAttachments, attachmentsDir, keepAttachmentFile, removeThreadFiles, reserveUploadPath, storeShownFiles, threadFilesDir, type ShownFile } from "./attachments.js";
 import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, sharedDir, defaultLiveSessionLimit, DEFAULT_SESSION_IDLE_MINUTES, SESSION_MEMORY_BYTES, fleetSetting, projectsDir, readPeers, savePeers } from "./config.js";
-import { peerFor, relayAsk, type RelayRpc } from "./peerRelay.js";
+import { newCheckIn, asksReader } from "./checkIn.js";
+import { CheckIns } from "./checkInRun.js";
+import { peerFor, relayAsk, relayCheckIn, type RelayRpc } from "./peerRelay.js";
 import { Copies } from "./copies.js";
 import { CopySync } from "./copySync.js";
 import { atRest, continuedFrom, conversationText, copyExport, copyShell, settledNote, settleState, wentOn, withFreeIds, type ThreadsOf } from "./copyContinue.js";
@@ -76,7 +78,7 @@ import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
 import { askTurnText, escalatedNote, escalatedTurnText, goneReason, reminderTurnText, routeNeedsReminder, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
-import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
+import { SETUP_TURN, checkInEveryError, claudeReady, isCheckInEvery, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
 /**
  * Why a covey admin command may not prompt the reader yet (#331). The words are
@@ -164,6 +166,8 @@ export interface EngineOptions {
   copyConnect?: (url: string) => Promise<RelayRpc>;
   /** How a request reaches a supervisor on another machine (#306). With none, `relayAsk` over the peer list. */
   relay?: (machineId: string, params: AskRelay) => Promise<AskRelayAnswer>;
+  /** The same for a check-in. With none, `relayCheckIn` over the peer list. */
+  relayCheckIn?: (machineId: string, params: CheckInRelay) => Promise<AskRelayAnswer>;
   /** The `fetch` the decision model is asked through (#206). A test hands in a stand-in. */
   decisionFetch?: typeof fetch;
   /** The agent that does the work (#246). With none, the engine builds the
@@ -260,6 +264,10 @@ export class Engine {
    * queue, as behind a turn, and goes when the command ends.
    */
   private holds = new Set<string>();
+  /** Who started a turn that has not begun yet (`LatestTurn.by`), by turn id. */
+  private turnBy = new Map<string, NonNullable<LatestTurn["by"]>>();
+  /** Tells each supervisor how the threads it spawned are doing (`checkInRun.ts`). */
+  private readonly checkIns: CheckIns;
   /** The last note each `handles` rule wrote in each thread, so a held event that comes back each poll writes it once. */
   private handledNotes = new Map<string, string>();
   private shellListeners = new Set<ShellListener>();
@@ -411,6 +419,7 @@ export class Engine {
     this.events = this.makeEventBus();
     this.sources = new SourceRunner({ db, extensions: this.extensions, now: () => this.now(), emit: (d) => this.events.emit(d), changed: () => this.publishExtensions(), log: (m) => opts.log?.(m) });
     this.panels = new PanelRunner({ db, extensions: this.extensions, now: () => this.now(), journal: (kind, limit) => this.db.listEvents({ kind, limit }), changed: () => this.publishPanels(), log: (m) => opts.log?.(m) });
+    this.checkIns = this.makeCheckIns();
     this.events.start();
     // Anything that was running when we last exited is now idle.
     for (const t of db.listThreads()) {
@@ -435,7 +444,7 @@ export class Engine {
     // and with no timer of its own: it is a row to read, a timer is a minute
     // at its shortest, and a second interval would wake a sleeping daemon
     // every few seconds to find nothing.
-    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireRoutes(); void this.fireLimits(); void this.fireSources(); void this.firePanels(); }, WATCH_TICK_MS);
+    this.watchTimer = setInterval(() => { void this.pollWatches(); void this.fireTimers(); void this.fireRoutes(); void this.fireCheckIns(); void this.fireLimits(); void this.fireSources(); void this.firePanels(); }, WATCH_TICK_MS);
     this.watchTimer.unref?.();
     // What the two session limits resolve to here. A client reads `null` as
     // "the default" and cannot name it: the live ceiling comes from this
@@ -515,7 +524,11 @@ export class Engine {
     const actions = builtinActions({
       note: (id, tone, text) => this.note(id, tone, text),
       archiveWhenIdle: (id) => this.archiveWhenIdle(id),
-      sendTurn: async (id, text) => { await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: id, turnId: randomUUID(), text, system: true }); },
+      sendTurn: async (id, text, by) => {
+        const turnId = randomUUID();
+        if (by) this.turnBy.set(turnId, by);
+        await this.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: id, turnId, text, system: true });
+      },
     });
     return new EventBus<Shared | undefined>({
       db: this.db,
@@ -1029,7 +1042,8 @@ export class Engine {
    * not be made: an issue another thread holds, or an agent this daemon
    * cannot start.
    */
-  private assertCreatable(projectId: string, cmd: { threadId: string; issue?: number; agent?: string }): void {
+  private assertCreatable(projectId: string, cmd: { threadId: string; issue?: number; agent?: string; checkIn?: unknown }): void {
+    if (cmd.checkIn !== undefined && !isCheckInEvery(cmd.checkIn)) throw new EngineError("bad_interval", checkInEveryError(typeof cmd.checkIn === "number" ? timerLabel(cmd.checkIn) : String(cmd.checkIn)));
     if (cmd.issue !== undefined) this.assertIssueFree(projectId, cmd.issue, cmd.threadId);
     if (cmd.agent !== undefined && !this.opts.agentBackend && !acpAgent(cmd.agent)) throw new EngineError("unsupported", `this machine knows no agent named ${cmd.agent}`);
   }
@@ -1936,6 +1950,7 @@ export class Engine {
         const t: Thread = {
           id: cmd.threadId, projectId: p.id, title: cmd.title ?? "New thread", ...createdTitle(cmd.title), ...providerOf(cmd.agent),
           ...(origin ? { origin } : {}),
+          ...(origin?.parentThreadId || origin?.remoteParent ? { checkIn: newCheckIn(this.now(), cmd.checkIn) } : {}),
           // The thread's own choice and nothing else: the project's and the
           // machine's are read when the session starts (`modelFor`), so a
           // default changed later still reaches this thread.
@@ -1989,47 +2004,8 @@ export class Engine {
         this.startWatch(t, facts.number, { maxRounds: cmd.maxRounds, merge: cmd.merge, mergeMethod: cmd.mergeMethod });
         return this.putThreadAndEmit(t);
       }
-      case "thread.timer": {
-        const t = this.db.getThread(cmd.threadId);
-        if (!t) throw new EngineError("not_found", "thread not found");
-        if (t.movedTo) throw new EngineError("moved", "thread has been moved to another machine");
-        if (cmd.ms === null) {
-          if (!t.timer) throw new EngineError("no_timer", "this thread has no timer to clear");
-          t.timer = null;
-          this.note(t.id, "info", timerNote(null));
-          return this.putThreadAndEmit(t);
-        }
-        // "I am done here" is what archiving says, and a timer would answer it
-        // with a turn. Refused by name rather than quietly un-archiving the
-        // thread: a row the reader put away must not come back on its own.
-        if (t.archivedAt) throw new EngineError("archived", "this thread is archived, so a timer would wake a thread the reader put away. Write to the thread first");
-        const ms = Math.round(cmd.ms);
-        // The bounds are checked here and not only in the CLI. A client is not
-        // to be trusted with them, and a timer quietly clamped is a timer the
-        // agent waits the wrong length for with nothing on screen to say so.
-        if (!Number.isFinite(ms) || ms < TIMER_MIN_MS || ms > TIMER_MAX_MS) {
-          // The number is quoted back as a length only when it is one: a
-          // client that sent nonsense is told what it sent, not `NaNs`.
-          const asked = Number.isFinite(ms) ? timerLabel(ms) : String(cmd.ms);
-          throw new EngineError("bad_timer", `a timer runs between ${timerLabel(TIMER_MIN_MS)} and ${timerLabel(TIMER_MAX_MS)}; ${asked} is outside that`);
-        }
-        const at = this.now();
-        // One timer per thread: a second set replaces the first and carries the
-        // chain on, because a thread waiting on two things is waiting on the
-        // later of them and there is nothing a reader could read in a list.
-        const timer: ThreadTimer = {
-          note: timerNoteText(cmd.note),
-          lengthMs: ms,
-          setAt: new Date(at).toISOString(),
-          dueAt: new Date(at + ms).toISOString(),
-          firedAt: null,
-          round: (t.timer?.round ?? 0) + 1,
-        };
-        t.timer = timer;
-        this.note(t.id, "info", timerNote(timer));
-        this.opts.log?.(`timer set thread=${t.id.slice(0, 8)} in=${timerLabel(ms)} round=${timer.round}`);
-        return this.putThreadAndEmit(t);
-      }
+      case "thread.timer": return this.setTimer(cmd);
+      case "thread.checkIn": return this.setCheckIn(cmd, caller);
       case "thread.setMerge": {
         const t = this.db.getThread(cmd.threadId);
         if (!t) throw new EngineError("not_found", "thread not found");
@@ -2185,6 +2161,7 @@ export class Engine {
         // it away. A turn covey raised itself says nothing about that.
         if (!cmd.system) this.archivePending.delete(t.id);
         const running = t.latestTurn?.state === "running" || this.holds.has(t.id);
+        if (t.checkIn && !cmd.system && !caller && isUserClient(client)) this.turnBy.set(cmd.turnId, "reader");
         // Write any inline bytes to disk and strip them, so the persisted item
         // (and every snapshot that replays it) stays small.
         let attachments: Attachment[];
@@ -2213,7 +2190,7 @@ export class Engine {
         this.persistItem(userItem);
         if (fold) {
           live!.foldIntoTurn(cmd.text, attachments);
-          return this.mutateThread(t.id, (x) => { x.lastMessageAt = now; });
+          return this.foldedInto(t.id, cmd.turnId, now);
         }
         if (running) {
           const q = this.queues.get(t.id) ?? [];
@@ -2386,6 +2363,79 @@ export class Engine {
       // would ack a command that never ran.
       default: throw new EngineError("unknown_command", `this daemon does not know the command ${(cmd as { type: string }).type}`);
     }
+  }
+
+  /**
+   * A message went into the running turn, so the turn also answers that
+   * message. Its end is then news again (`LatestTurn.by`), except when the
+   * reader wrote into a turn that was the reader's already.
+   */
+  private foldedInto(threadId: string, messageId: string, now: string): number {
+    const by = this.turnBy.get(messageId);
+    this.turnBy.delete(messageId);
+    return this.mutateThread(threadId, (x) => {
+      x.lastMessageAt = now;
+      if (x.latestTurn?.by && x.latestTurn.by !== by) delete x.latestTurn.by;
+    });
+  }
+
+  /** `thread.timer`: set the timer of a thread, or clear it. */
+  private setTimer(cmd: Extract<Command, { type: "thread.timer" }>): number {
+    const t = this.db.getThread(cmd.threadId);
+    if (!t) throw new EngineError("not_found", "thread not found");
+    if (t.movedTo) throw new EngineError("moved", "thread has been moved to another machine");
+    if (cmd.ms === null) {
+      if (!t.timer) throw new EngineError("no_timer", "this thread has no timer to clear");
+      t.timer = null;
+      this.note(t.id, "info", timerNote(null));
+      return this.putThreadAndEmit(t);
+    }
+    // "I am done here" is what archiving says, and a timer would answer it
+    // with a turn. Refused by name rather than quietly un-archiving the
+    // thread: a row the reader put away must not come back on its own.
+    if (t.archivedAt) throw new EngineError("archived", "this thread is archived, so a timer would wake a thread the reader put away. Write to the thread first");
+    const ms = Math.round(cmd.ms);
+    // The bounds are checked here and not only in the CLI. A client is not
+    // to be trusted with them, and a timer quietly clamped is a timer the
+    // agent waits the wrong length for with nothing on screen to say so.
+    if (!Number.isFinite(ms) || ms < TIMER_MIN_MS || ms > TIMER_MAX_MS) {
+      // The number is quoted back as a length only when it is one: a
+      // client that sent nonsense is told what it sent, not `NaNs`.
+      const asked = Number.isFinite(ms) ? timerLabel(ms) : String(cmd.ms);
+      throw new EngineError("bad_timer", `a timer runs between ${timerLabel(TIMER_MIN_MS)} and ${timerLabel(TIMER_MAX_MS)}; ${asked} is outside that`);
+    }
+    const at = this.now();
+    // One timer per thread: a second set replaces the first and carries the
+    // chain on, because a thread waiting on two things is waiting on the
+    // later of them and there is nothing a reader could read in a list.
+    const timer: ThreadTimer = {
+      note: timerNoteText(cmd.note),
+      lengthMs: ms,
+      setAt: new Date(at).toISOString(),
+      dueAt: new Date(at + ms).toISOString(),
+      firedAt: null,
+      round: (t.timer?.round ?? 0) + 1,
+    };
+    t.timer = timer;
+    this.note(t.id, "info", timerNote(timer));
+    this.opts.log?.(`timer set thread=${t.id.slice(0, 8)} in=${timerLabel(ms)} round=${timer.round}`);
+    return this.putThreadAndEmit(t);
+  }
+
+  /**
+   * `thread.checkIn`: how often the supervisor hears of this thread. A thread
+   * may set it only for one it spawned; a client that names no thread is the
+   * reader. The bounds are refused by name and never clamped, as a timer's are.
+   */
+  private setCheckIn(cmd: Extract<Command, { type: "thread.checkIn" }>, caller: string): number {
+    const t = this.db.getThread(cmd.threadId);
+    if (!t) throw new EngineError("not_found", "thread not found");
+    const parent = t.reviewOf ? undefined : t.origin?.parentThreadId ?? t.origin?.remoteParent?.threadId;
+    if (!parent) throw new EngineError("no_supervisor", "no thread spawned this one, so nobody checks on it");
+    if (caller && caller !== parent) throw new EngineError("forbidden", "only the thread that spawned this one may change its check-ins");
+    if (!isCheckInEvery(cmd.every)) throw new EngineError("bad_interval", checkInEveryError(typeof cmd.every === "number" ? timerLabel(cmd.every) : String(cmd.every)));
+    t.checkIn = { ...(t.checkIn ?? newCheckIn(this.now())), every: cmd.every };
+    return this.putThreadAndEmit(t);
   }
 
   /**
@@ -3809,7 +3859,9 @@ export class Engine {
     session.sendTurn(turnId, [...heads, text].join("\n\n"), attachments);
     const fresh = this.db.getThread(threadId)!;
     const firstMessage = fresh.lastMessageAt === null;
-    fresh.latestTurn = { turnId, state: "running", startedAt: now, completedAt: null };
+    const by = this.turnBy.get(turnId);
+    this.turnBy.delete(turnId);
+    fresh.latestTurn = { turnId, state: "running", startedAt: now, completedAt: null, ...(by ? { by } : {}) };
     fresh.lastMessageAt = now;
     fresh.status = "running";
     // A thread is named by its first message only — later turns must not
@@ -5480,6 +5532,8 @@ export class Engine {
     if (t.latestTurn && t.latestTurn.state === "running") {
       t.latestTurn.state = info.isError ? "error" : "completed";
       t.latestTurn.completedAt = new Date().toISOString();
+      // The reply asks the reader something, so its end is news after all.
+      if (t.latestTurn.by === "checkIn" && asksReader(info.result)) delete t.latestTurn.by;
     }
     this.settleTitle(t, t.latestTurn?.turnId, info.isError && !this.isLimitRefusal(threadId, info.result));
     if (t.latestTurn) {
@@ -5816,6 +5870,48 @@ export class Engine {
     return { delivered: true };
   }
 
+  // ---- the check-ins of spawned threads -------------------------------------
+
+  private makeCheckIns(): CheckIns {
+    return new CheckIns({
+      now: () => this.now(),
+      threads: () => this.db.listThreads(),
+      thread: (id) => this.db.getThread(id),
+      items: (id, limit) => this.db.listItems(id, limit).items,
+      supervisor: (t) => {
+        const sup = supervisorOf(t, (id) => this.db.getThread(id), (id) => this.peerName(id));
+        return "none" in sup ? null : sup;
+      },
+      held: (id) => this.holds.has(id),
+      isChat: (t) => isChatProject(this.db.getProject(t.projectId)),
+      redact: (id, r) => this.redact(id, r),
+      save: (t) => { this.putThreadAndEmit(t); },
+      relay: (member, machineId, p) => {
+        const params: CheckInRelay = { ...p, from: { machineId: this.machine.machineId, machineName: this.machine.name } };
+        const here = { machineId: this.machine.machineId, fleet: this.machine.settings.fleet, everyFleet: member.origin?.remoteParent?.everyFleet === true };
+        return this.opts.relayCheckIn ? this.opts.relayCheckIn(machineId, params) : relayCheckIn(here, this.peers(), machineId, params);
+      },
+      send: async (to, text, data) => {
+        const by = data.news ? {} : { by: "checkIn" as const };
+        const shared: Shared = { turn: () => ({ thread: to, text, ...by, onError: (m) => `Covey could not deliver a check-in of the threads this one spawned: ${m}.` }) };
+        await this.events.emit([draft("members.checkIn", to, data)], { shared });
+      },
+      log: (m) => this.opts.log?.(m),
+    });
+  }
+
+  /** On the watch tick: tell each supervisor what its members did. A test calls it by hand. */
+  fireCheckIns(): Promise<string[]> {
+    return this.checkIns.fire();
+  }
+
+  /** `checkIn.relay`: a daemon of the fleet reports the members it holds to their supervisor here. */
+  checkInRelay(p: CheckInRelay): AskRelayAnswer {
+    const answer = this.checkIns.relayIn(p, goneReason);
+    if (!answer) throw new EngineError("bad_body", "checkIn.relay needs a supervisor thread, the machine that sends it and one report or more");
+    return answer;
+  }
+
   // ---- copies of the fleet's conversations ----------------------------------
 
   /** `sync.changes`: what moved here since a revision, for a machine that keeps a copy. */
@@ -6069,6 +6165,8 @@ export class Engine {
     // and say which ones went — the reader sets them again here.
     const lostSecrets = exp.thread.secretKeys ?? [];
     delete t.secretKeys;
+    // What a supervisor heard over there says nothing about the thread here.
+    delete t.checkIn;
     this.putImported(t, exp.items);
     // The transcript names the directory the session ran in: the thread's old
     // worktree, or the project directory for a thread from before worktrees.

@@ -18,7 +18,7 @@
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Image } from "expo-image";
-import { approvalFold, askRouteLabel, askTurnLead, chainLabel, isLocalItem, localItemMark, shellFailed, shellStatus, type LocalUserItem, type TimelineRow } from "@covey/client";
+import { approvalFold, askRouteLabel, supervisorTurn, chainLabel, isLocalItem, localItemMark, shellFailed, shellStatus, type LocalUserItem, type TimelineRow } from "@covey/client";
 import { attachmentKind, relTime, rowSignature } from "@covey/web";
 import { questionAnswers, questionAsks, type ApprovalItem, type Attachment, type QuestionItem, type ShellRunItem, type TimelineItem } from "@covey/protocol";
 import { MONO, SIZE, T } from "../theme";
@@ -110,14 +110,14 @@ function ApprovalCard({ item, ctx, open, onToggle }: { item: ApprovalItem; ctx: 
 }
 
 /**
- * A `covey ask:` turn (#331): the supervisor's input, not a question for the
+ * A `covey ask:` turn (#331) or a `covey check-in:` turn: the supervisor's input, not a question for the
  * reader, so it is one folded covey line that opens on a tap.
  */
-function AskTurn({ item, open, ctx, onToggle }: { item: TimelineItem; open: boolean; ctx: RowContext; onToggle: () => void }) {
+function AskTurn({ item, own, open, ctx, onToggle }: { item: TimelineItem; own: { name: string; lead: string }; open: boolean; ctx: RowContext; onToggle: () => void }) {
   return (
     <Pressable onPress={onToggle} style={st.system} accessibilityRole="button">
       <Text style={{ color: T.muted, fontSize: SIZE.small }} numberOfLines={open ? undefined : 1}>
-        <Text style={{ color: T.awaiting, fontWeight: "600" }}>{open ? "▾ covey ask" : "▸ covey ask"}</Text> · {askTurnLead(item)}
+        <Text style={{ color: T.awaiting, fontWeight: "600" }}>{open ? "▾" : "▸"} {own.name}</Text> · {own.lead}
       </Text>
       {open && item.kind === "user" ? <Markdown text={item.text} ctx={ctx} /> : null}
     </Pressable>
@@ -306,7 +306,8 @@ function ItemView({ item, open, ctx, onToggle }: {
       // A message covey wrote itself is its own kind of block, with a rail, on
       // the left; the reader's own go to the right edge. The same split the TUI
       // makes, for the same reason: a reader must tell the two apart at a glance.
-      if (askTurnLead(item) !== null) return <AskTurn item={item} open={open} ctx={ctx} onToggle={onToggle} />;
+      const own = supervisorTurn(item);
+      if (own) return <AskTurn item={item} own={own} open={open} ctx={ctx} onToggle={onToggle} />;
       if (isLocalItem(item)) return <LocalMessageView item={item} ctx={ctx} />;
       return item.system ? (
         <View style={st.system}>

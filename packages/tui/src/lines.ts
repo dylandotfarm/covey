@@ -1,5 +1,5 @@
 import { questionAnswers, questionAsks, type ApprovalItem, type QuestionItem, type ShellRunItem, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
-import { actionTarget, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, askTurnLead, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
+import { actionTarget, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, supervisorTurn, noteFold, shellEnd, shellFailed, tableAt, type ChainRow, type SaidRow, type Table } from "@covey/client";
 import { cutTargets, linkSpans, splitAtTargets, targetUri, threadFileUri, toolLink, wordAt, type LinkContext } from "./links.js";
 import { T, themeGeneration } from "./theme.js";
 import { clusterWidth, cutTo, expandTabs, graphemes, padTo, width } from "./width.js";
@@ -614,14 +614,14 @@ function coveyOwn(item: TimelineItem, w: number, o: RenderOpts): Line[] | null {
 }
 
 /**
- * A `covey ask:` turn while it is shut (#331): one line that says who asks and
+ * A `covey ask:` or `covey check-in:` turn while it is shut (#331): one line that says who asks and
  * what. It is the supervisor's input and not a question for the reader, so its
  * list of choices never shows until the reader opens it. Null for any other item.
  */
 function shutAskTurn(item: TimelineItem, w: number, o: RenderOpts): Line[] | null {
-  const ask = askTurnLead(item);
-  if (ask === null || o.expanded.has(item.id)) return null;
-  return [...wrapSpans([{ text: "  ▸ ", color: T.subtle }, { text: "covey ask", color: T.system, bold: true }, { text: ` · ${ask}`, color: T.muted }], w, undefined, 4), []];
+  const own = supervisorTurn(item);
+  if (!own || o.expanded.has(item.id)) return null;
+  return [...wrapSpans([{ text: "  ▸ ", color: T.subtle }, { text: own.name, color: T.system, bold: true }, { text: ` · ${own.lead}`, color: T.muted }], w, undefined, 4), []];
 }
 
 /**

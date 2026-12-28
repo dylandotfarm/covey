@@ -8,7 +8,7 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { UPLOADING_REASON, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, askTurnLead, panelBoxes, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
+import { UPLOADING_REASON, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, supervisorTurn, panelBoxes, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
@@ -1474,10 +1474,10 @@ function localMessage(item: LocalUserItem, a: Actions): HTMLElement {
 function renderItem(item: TimelineItem, a: Actions, markdown: { media: (url: string) => string; references?: LinkForm[] }, actions: ReadonlyMap<string, LiveAction>, fileSrc: (threadId: string, path: string) => string): HTMLElement {
   switch (item.kind) {
     case "user": {
-      // A `covey ask:` turn is the supervisor's input, not a question for the
+      // A `covey ask:` or `covey check-in:` turn is the supervisor's input, not a question for the
       // reader (#331): one folded covey line that opens on a tap.
-      const ask = askTurnLead(item);
-      if (ask !== null) return h("details", { class: "note info ask-turn" }, h("summary", {}, h("b", {}, "covey ask"), ` · ${ask}`), h("div", { class: "body" }, item.text));
+      const own = supervisorTurn(item);
+      if (own) return h("details", { class: "note info ask-turn" }, h("summary", {}, h("b", {}, own.name), ` · ${own.lead}`), h("div", { class: "body" }, item.text));
       if (isLocalItem(item)) return localMessage(item, a);
       return h("div", { class: `msg user${item.queued ? " queued" : ""}` },
         h("div", { class: "body" }, ...refNodes(item.text, markdown.references ?? [])),

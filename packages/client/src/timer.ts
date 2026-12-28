@@ -34,9 +34,24 @@ const UNITS: Record<string, number> = {
  * same spelling again.
  */
 export function parseTimer(text: string): number | { error: string } {
+  if (!(text ?? "").trim()) return { error: "covey timer needs a time, for example `covey timer 10m`" };
+  // `0m` is a time covey read and will not set, not a spelling it could not
+  // read, so it falls to the floor below and gets that sentence.
+  const ms = readSpan(text);
+  if (ms === null) return { error: `${text} is not a time. Write a number and a unit — 90s, 10m, 2h or 1h30m — or a bare number for minutes` };
+  if (ms < TIMER_MIN_MS) {
+    return { error: `${timerLabel(ms)} is shorter than a timer may be. A timer wakes this thread with a whole new turn, so one minute is the floor; a shorter wait belongs inside the turn you are in` };
+  }
+  if (ms > TIMER_MAX_MS) {
+    return { error: `${timerLabel(ms)} is longer than a timer may be. ${timerLabel(TIMER_MAX_MS)} is the ceiling: set a shorter timer, and set another one when it fires and the work is still running` };
+  }
+  return ms;
+}
+
+/** Read a length of time with no bounds, in the spellings of `parseTimer`. Null when it is not one. */
+export function readSpan(text: string): number | null {
   const src = (text ?? "").trim().toLowerCase();
-  if (!src) return { error: "covey timer needs a time, for example `covey timer 10m`" };
-  const bad = { error: `${text} is not a time. Write a number and a unit — 90s, 10m, 2h or 1h30m — or a bare number for minutes` };
+  if (!src) return null;
   // One number and its unit, read from the front of the text and on to the
   // end of it: a spelling is taken whole or not at all, because `10mm` and
   // `10m junk` both leave characters over and a parser that took the part it
@@ -49,23 +64,13 @@ export function parseTimer(text: string): number | { error: string } {
   let ms = 0;
   let at = 0;
   for (let m = part.exec(src); m; m = part.exec(src)) {
-    if (m.index !== at) return bad;
+    if (m.index !== at) return null;
     const unit = m[2] ? UNITS[m[2]] : 60_000;
-    if (unit === undefined) return bad;
+    if (unit === undefined) return null;
     ms += Number(m[1]) * unit;
     at = m.index + m[0].length;
   }
-  if (at !== src.length) return bad;
-  // `0m` is a time covey read and will not set, not a spelling it could not
-  // read, so it falls to the floor below and gets that sentence.
-  ms = Math.round(ms);
-  if (ms < TIMER_MIN_MS) {
-    return { error: `${timerLabel(ms)} is shorter than a timer may be. A timer wakes this thread with a whole new turn, so one minute is the floor; a shorter wait belongs inside the turn you are in` };
-  }
-  if (ms > TIMER_MAX_MS) {
-    return { error: `${timerLabel(ms)} is longer than a timer may be. ${timerLabel(TIMER_MAX_MS)} is the ceiling: set a shorter timer, and set another one when it fires and the work is still running` };
-  }
-  return ms;
+  return at === src.length ? Math.round(ms) : null;
 }
 
 /**

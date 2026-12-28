@@ -74,6 +74,10 @@ export function threadNews(prev: Thread, next: Thread): ThreadNews | null {
   // reviewers are still reading the change and the next turn comes from them.
   const nowDone = turnEnded && threadIsFinished(next);
 
+  // A thread that looked at the threads it spawned, found them at work and said
+  // so has no news. The daemon drops the mark when the reply asks something.
+  const checkedIn = turnEnded && next.latestTurn?.by === "checkIn";
+
   if (nowWaiting) {
     // An approval is a tool call asking for permission; `waiting` with none is
     // the agent's own question. Both stop the thread dead and the reader wants
@@ -97,6 +101,7 @@ export function threadNews(prev: Thread, next: Thread): ThreadNews | null {
   if (next.usageLimit?.firedAt && next.status === "error" && prev.status !== "error") {
     return { mark: "error", lead: "failed", wants: true };
   }
+  if (checkedIn) return null;
   if (nowDone) return { mark: "done", lead: "done", wants: true };
   // Nothing for the reader to do, and silence would be worse: a background
   // thread that stops with no word reads as stalled. So the review is reported

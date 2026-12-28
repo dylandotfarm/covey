@@ -26,7 +26,7 @@ export interface NoteLine {
 
 /** A turn to send, as data, or the act itself when sending a message is not it. */
 export type TurnPlan =
-  | { thread: string; text: string; onError: (message: string) => string }
+  | { thread: string; text: string; onError: (message: string) => string; by?: "checkIn" }
   | { run: () => Promise<void> }
   | null;
 
@@ -46,7 +46,7 @@ export interface Shared {
 export interface ActionHost {
   note(thread: string, tone: "info" | "warning", text: string): void;
   archiveWhenIdle(thread: string): Promise<void>;
-  sendTurn(thread: string, text: string): Promise<void>;
+  sendTurn(thread: string, text: string, by?: "checkIn"): Promise<void>;
 }
 
 export function builtinActions(host: ActionHost): Record<ActionName, ActionHandler<Shared | undefined>> {
@@ -61,7 +61,7 @@ export function builtinActions(host: ActionHost): Record<ActionName, ActionHandl
       if (!plan) return { state: "skipped", detail: "no turn to send" };
       if ("run" in plan) { await plan.run(); return; }
       try {
-        await host.sendTurn(plan.thread, plan.text);
+        await host.sendTurn(plan.thread, plan.text, plan.by);
       } catch (e: unknown) {
         // The decision stands; the reader is told the turn did not go.
         host.note(plan.thread, "warning", plan.onError(e instanceof Error ? e.message : String(e)));
