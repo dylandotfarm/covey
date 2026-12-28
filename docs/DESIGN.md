@@ -1601,7 +1601,8 @@ about nothing must not push the question away. News does not wait for that.
 
 **The reader hears of news and not of progress.** `LatestTurn.by` is `checkIn` on a turn
 that brought progress only, and `threadNews` says nothing at its end. The daemon drops the
-mark when the reply ends with a question. The mark also stops a tree of supervisors: the
+mark when the reply ends with a question, or when a message folds into the turn, because the
+turn then answers that message too. The mark also stops a tree of supervisors: the
 end of such a turn is no news to the supervisor above. `by: "reader"` marks a turn the
 reader started in a member, whose end waits for the interval, because the reader has it.
 

@@ -58,19 +58,28 @@ const NEWS: readonly MemberState[] = ["finished", "failed", "merged", "closed"];
 
 /**
  * True for a state that the supervisor hears of at once. A turn that the
- * reader started, or a progress check-in of the member's own, is left out: the
- * first has its reader already, and the second would climb a tree of
- * supervisors at every interval.
+ * reader started is left out, because it has its reader already: it waits for
+ * the interval. `onlyCheckedIn` holds the other mark.
  */
 export function isNews(t: Thread, now: MemberNow): boolean {
   return NEWS.includes(now.state) && (!!t.archivedAt || !t.latestTurn?.by);
+}
+
+/**
+ * True when the last thing a member did was to read a progress check-in of its
+ * own. Its supervisor hears nothing of that, at once or later: each such turn
+ * has a new id, so it would climb a tree of supervisors at every interval. A
+ * turn that failed is told.
+ */
+function onlyCheckedIn(t: Thread, now: MemberNow): boolean {
+  return !t.archivedAt && t.latestTurn?.by === "checkIn" && (now.state === "finished" || now.state === "paused");
 }
 
 /** Why a member goes in a check-in: it is due, or it may ride along with one that is. */
 export type Due = "due" | "along" | null;
 
 export function checkInDue(t: Thread, now: MemberNow, rec: ThreadCheckIn, nowMs: number): Due {
-  if (rec.everyMs === null) return null;
+  if (rec.everyMs === null || onlyCheckedIn(t, now)) return null;
   const changed = memberKey(t, now) !== rec.key;
   if (isNews(t, now)) return changed ? "due" : null;
   if (now.state !== "working") return !changed ? null : nowMs - Date.parse(rec.at) >= rec.everyMs ? "due" : "along";

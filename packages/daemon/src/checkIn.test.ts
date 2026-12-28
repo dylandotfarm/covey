@@ -31,6 +31,12 @@ test("a finish is due at once and once, and progress at the interval", () => {
   assert.equal(checkInDue(busy, works, rec, T0 + 60_000), null);
   assert.equal(checkInDue(busy, works, rec, T0 + CHECK_IN_DEFAULT_MS / 2), "along");
   assert.equal(checkInDue(busy, works, rec, T0 + CHECK_IN_DEFAULT_MS), "due");
+  const looked = (over: Partial<Thread>) => { const m = thread("m", over); return checkInDue(m, memberNow(m, T0)!, { ...rec, key: "finished:k0" }, T0 + 9e9); };
+  assert.equal(looked({ latestTurn: turn("completed", { by: "checkIn" }) }), null, "a progress check-in never climbs to the supervisor above");
+  const timer = { note: null, lengthMs: 600_000, setAt: iso(T0), dueAt: iso(T0 + 600_000), firedAt: null, round: 1 };
+  assert.equal(looked({ timer, latestTurn: turn("completed", { by: "checkIn" }) }), null, "nor does one read by a paused thread");
+  assert.equal(looked({ latestTurn: turn("completed", { by: "reader" }) }), "due");
+  assert.equal(looked({ status: "error", latestTurn: turn("error", { by: "checkIn" }) }), "due", "a failure is told");
   assert.equal(checkInDue(busy, works, { ...rec, everyMs: null }, T0 + 9e9), null, "off is off");
   assert.equal(checkInDue(busy, works, { ...rec, at: iso(T0 - 9e9) }, T0 + 1000), null, "the clock of a turn starts with it");
 });
@@ -99,6 +105,26 @@ test("progress is quiet for the reader, and waits behind a question to them", as
   } finally { await h.cleanup(); }
 });
 
+test("a message folded into a progress turn makes its end news again", async () => {
+  const h = setup();
+  try {
+    h.db.putThread({ ...h.db.getThread("mem")!, status: "running", latestTurn: turn("running") });
+    h.tick(CHECK_IN_DEFAULT_MS);
+    h.hold();
+    assert.deepEqual(await h.engine.fireCheckIns(), ["sup"]);
+    const before = h.db.getThread("sup")!;
+    assert.equal(before.latestTurn!.by, "checkIn");
+    await h.engine.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: "sup", turnId: randomUUID(), text: "and the bell?" }, USER_CLIENT);
+    const folded = h.db.listItems("sup", 50).items.at(-1)!;
+    assert.equal(folded.turnId, before.latestTurn!.turnId, "it went into the running turn");
+    h.release();
+    await h.settle();
+    const after = h.db.getThread("sup")!;
+    assert.equal(after.latestTurn!.turnId, before.latestTurn!.turnId);
+    assert.equal(threadNews(before, after)?.mark, "done", "the reader hears that the answer is there");
+  } finally { h.release(); await h.cleanup(); }
+});
+
 test("a turn the reader started in a member waits for the interval", async () => {
   const h = setup();
   try {
@@ -150,6 +176,8 @@ function setup(o: { chat?: boolean; relayCheckIn?: (id: string, p: CheckInRelay)
   const dir = mkdtempSync(join(tmpdir(), "covey-checkin-"));
   const db = new Db(dir);
   let clock = Date.now();
+  let gate = Promise.resolve();
+  let release = () => {};
   db.putProject({ id: "p1", title: "p", workspaceRoot: dir, repositoryIdentity: null, defaultModel: null, createdAt: iso(T0), updatedAt: iso(T0), ...(o.chat ? { kind: "local", localId: COVEY_CHAT_LOCAL_ID } : {}) } as Project);
   db.putThread(thread("sup", { worktreePath: dir }));
   db.putThread(thread("mem", { worktreePath: dir, origin: { by: "agent", parentThreadId: "sup" }, checkIn: newCheckIn(clock) }));
@@ -162,11 +190,14 @@ function setup(o: { chat?: boolean; relayCheckIn?: (id: string, p: CheckInRelay)
   const engine = new Engine(db, machine, {
     now: () => clock, peers: () => [{ name: "far", url: "ws://far:1", machineId: "m1" }],
     ...(o.relayCheckIn ? { relayCheckIn: o.relayCheckIn } : {}),
-    spawn: ({ prompt, options }) => fakeCli(prompt, options),
+    spawn: ({ prompt, options }) => fakeCli(prompt, options, () => gate),
   });
   const settle = async () => { for (let i = 0; i < 400; i++) { await new Promise((r) => setTimeout(r, 5)); if (i > 10 && db.listThreads().every((t) => t.id === "mem" || t.latestTurn?.state !== "running")) return; } };
   return {
     db, engine, settle,
+    /** Keep the CLI from answering until `release`. */
+    hold() { gate = new Promise((r) => { release = r; }); },
+    release: () => release(),
     tick(ms: number) { clock += ms; },
     async say(threadId: string, text: string, client = "covey chat") {
       await engine.dispatch({ commandId: randomUUID(), type: "turn.send", threadId, turnId: randomUUID(), text }, client);
@@ -186,18 +217,27 @@ function thread(id: string, over: Partial<Thread> = {}): Thread {
 }
 
 /** A CLI that answers each message with "ok", or with a question when the message says QUESTION. */
-function fakeCli(prompt: AsyncIterable<SDKUserMessage>, options: Options): Query {
+function fakeCli(prompt: AsyncIterable<SDKUserMessage>, options: Options, gate: () => Promise<void>): Query {
   const out: unknown[] = [];
   let wake: (() => void) | null = null;
   let done = false;
   const push = (m: unknown) => { out.push(m); wake?.(); wake = null; };
   options.abortController?.signal.addEventListener("abort", () => { done = true; wake?.(); });
+  const answer = async (m: SDKUserMessage) => {
+    const text = JSON.stringify(m).includes("QUESTION") ? "Is that ok?" : "ok";
+    push({ type: "system", subtype: "init", model: "sonnet", claude_code_version: "1.0.0", permissionMode: "default" });
+    await gate();
+    push({ type: "assistant", message: { id: `blk-${randomUUID().slice(0, 8)}`, model: "sonnet", content: [{ type: "text", text }] } });
+    push({ type: "result", subtype: "success", is_error: false, result: text, modelUsage: {}, user_message_uuid: null });
+  };
+  // A message that comes while an answer is on its way is part of it, as the
+  // real CLI folds one: the two get one result.
+  let answering = false;
   void (async () => {
     for await (const m of prompt) {
-      const text = JSON.stringify(m).includes("QUESTION") ? "Is that ok?" : "ok";
-      push({ type: "system", subtype: "init", model: "sonnet", claude_code_version: "1.0.0", permissionMode: "default" });
-      push({ type: "assistant", message: { id: `blk-${randomUUID().slice(0, 8)}`, model: "sonnet", content: [{ type: "text", text }] } });
-      push({ type: "result", subtype: "success", is_error: false, result: text, modelUsage: {}, user_message_uuid: null });
+      if (answering) continue;
+      answering = true;
+      void answer(m).finally(() => { answering = false; });
     }
   })();
   return {

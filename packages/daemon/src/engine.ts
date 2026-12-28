@@ -2188,9 +2188,8 @@ export class Engine {
         };
         this.persistItem(userItem);
         if (fold) {
-          this.turnBy.delete(cmd.turnId);
           live!.foldIntoTurn(cmd.text, attachments);
-          return this.mutateThread(t.id, (x) => { x.lastMessageAt = now; });
+          return this.foldedInto(t.id, cmd.turnId, now);
         }
         if (running) {
           const q = this.queues.get(t.id) ?? [];
@@ -2363,6 +2362,20 @@ export class Engine {
       // would ack a command that never ran.
       default: throw new EngineError("unknown_command", `this daemon does not know the command ${(cmd as { type: string }).type}`);
     }
+  }
+
+  /**
+   * A message went into the running turn, so the turn also answers that
+   * message. Its end is then news again (`LatestTurn.by`), except when the
+   * reader wrote into a turn that was the reader's already.
+   */
+  private foldedInto(threadId: string, messageId: string, now: string): number {
+    const by = this.turnBy.get(messageId);
+    this.turnBy.delete(messageId);
+    return this.mutateThread(threadId, (x) => {
+      x.lastMessageAt = now;
+      if (x.latestTurn?.by && x.latestTurn.by !== by) delete x.latestTurn.by;
+    });
   }
 
   /** `thread.timer`: set the timer of a thread, or clear it. */

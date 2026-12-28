@@ -14,6 +14,9 @@ import type { Supervisor } from "./routeAsk.js";
 /** How long a machine that did not take a check-in is left alone before the next try. */
 export const RELAY_RETRY_MS = 2 * 60_000;
 
+/** The same for a machine whose covey is too old to take one: only an update there changes the answer. */
+export const RELAY_OLD_MS = 6 * 3_600_000;
+
 /** How many of a member's latest items a report reads. */
 const ITEMS_READ = 200;
 
@@ -115,7 +118,9 @@ export class CheckIns {
       // A supervisor that is gone hears nothing, so its members owe it nothing more.
       if ("gone" in answer) this.heard(g, nowMs);
     } catch (e) {
-      this.host.log(`check-in not delivered to=${g.sup.machineName ?? machineId}: ${e instanceof Error ? e.message : String(e)}`);
+      const why = e instanceof Error ? e.message : String(e);
+      this.host.log(`check-in not delivered to=${g.sup.machineName ?? machineId}: ${why}`);
+      if (/unknown method/i.test(why)) { this.retryAt.set(key, nowMs + RELAY_OLD_MS); return false; }
     }
     this.retryAt.set(key, nowMs + RELAY_RETRY_MS);
     return false;

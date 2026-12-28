@@ -5,9 +5,10 @@
  * A spawned thread asks its supervisor first (#54). When the supervisor is a
  * thread on another machine of the fleet, the daemon of the thread that asks
  * dials the supervisor's daemon and sends `ask.relay`. The check-ins of a
- * member go the same way, as `checkIn.relay`. Nothing else crosses this way: no daemon starts, moves or answers anything on another machine.
- * The answer goes from the supervisor's own CLI (`covey answer --on`), as
- * `covey admin --on` does.
+ * member go the same way, as `checkIn.relay`. Nothing else crosses this way:
+ * no daemon starts, moves or answers anything on another machine. The answer
+ * goes from the supervisor's own CLI (`covey answer --on`), as `covey admin
+ * --on` does.
  *
  * The address and the token come from the peer list the TUI gives every
  * daemon (`machine.peers`, `readPeers`). The machine must say the same id and
