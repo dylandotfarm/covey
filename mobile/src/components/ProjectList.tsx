@@ -20,14 +20,15 @@ import { FlatList, Pressable, RefreshControl, Text, View } from "react-native";
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { threadIsBusy } from "@covey/protocol";
 import {
-  emptyProjects, openHomes, projectRows, relTime, threadRefs, threadStatusLabel, threadTone,
-  type ProjectRow, type ThreadRef,
+  chatTone, emptyProjects, projectScope, openHomes, projectRows, relTime, threadRefs, threadStatusLabel, threadTone,
+  type ChatAt, type ProjectRow, type ThreadRef,
 } from "@covey/web";
 import { store } from "../store";
 import { useStore } from "../useStore";
 import { T, TONE } from "../theme";
 import { Dot, Empty, Pill, Row, S, useContentInsets } from "../ui";
 import { Icon } from "../Icon";
+import { ChatChooser } from "./ChatTitle";
 import { SwipeRow } from "./SwipeRow";
 import type { Routes } from "../nav";
 
@@ -92,26 +93,8 @@ export function ProjectList({ fleet, header }: {
         const choosing = s.choosing === row.key;
         return (
           <View style={S.card}>
-            <Row first onPress={() => { setSwiped(null); store.toggleFold(row.key); }}>
-              <Icon name={folded ? "shut" : "open"} size={17} colour={T.faint} />
-              <View style={S.grow}>
-                <Text style={[S.title, { fontWeight: "600" }]} numberOfLines={1}>{row.title}</Text>
-                <Text style={S.subtle} numberOfLines={1}>
-                  {/* The base branch, because two rows of one repository differ
-                      only by it and the reader must see which base a thread
-                      starts from. */}
-                  {row.base ?? "default branch"}
-                  {row.homes.length > 1 ? ` · ${row.homes.length} machines` : ""}
-                </Text>
-              </View>
-              {row.waiting > 0 ? <Pill text={`${row.waiting} waiting`} colour={T.awaiting} /> : null}
-              {row.active > 0 ? <Pill text={`${row.active} busy`} colour={T.working} /> : null}
-              {homes.length > 0 ? (
-                <Pressable onPress={() => newThread(row)} hitSlop={10} style={{ paddingHorizontal: 6 }}>
-                  <Icon name="add" size={24} colour={T.accent} />
-                </Pressable>
-              ) : null}
-            </Row>
+            <ProjectHead row={row} folded={folded} onTouch={() => setSwiped(null)} onNew={() => newThread(row)} />
+            <ChatChooser at={`project:${row.key}`} />
 
             {choosing ? (
               <View style={{ backgroundColor: T.surfaceAlt, paddingVertical: 4 }}>
@@ -175,5 +158,43 @@ export function ProjectList({ fleet, header }: {
       }}
       contentContainerStyle={{ paddingBottom: 28 + insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }}
     />
+  );
+}
+
+/**
+ * The head of a project: a tap on it opens the project's chat, the caret
+ * folds the threads, and the plus starts a thread. The caret is a target of
+ * its own with room around it, because it stands inside the larger one.
+ */
+function ProjectHead({ row, folded, onTouch, onNew }: { row: ProjectRow; folded: boolean; onTouch: () => void; onNew: () => void }) {
+  const navigation = useNavigation<NavigationProp<Routes>>();
+  const at: ChatAt = `project:${row.key}`;
+  const tone = chatTone(store.state, projectScope(row));
+  const fold = () => { onTouch(); store.toggleFold(row.key); };
+  const open = () => { onTouch(); store.openChat((machine, threadId) => navigation.navigate("Thread", { machine, threadId }), at); };
+  return (
+    <Row first onPress={row.homes.length ? open : fold}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${folded ? "Unfold" : "Fold"} ${row.title}`} onPress={fold} hitSlop={14} style={{ paddingRight: 4 }}>
+        <Icon name={folded ? "shut" : "open"} size={17} colour={T.faint} />
+      </Pressable>
+      {tone ? <Dot colour={TONE[tone]} /> : null}
+      <View style={S.grow}>
+        <Text style={[S.title, { fontWeight: "600" }]} numberOfLines={1}>{row.title}</Text>
+        <Text style={S.subtle} numberOfLines={1}>
+          {/* The base branch, because two rows of one repository differ
+              only by it and the reader must see which base a thread
+              starts from. */}
+          {row.base ?? "default branch"}
+          {row.homes.length > 1 ? ` · ${row.homes.length} machines` : ""}
+        </Text>
+      </View>
+      {row.waiting > 0 ? <Pill text={`${row.waiting} waiting`} colour={T.awaiting} /> : null}
+      {row.active > 0 ? <Pill text={`${row.active} busy`} colour={T.working} /> : null}
+      {openHomes(row).length > 0 ? (
+        <Pressable onPress={onNew} hitSlop={10} style={{ paddingHorizontal: 6 }}>
+          <Icon name="add" size={24} colour={T.accent} />
+        </Pressable>
+      ) : null}
+    </Row>
   );
 }

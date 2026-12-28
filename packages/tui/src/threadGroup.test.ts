@@ -30,7 +30,7 @@ process.env.COVEY_CONFIG = mkdtempSync(join(tmpdir(), "covey-tui-group-"));
 import React from "react";
 import { render } from "ink";
 import type { MachineInfo, Project, ReviewerState, Run, RunMember, RunMemberState, Thread, ThreadOrigin } from "@covey/protocol";
-import { Store, archiveKey, pendingTasks, projectRuns, runIsBusy, sidebarRows, runKey, threadGroupKey, needsPerson, type AppState, type MachineState } from "./store.js";
+import { MACHINES_KEY, Store, archiveKey, pendingTasks, projectRuns, runIsBusy, sidebarRows, runKey, threadGroupKey, needsPerson, type AppState, type MachineState } from "./store.js";
 import { sidebarCells, rowAtScreenRow } from "./sidebar.js";
 import { App } from "./components/App.js";
 import { AGENT_MARK, REVIEW_MARK } from "./components/Sidebar.js";
@@ -100,6 +100,10 @@ function storeWith(threads: Thread[], runs: Run[] = []) {
   // the config, which every Store in this file shares, so a case that furled a
   // project would otherwise furl the next case's tree as well.
   store.state.expanded[`${PI}:${project.id}`] = true;
+  // A group and the machines open by default. The cases here are about what a
+  // furled group owes the reader, so each starts with them furled.
+  store.state.expanded[MACHINES_KEY] = false;
+  for (const t of threads) store.state.expanded[threadGroupKey(PI, t.id)] = false;
   return store;
 }
 
@@ -131,7 +135,7 @@ test("a thread a program started paints under the thread that started it, indent
   ], "the children sit under their parent at a deeper level, not beside it as peers");
 });
 
-test("fifteen dispatched threads become one row: a group is furled until it is opened", () => {
+test("fifteen dispatched threads become one row: a group the reader furled, and it is open until they do", () => {
   const store = storeWith([
     thread("manager", "2026-01-09T00:00:00Z"),
     ...Array.from({ length: 15 }, (_, i) => started(`agent-${i}`, `2026-01-0${(i % 8) + 1}T00:00:00Z`, "manager")),
@@ -141,6 +145,8 @@ test("fifteen dispatched threads become one row: a group is furled until it is o
   assert.deepEqual(threads.map((r) => r.thread!.id), ["manager"], "fifteen rows the user never needed to read");
   assert.equal(threads[0]!.group, true);
   assert.equal(threads[0]!.hidden, 15, "the row says what it is holding, so there is a way in");
+  delete store.state.expanded[threadGroupKey(PI, "manager")];
+  assert.equal(painted(store.state as AppState).length, 16, "untouched, a group shows what it holds");
 });
 
 test("a parent the sidebar cannot find leaves its child a row of its own", () => {
@@ -530,6 +536,45 @@ test("→ unfurls and ← furls, and a click on the parent opens it without furl
     await click(rowOf("manager"));
     assert.equal(opened.at(-1), "manager");
     assert.equal(store.isExpanded(gk, false), false, "a click on a furled group leaves it furled");
+  } finally { unmount(); }
+});
+
+test("a click and enter on a project open its chat and never fold it; the arrow keys fold it", async () => {
+  const store = storeWith(tree());
+  const talk: Project = { ...project, id: "talk-p", title: "notes", kind: "local", localId: `.covey-project-${project.id}`, chatOf: project.id };
+  // The header row says "covey", so the project needs a name of its own.
+  store.state.machines.get(PI)!.projects.set(project.id, { ...project, title: "notes" });
+  const asked: unknown[] = [];
+  const opened: string[] = [];
+  (store as any).openChat = async (machine: string, o: { scope: { level: string } }) => { asked.push([machine, o.scope.level]); store.setFocus("composer"); return true; };
+  (store as any).select = async (sel: { threadId: string }) => { opened.push(sel.threadId); };
+  const gk = `${PI}:${project.id}`;
+  const { rowOf, click, key, unmount } = await paint(store);
+  try {
+    await click(rowOf("notes"));
+    assert.deepEqual(asked, [[PI, "project"]], "with no chat yet, the machine is asked to make one");
+    assert.equal(store.isExpanded(gk), true, "the click folded nothing");
+
+    // Once the machine holds the chat, the same click opens that thread.
+    const m = store.state.machines.get(PI)!;
+    m.projects.set(talk.id, talk);
+    m.threads.set("talk", { ...thread("talk", "2026-01-01T00:00:00Z"), projectId: talk.id });
+    (store as any).set({});
+    const row = sidebarRows(store.state as AppState)[0]!;
+    assert.equal(row.chat?.thread.id, "talk");
+    assert.equal(row.count, 5, "the chat is not counted as a thread of the project");
+    await key(TAB);
+    await key(LEFT);
+    assert.equal(store.isExpanded(gk), false, "← folds the project");
+    assert.equal(opened.length, 0, "the arrows and the cursor open no chat");
+    await key(RIGHT);
+    assert.equal(store.isExpanded(gk), true, "→ unfolds it");
+    await key(RIGHT);
+    assert.equal(opened.length, 0, "→ on an open project does nothing");
+    await key("\r");
+    assert.deepEqual(opened, ["talk"], "enter opens the chat");
+    assert.equal(asked.length, 1);
+    assert.equal(store.isExpanded(gk), true);
   } finally { unmount(); }
 });
 

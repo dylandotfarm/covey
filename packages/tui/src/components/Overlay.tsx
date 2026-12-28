@@ -417,7 +417,7 @@ const HELP: [string, string][] = [
   ["ctrl+c", "quit (press twice)"],
   ["sidebar", ""],
   ["  ↑/↓ j/k", "move — what you land on is shown on the right"],
-  ["  enter", "open thread / the chat of covey, a fleet or a project / machine panel"],
+  ["  enter", "open a thread, a machine, or the chat of a project or a fleet"],
   ["  →/←", "unfold / fold the row — ← on a nested thread goes to the one above it"],
   ["", "  ◇ marks a thread a program started, not you"],
   ["", "  a furled group still shows a child that failed or is waiting"],

@@ -26,13 +26,13 @@
  * goes.
  */
 import { Alert, AppState } from "react-native";
-import { CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, failedLine, type TaggedAttachment } from "@covey/client";
+import { chatOpenCall, chatOpenError, applyDrop, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, failedLine, type TaggedAttachment } from "@covey/client";
 import {
   APP_CLIENT, asLod, DEFAULT_LOD, type ApprovalItem, type Command, type GitHubAction, type Lod, type MachineInfo,
   type PeerMachine, type QuestionItem, type Thread,
 } from "@covey/protocol";
 import {
-  CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, composerKey, emptyState,
+  chatChoosing, chatStep, type ChatAt, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, composerKey, emptyState,
   draftEdited, editSend, retrySend, sendWaiting, type SendGo, machineHttpBase, openView, outgoingLine, pendingAttachments, pendingBytes, primaryMachine, refuseSend, sendDraft, takeDraft,
   setPendingAttachments, syncAttachments, type MachineSlot, type SheetTarget, type State, type View,
 } from "@covey/web";
@@ -828,25 +828,25 @@ class Store {
   };
 
   /**
-   * Open the fleet's covey chat (#247), and hand its thread to `go`. `machine`
-   * is the reader's pick when there was a choice to make; with no pick and a
-   * choice to make, the chooser under the header opens instead.
+   * Open a chat (#247) — the covey chat, or the chat of a fleet or a project —
+   * and hand its thread to `go`. `machine` is the reader's pick when there was
+   * a choice to make; with no pick and a choice to make, the chooser under
+   * the header or under the row opens instead.
    */
-  openChat = (go: (machine: string, threadId: string) => void, machine?: string): void => {
+  openChat = (go: (machine: string, threadId: string) => void, at: ChatAt = "covey", machine?: string): void => {
     this.state.choosing = null;
-    const held = chatThread(this.state);
-    if (held && !machine) { go(held.machine, held.thread.id); return; }
-    const target = machine ? { kind: "open" as const, key: machine } : chatTarget(chatMachines(this.state), chatFleet(this.state));
-    if (target.kind === "none") { this.fail(new Error(CHAT_OFFLINE)); return; }
-    if (target.kind === "away") { this.fail(new Error(chatAwayError(this.state.machines.get(target.key)?.name ?? target.key))); return; }
-    if (target.kind === "choose") { this.state.choosing = CHAT_CHOOSING; this.schedule(); return; }
-    const name = this.state.machines.get(target.key)?.name ?? target.key;
-    const client = this.clients.get(target.key);
-    if (!client) { this.fail(new Error(chatOpenError("not connected", name))); return; }
+    const step = chatStep(this.state, at, machine);
+    if (step.kind === "thread") { go(step.machine, step.threadId); return; }
+    if (step.kind === "error") { this.fail(new Error(step.message)); return; }
+    if (step.kind === "choose") { this.state.choosing = chatChoosing(at); this.schedule(); return; }
+    const name = this.state.machines.get(step.machine)?.name ?? step.machine;
+    const client = this.clients.get(step.machine);
+    if (!client) { this.fail(new Error(chatOpenError("not connected", name, step.scope))); return; }
     this.schedule();
-    client.rpc("chat.open", {})
-      .then(({ threadId }) => go(target.key, threadId))
-      .catch((e: unknown) => this.fail(new Error(chatOpenError(e instanceof Error ? e.message : String(e), name))));
+    const { method, params } = chatOpenCall(step.scope, step.machine);
+    client.rpc(method, params)
+      .then(({ threadId }) => go(step.machine, threadId))
+      .catch((e: unknown) => this.fail(new Error(chatOpenError(e instanceof Error ? e.message : String(e), name, step.scope))));
   };
 
   chooseMachine = (rowKey: string): void => {

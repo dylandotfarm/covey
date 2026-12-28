@@ -7,11 +7,11 @@ import {
   baseHash, isGitHubAttachment, itemActions, itemHash, itemStateLabel, mediaHash, mediaKind, mediaSrc, openHomes, openView, orderedItems, projectRows, relTime, routeOf, rowSignature, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, viewRows, viewRowNumber,
   threadHash, threadRefs, threadStatusLabel, threadTone,
   attachmentRows, composerKey, httpBase, pendingAttachments, pendingBytes, sendableAttachments, setPendingAttachments, syncAttachments, threadFileSrc,
-  threadMedia, chatFleet, chatMachines, chatThread,
+  threadMedia, chatChoice, chatChoosing, chatFleet, chatStep, chatThread,
   isSettingsHash, layoutOf, neighbourThread, SETTINGS_HASH, type ItemView,
   autoSidebarPx, DEFAULT_LAYOUT, layoutNote, readLayoutPrefs, WIDE_MIN_PX,
 } from "./state.js";
-import { chatTarget, forgeForms } from "@covey/client";
+import { forgeForms } from "@covey/client";
 
 // The model rows as a daemon sends them: its own Claude Code's list, aliases
 // and all, with `resolved` naming the wire id each alias stands for.
@@ -1041,7 +1041,7 @@ test("an app build says which step it is on, and what came out", () => {
   assert.match(appBuildLabel(run({ state: "failed", error: null })), /^the build failed: /);
 });
 
-test("the covey chat is no project row, and the title finds it in the page's own fleet (#247)", () => {
+test("the covey chat is no project row, and the title finds it, the page's own fleet first (#247)", () => {
   const s = emptyState();
   const box = addMachine(s, "ws://box:3790", "box", true);
   const work = addMachine(s, "ws://work:3790", "work");
@@ -1050,14 +1050,39 @@ test("the covey chat is no project row, and the title finds it in the page's own
   applyShellSnapshot(work, snap("work", [chat("wc")], [thread("w-chat", "wc")], "work"));
   box.conn = "connected"; work.conn = "connected";
   assert.deepEqual(projectRows(s).map((r) => r.title), ["alpha"], "the chat's project is not a row, and its thread goes with it");
-  // The chat across the fleet line is not this page's chat.
+  // The covey chat reaches every fleet, so the one there is is the one that opens.
   assert.equal(chatFleet(s), "covey");
-  assert.equal(chatThread(s), null);
-  assert.deepEqual(chatTarget(chatMachines(s), chatFleet(s)), { kind: "open", key: "ws://box:3790" });
+  assert.equal(chatThread(s)?.thread.id, "w-chat");
 
   applyShellSnapshot(box, snap("box", [project("a", "alpha"), chat("bc")], [thread("t", "a"), thread("b-chat", "bc", { lastMessageAt: "2026-09-22T00:00:00Z" })]));
   assert.deepEqual(chatThread(s)?.thread.id, "b-chat");
   assert.deepEqual(projectRows(s).flatMap((r) => r.threads.map((t) => t.thread.id)), ["t"]);
+});
+
+test("a tap on a project or a fleet opens its chat, or asks where it starts", () => {
+  const s = emptyState();
+  const box = addMachine(s, "ws://box:3790", "box", true);
+  const pi = addMachine(s, "ws://pi:3790", "pi");
+  const own = (id: string) => ({ ...project(id, "alpha"), repositoryIdentity: "github.com/me/alpha" });
+  applyShellSnapshot(box, snap("box", [own("a-box")], []));
+  applyShellSnapshot(pi, snap("pi", [own("a-pi")], []));
+  box.conn = "connected"; pi.conn = "connected";
+  const at = `project:${projectRows(s)[0]!.key}` as const;
+  assert.deepEqual(chatStep(s, at), { kind: "choose" });
+  assert.equal(chatChoice(s, at), null, "nothing is asked before the tap");
+  s.choosing = chatChoosing(at);
+  assert.deepEqual(chatChoice(s, at), { title: "Start the chat of alpha on", keys: ["ws://box:3790", "ws://pi:3790"] });
+  assert.equal(chatChoice(s, "covey"), null, "and only for the chat the reader tapped");
+  const ask = chatStep(s, at, "ws://pi:3790");
+  assert.ok(ask.kind === "ask" && ask.machine === "ws://pi:3790" && ask.scope.level === "project");
+
+  const talk: Project = { ...project("cp", "alpha"), kind: "local", localId: ".covey-project-a-pi", chatOf: "a-pi" };
+  applyShellSnapshot(pi, snap("pi", [own("a-pi"), talk], [thread("talk", "cp")]));
+  assert.deepEqual(chatStep(s, at), { kind: "thread", machine: "ws://pi:3790", threadId: "talk" });
+  assert.deepEqual(projectRows(s).map((r) => [r.title, r.threads.length]), [["alpha", 0]], "the chat is no row and no thread of the project");
+  assert.equal(chatThread(s), null, "nor is it the covey chat");
+  assert.deepEqual(chatStep(s, "fleet:covey"), { kind: "choose" });
+  assert.equal(chatStep(s, "project:gone").kind, "error");
 });
 
 test("a thread whose request its supervisor holds is at work, not waiting on the reader (#54)", () => {

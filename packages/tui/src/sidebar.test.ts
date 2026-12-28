@@ -22,7 +22,7 @@ function appState(projects: Project[], threads: Thread[], expanded: Record<strin
     projects: new Map(projects.map((p) => [p.id, p])), threads: new Map(threads.map((t) => [t.id, t])),
     runs: new Map(), update: null, restarting: false,
   } as unknown as MachineState;
-  return { machines: new Map([["pi", m]]), order: ["pi"], expanded } as unknown as AppState;
+  return { machines: new Map([["pi", m]]), order: ["pi"], expanded: { machines: false, ...expanded } } as unknown as AppState;
 }
 
 test("archived threads leave their project's list for a furled folder inside it", () => {

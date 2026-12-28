@@ -8,22 +8,23 @@
  * so the skeleton is built once and kept, and each timeline row is keyed by
  * item id and rebuilt only when the daemon re-sent that item.
  */
-import { UPLOADING_REASON, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, askTurnLead, panelBoxes, chatTarget, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
+import { UPLOADING_REASON, isLocalItem, localItemMark, type LocalUserItem, approvalFold, askRouteLabel, askTurnLead, panelBoxes, acceptCommand, commandLabel, cutTag, hiddenPanel, noteFold, shellFailed, shellStatus, spliceTags, tagSpanAt } from "@covey/client";
 import { LOD_LABEL, LOD_ORDER, questionAnswers, questionAsks, threadIsBusy, type Lod, type ApprovalItem, type GitHubAction, type GitHubItem, type MergeMethod, type QuestionItem, type SlashCommandInfo, type Attachment, type Thread, type ShellRunItem, type ThreadCommands, type TimelineItem, type ToolCallItem, type UserMessageItem } from "@covey/protocol";
 import { commandMenuFor, stepRow, type CommandMenu } from "./commandMenu.js";
 import { clear, h, type Child } from "./dom.js";
 import { markdownToHtml } from "./markdown.js";
 import { panelNode } from "./panelView.js";
-import { CHAT_CHOOSING, panelsOf, chatFleet, chatMachines, chatThread, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, layoutOf, layoutNote, autoSidebarPx, WIDE_FROM_CHOICES, SIDEBAR_MIN_PX, SIDEBAR_MAX_PX, type LayoutPrefs, type Layout, type ItemView, type MachineSlot, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
+import { chatChoice, chatScope, chatTone, projectScope, panelsOf, addressLink, attachmentRows, bindLabel, rowSignature, viewRows, checksLabel, connectionSummary, emptyProjects, findRefs, fleetsOf, projectForms, machineFleet, allThreads, holderOf, isCurrentAddress, outgoingLine, itemActions, itemStateLabel, mediaSrc, openHomes, orderedItems, pendingAttachments, primaryMachine, projectRows, relTime, sheetChoices, sheetKey, sheetNote, sheetRows, sheetTitle, threadFileSrc, threadRefs, threadStatusLabel, threadTone, updateLabel, viewActions, viewReferences, layoutOf, layoutNote, autoSidebarPx, WIDE_FROM_CHOICES, SIDEBAR_MIN_PX, SIDEBAR_MAX_PX, type LayoutPrefs, type Layout, type ItemView, type MachineSlot, type ChatAt, type ProjectRow, type SheetTarget, type State, type ThreadRef, type View } from "./state.js";
 import type { ChainRow, LinkForm, LiveAction, PanelBox, TimelineRow } from "@covey/client";
 
 export interface Actions {
   openThread(machine: string, threadId: string): void;
   /**
-   * Open the fleet's covey chat (#247), from the covey title. `machine` is the
-   * reader's pick when there was a choice to make.
+   * Open a chat (#247): the covey chat from the covey title, or the chat of a
+   * fleet or a project from its row. `machine` is the reader's pick when
+   * there was a choice to make.
    */
-  openChat(machine?: string): void;
+  openChat(at: ChatAt, machine?: string): void;
   back(): void;
   /** Close the thread in the main pane of the wide layout (#342). The list stays. */
   closeThread(): void;
@@ -709,7 +710,7 @@ export class Renderer {
     const boxes = panelBoxes(panelsOf(s), layout.listPanels);
     if (s.wide && boxes.length > 0) list.append(h("div", { class: "side-panels" }, ...boxes.map((b) => this.sidePanel(s, b))));
     else for (const b of boxes) list.append(panelNode(b));
-    if (s.choosing === CHAT_CHOOSING) list.append(this.chatChooser(s));
+    this.chatRows(list, s);
     if (layout.listSettings) { list.append(this.settingsPanel(s, true)); return; }
     const rows = projectRows(s);
     if (rows.length === 0) {
@@ -731,8 +732,10 @@ export class Renderer {
       const count = row.waiting > 0 ? h("span", { class: "count waiting" }, String(row.waiting)) : row.active > 0 ? h("span", { class: "count busy" }, String(row.active)) : null;
       const homes = openHomes(row);
       list.append(h("div", { class: "project" },
-        h("div", { class: "project-row", "data-key": row.key, onclick: () => this.a.toggleFold(row.key) },
-          h("span", { class: "chevron" }, folded ? "›" : "⌄"),
+        // A tap on the row opens the project's chat, and the chevron folds the row.
+        h("div", { class: "project-row", "data-key": row.key, onclick: () => row.homes.length ? this.a.openChat(`project:${row.key}`) : this.a.toggleFold(row.key) },
+          this.foldButton(row, folded),
+          this.chatDot(s, row),
           // A row that works from a named branch says which. Two rows of one
           // repository differ only in the base, and the reader has to see
           // whether this thread starts from `main` or from a feature branch.
@@ -746,7 +749,7 @@ export class Renderer {
             if (homes.length === 1) this.a.newThread(homes[0]!.machine, homes[0]!.project.id); else this.a.chooseMachine(row.key);
           } }, "+"),
         ),
-        s.choosing === row.key ? this.chooser(row) : null,
+        s.choosing === row.key ? this.chooser(row) : this.chatChooser(s, `project:${row.key}`),
         folded ? null : h("div", { class: "threads" },
           ...(row.threads.length === 0 ? [h("div", { class: "none" }, "no threads")] : row.threads.map((t) => this.threadRow(t, showMachine))),
         ),
@@ -790,21 +793,44 @@ export class Renderer {
    * always did until the chat needs the reader.
    */
   private chatTitle(s: State): HTMLElement {
-    const held = chatThread(s);
-    const tone = held ? threadTone(held.thread) : "idle";
-    const quiet = tone === "idle" || tone === "done";
-    return h("button", { class: `brand${quiet ? "" : ` tone-${tone}`}`, type: "button", "aria-label": "Open the covey chat", onclick: () => this.a.openChat() },
-      quiet ? null : h("span", { class: "dot" }),
+    const tone = chatTone(s, chatScope(s, "covey"));
+    return h("button", { class: `brand${tone ? ` tone-${tone}` : ""}`, type: "button", "aria-label": "Open the covey chat", onclick: () => this.a.openChat("covey") },
+      tone ? h("span", { class: "dot" }) : null,
       "covey");
   }
 
-  /** Which machine the covey chat starts on, when there is more than one. */
-  private chatChooser(s: State): HTMLElement {
-    const target = chatTarget(chatMachines(s), chatFleet(s));
-    const keys = target.kind === "choose" ? target.keys : [];
+  /** The fleets, each a way into its chat, when there is more than one; and the picks of a machine for these chats. */
+  private chatRows(list: HTMLElement, s: State): void {
+    const fleets = fleetsOf(s);
+    if (fleets.length > 1) {
+      list.append(h("div", { class: "fleet-row" },
+        h("span", { class: "label" }, "fleets"),
+        ...fleets.map((f) => {
+          const tone = chatTone(s, { level: "fleet", fleet: f });
+          return h("button", { type: "button", class: tone ? `tone-${tone}` : "", "data-fleet": f, "aria-label": `Open the chat of the fleet ${f}`, onclick: () => this.a.openChat(`fleet:${f}`) },
+            tone ? h("span", { class: "dot" }) : null, f);
+        })));
+    }
+    for (const at of ["covey", ...fleets.map((f) => `fleet:${f}`)] as ChatAt[]) { const pick = this.chatChooser(s, at); if (pick) list.append(pick); }
+  }
+
+  /** The dot of a project's chat, while it has something to say. */
+  private chatDot(s: State, row: ProjectRow): HTMLElement | null {
+    const tone = chatTone(s, projectScope(row));
+    return tone ? h("span", { class: `chat-dot tone-${tone}`, title: "the chat of this project" }, h("span", { class: "dot" })) : null;
+  }
+
+  private foldButton(row: ProjectRow, folded: boolean): HTMLElement {
+    return h("button", { class: "chevron", type: "button", "aria-label": `${folded ? "Unfold" : "Fold"} ${row.title}`, "aria-expanded": String(!folded), onclick: (ev) => { ev.stopPropagation(); this.a.toggleFold(row.key); } }, folded ? "›" : "⌄");
+  }
+
+  /** Which machine a chat starts on, while the reader is choosing. */
+  private chatChooser(s: State, at: ChatAt): HTMLElement | null {
+    const pick = chatChoice(s, at);
+    if (!pick) return null;
     return h("div", { class: "chooser" },
-      h("span", { class: "label" }, "Start the covey chat on"),
-      ...keys.map((key) => h("button", { type: "button", "data-machine": key, onclick: () => this.a.openChat(key) }, s.machines.get(key)?.name ?? key)),
+      h("span", { class: "label" }, pick.title),
+      ...pick.keys.map((key) => h("button", { type: "button", "data-machine": key, onclick: () => this.a.openChat(at, key) }, s.machines.get(key)?.name ?? key)),
     );
   }
 

@@ -54,6 +54,7 @@ function machine(id: string) {
         case "thread.readFile": return engine.readThreadFile(q.threadId, q.path);
         case "thread.export": return engine.exportThread(q.threadId);
         case "thread.import": return engine.importChat(q.export);
+        case "chat.importScoped": return engine.importChat(q.export, (p as { projectId?: string }).projectId);
         case "chat.putFile": return engine.putChatFile(q.threadId, q.path, q.bytes);
         case "command": return engine.dispatch(p as CommandEnvelope);
       }
@@ -123,6 +124,35 @@ test("the moved chat's session holds the target's own admin key", async (t) => {
   assert.ok(key, "the new session has an admin key");
   assert.ok(b.engine.isAdminKey(key), "and it is box's own");
   assert.ok(!a.engine.isAdminKey(key), "which dylan does not accept");
+});
+
+test("a project chat moves to the machine that holds the same project, and to no other", async (t) => {
+  const [a, b] = [machine("dylan"), machine("box")];
+  t.after(() => { a.cleanup(); b.cleanup(); });
+  const covey = await a.engine.openChat();
+  await a.engine.dispatch({ type: "project.create", local: "notes", commandId: randomUUID() });
+  const mine = a.db.listProjects().find((p) => p.localId === "notes")!;
+  const chat = await a.engine.openScopedChat(mine.id);
+  const none = planChatMove(a.side(), b.side(), chat.threadId);
+  assert.ok("error" in none && /box does not hold the project notes, so its chat cannot live there/.test(none.error), JSON.stringify(none));
+
+  await b.engine.dispatch({ type: "project.create", local: "notes", commandId: randomUUID() });
+  const there = b.db.listProjects().find((p) => p.localId === "notes")!;
+  // box holds a covey chat, which is another chat and no reason to refuse.
+  await b.engine.openChat();
+  const plan = planChatMove(a.side(), b.side(), chat.threadId);
+  assert.ok(!("error" in plan), JSON.stringify(plan));
+  assert.match(plan.summary, /^Move the project chat of notes from dylan to box/);
+  const moved = await moveChat(a.call, b.call, plan, { from: "dylan", to: "box" });
+  const landed = b.db.getProject(b.db.getThread(moved.threadId)!.projectId)!;
+  assert.equal(landed.chatOf, there.id, "it is about the project box holds");
+  assert.deepEqual(await b.engine.openScopedChat(there.id), { projectId: landed.id, threadId: moved.threadId });
+  assert.equal(a.db.getProject(chat.projectId), null, "the first copy is gone");
+  assert.ok(a.db.getThread(covey.threadId), "and the covey chat of dylan stays");
+
+  const second = await a.engine.openScopedChat(mine.id);
+  const held = planChatMove(a.side(), b.side(), second.threadId);
+  assert.ok("error" in held && /box already holds a project chat for notes/.test(held.error), JSON.stringify(held));
 });
 
 test("a target that holds a chat is refused by name, and nothing changes", async (t) => {
