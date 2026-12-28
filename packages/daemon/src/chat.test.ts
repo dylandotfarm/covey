@@ -7,6 +7,8 @@
  * And over a real socket on loopback: an ordinary thread is refused by name,
  * the chat is not, and a delete waits on the reader's approval.
  */
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -24,7 +26,7 @@ import { Updater } from "./update.js";
 import { ClaudeUpdater } from "./claudeUpdate.js";
 import { AppBuilder } from "./appBuild.js";
 import { COVEY_CHAT_PREAMBLE, COVEY_LOCAL_PREAMBLE, preambleFor } from "./plugin.js";
-import { CHAT_READ_COMMANDS, describeDestructive } from "./chat.js";
+import { CHAT_READ_COMMANDS, chatKey, describeDestructive } from "./chat.js";
 import type { DaemonConfig } from "./config.js";
 
 /** What an rpc that failed rejects with: the daemon's code and its sentence. */
@@ -345,6 +347,7 @@ test("the approval names what goes with a delete", () => {
   assert.equal(describeDestructive({ type: "project.delete", projectId: "p" }, look), "Delete the project Api and its 3 threads on this machine, with their transcripts and worktrees");
   assert.equal(describeDestructive({ type: "thread.delete", threadId: "t" }, look), "Delete the thread \"Fix login\" of Api, with its transcript and worktree");
   assert.equal(describeDestructive({ type: "project.delete", projectId: "p" }, look, "box"), "Delete the project Api and its 3 threads on box, with their transcripts and worktrees");
+  assert.equal(describeDestructive({ type: "project.delete", projectId: "p" }, { ...look, hasChat: () => true }, "box"), "Delete the project Api, its 3 threads and its project chat on box, with their transcripts and worktrees");
   assert.equal(describeDestructive({ type: "thread.delete", threadId: "gone" }, look, "box"), "Delete the thread gone, which box does not hold");
 });
 
@@ -492,4 +495,42 @@ test("a project's chat goes with the project", async (t) => {
   await s.send({ type: "project.delete", projectId: "p1" });
   assert.equal(s.db.getProject(chat.projectId), null);
   assert.equal(s.db.getThread(chat.threadId), null);
+});
+
+test("the approval of a project's delete names its chat", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  await s.engine.openScopedChat("p1");
+  const chat = await s.engine.openChat();
+  await s.turn(chat.threadId); // the reader spoke, so the chat may prompt
+  const gone = s.engine.adminCommand({ type: "project.delete", projectId: "p1" }, chat.threadId);
+  const ask = await pendingAsk(s.engine, chat.threadId);
+  assert.match(ask.summary, /^Delete the project Notes, its 0 threads and its project chat on this machine/);
+  await s.send({ type: "approval.respond", threadId: chat.threadId, requestId: ask.requestId, behavior: "deny" });
+  await assert.rejects(gone);
+});
+
+test("a project chat hears that its own move failed, from the real background step", async (t) => {
+  const s = setup();
+  t.after(s.cleanup);
+  const open = await socket(s.engine, t);
+  const { ws, rpc } = await open();
+  const chat = await s.engine.openScopedChat("p1");
+  const key = chatKey((s.engine as unknown as { adminKey: string }).adminKey, chat.projectId);
+  const port = new URL(ws.url).port;
+  // The step `defer` starts, as a process of its own. No machine is called
+  // box here, so the move fails after the reader's yes.
+  const cli = fileURLToPath(new URL("../../cli/dist/index.js", import.meta.url));
+  const env = { ...process.env, COVEY_HOME: s.dir, COVEY_CONFIG: s.dir, COVEY_PORT: port, COVEY_THREAD_ID: chat.threadId, COVEY_ADMIN_KEY: key };
+  const code = await new Promise((res) => execFile(process.execPath, [cli, "admin", "chat", "move", "--to", "box", "--finish", "--token", "tok"], { env }, (e) => res(e?.code ?? 0)));
+  assert.equal(code, 1);
+  const said = s.engine.threadSnapshot(chat.threadId).items.filter((i) => i.kind === "user").map((i) => (i as { text: string }).text);
+  assert.equal(said.length, 1);
+  assert.match(said[0]!, /The move of this chat to box did not happen: this machine knows no machine called box/);
+
+  // Speaking there is the whole of it: the chat's own thread takes nothing else.
+  await rpc("hello", { protocolVersion: 1, client: "covey chat", threadId: chat.threadId, adminKey: key });
+  for (const command of [{ type: "thread.archive", threadId: chat.threadId, archived: true }, { type: "thread.delete", threadId: chat.threadId }]) {
+    await assert.rejects(rpc("admin.command", { command }), (e: RpcError) => e.code === "forbidden", command.type);
+  }
 });

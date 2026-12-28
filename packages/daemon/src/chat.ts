@@ -70,11 +70,13 @@ export function chatKey(secret: string, projectId: string): string {
  * command must act on the chat's own project or on a thread of it.
  * `projectOf` answers the project of a thread, or null.
  */
-export function projectReachError(cmd: Command, own: { id: string; title: string }, projectOf: (threadId: string) => string | null): string | null {
+export function projectReachError(cmd: Command, own: { id: string; chat: string; title: string }, projectOf: (threadId: string) => string | null): string | null {
   const outside = `this is the chat of the project ${own.title}, and it acts on that project only. Ask the fleet chat or the covey chat for the rest`;
   if (cmd.type === "project.delete" && cmd.projectId === own.id) return `a project chat goes with its project, so it cannot delete ${own.title}. Ask the reader to do it, or the covey chat`;
   if (cmd.type === "model.apply") return cmd.scope === "project" && cmd.projectId === own.id ? null : outside;
   if ("projectId" in cmd) return cmd.projectId === own.id ? null : outside;
+  // The chat may speak in its own conversation: a failed move of the chat is told there (`adminChat.ts`).
+  if (cmd.type === "turn.send" && projectOf(cmd.threadId) === own.chat) return null;
   if ("threadId" in cmd) return projectOf(cmd.threadId) === own.id ? null : outside;
   return outside;
 }

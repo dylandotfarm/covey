@@ -634,6 +634,7 @@ async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command
       project: (id) => snap.projects.find((p) => p.id === id) ?? null,
       thread: (id) => snap.threads.find((t) => t.id === id) ?? null,
       threadsOf: (id) => snap.threads.filter((t) => t.projectId === id).length,
+      hasChat: (id) => snap.projects.some((p) => p.chatOf === id),
     }, there.name);
     await here.call("admin.ask", { summary, command });
   }
@@ -729,9 +730,17 @@ export async function reachMachine(
   const want = name.toLowerCase();
   if (info.name.toLowerCase() === want) return null;
   const { reached, missed } = await reachFleet(here, info, connect, budgetMs, opened, every);
-  const hit = reached.find((r) => r.name.toLowerCase() === want || r.saved.toLowerCase() === want);
-  if (hit) return hit;
+  const hits = reached.filter((r) => [r.name, r.saved, r.info.machineId].some((n) => n.toLowerCase() === want));
+  // Two fleets may each have a machine of this name. The one in the chat's own
+  // fleet is the one the reader means; with none there, covey does not choose.
+  const own = hits.find((r) => fleetKey(fleetOf(r.info.settings?.fleet)) === fleetKey(fleetOf(info.settings?.fleet)));
+  if (own) return own;
   const away = missed.find((m) => m.name.toLowerCase() === want);
+  if (hits.length === 1 && !away) return hits[0]!;
+  if (hits.length > 0) {
+    const which = hits.map((r) => `${r.info.machineId} in the fleet ${fleetOf(r.info.settings?.fleet)}`).join(", ");
+    return { error: `more than one machine is called ${name}: ${which}${away ? ", and one that did not answer" : ""}. Name one by its id. Nothing was changed` };
+  }
   if (away) return { error: `${away.name} did not answer: ${away.why}. Nothing was changed there` };
   const names = [info.name, ...reached.map((r) => r.name)];
   return { error: `no machine of ${every ? "any" : "this"} fleet is called ${name}. ${every ? "The machines are" : "The fleet is"} ${names.join(", ")}${missed.length ? `, and ${missed.map((m) => m.name).join(", ")} did not answer` : ""}` };

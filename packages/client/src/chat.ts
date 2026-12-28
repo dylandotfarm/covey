@@ -146,7 +146,7 @@ export function chatOpenError(message: string, machine: string, scope?: ChatScop
  */
 export function describeDestructive(
   cmd: Command,
-  look: { project(id: string): Project | null; thread(id: string): Thread | null; threadsOf(projectId: string): number },
+  look: { project(id: string): Project | null; thread(id: string): Thread | null; threadsOf(projectId: string): number; hasChat?(projectId: string): boolean },
   machine?: string,
 ): string {
   const where = machine ? `on ${machine}` : "on this machine";
@@ -154,7 +154,9 @@ export function describeDestructive(
     const p = look.project(cmd.projectId);
     if (!p) return `Delete the project ${cmd.projectId}, which ${machine ?? "this machine"} does not hold`;
     const n = look.threadsOf(p.id);
-    return `Delete the project ${p.title} and its ${n} thread${n === 1 ? "" : "s"} ${where}, with their transcripts and worktrees`;
+    const threads = `its ${n} thread${n === 1 ? "" : "s"}`;
+    // The project's chat goes with it, and it is not one of the threads the reader sees counted.
+    return `Delete the project ${p.title}${look.hasChat?.(p.id) ? `, ${threads} and its project chat` : ` and ${threads}`} ${where}, with their transcripts and worktrees`;
   }
   if (cmd.type === "thread.delete") {
     const t = look.thread(cmd.threadId);

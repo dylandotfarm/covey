@@ -671,8 +671,15 @@ reader, and only then exports, imports and marks the old copy moved. Without
 `--project` the thread lands in the project of the same repository and base on
 that machine, or covey makes one there. `project copy` makes the other machine
 a member of the project's pool and takes nothing away, so it asks nobody. To
-retire a machine, move its threads, then delete its project with
-`project delete`, which asks.
+retire a machine:
+
+1. Copy each project that must live on with `project copy`.
+2. Move its threads with `thread move`.
+3. Move the chat of each project, and the fleet chat or the covey chat, when
+   the machine holds one. Only a chat moves itself, so tell the reader to ask
+   for the move in that chat, or to use the palette row of the terminal.
+4. Delete each project with `project delete`, which asks. **The delete also
+   deletes the project's chat and its transcript**, and the prompt says so.
 
 **The chat moves itself.** When the reader says "move yourself to box", run
 `covey admin chat move --to box`. It moves the chat you are, at any level. A
@@ -968,7 +975,10 @@ The rules:
   admin machines` names the fleet of a machine that is in another one. Never
   put work of one fleet on a machine of another unless the reader names that
   machine: the reader drew the line on purpose. A fleet chat and a project
-  chat do not cross it, and `--on` refuses a machine on the other side.
+  chat do not cross it, and `--on` refuses a machine on the other side. When
+  two fleets each have a machine of one name, the name means the one in the
+  chat's own fleet. When neither is in it, covey refuses and prints the id of
+  each: pass that id to `--on`.
 
 ## Secrets: use them by name, never print one
 

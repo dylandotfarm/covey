@@ -447,3 +447,31 @@ test("a project chat sees its own project alone, here and on another machine, an
     assert.ok(f.calls.slice(before).every(([who, m]) => who === "here" && (m === "hello" || m === "admin.check")), `${line} sent nothing`);
   }
 });
+
+test("a name two fleets share means the chat's own fleet, and is refused when neither machine is in it", async () => {
+  const reach: AdminReach = { level: "covey" };
+  const on = async (peers: Parameters<typeof fakeFleet>[0], name = "box") => {
+    const f = fakeFleet(peers, { reach });
+    const out = await runAdmin({ kind: "projects", on: name }, CHAT_ENV, f.connect, 50);
+    return { out, asked: f.calls.filter(([, m]) => m === "shell.snapshot").map(([who]) => who) };
+  };
+  const work = { name: "box-w", calls: "box", fleet: "work", machineId: "m-w" };
+  const home = { name: "box-h", calls: "box", fleet: "home", machineId: "m-h" };
+  assert.deepEqual((await on([work, { name: "box" }])).asked, ["box"], "its own fleet wins, whatever the order");
+  const two = await on([work, home]);
+  assert.match(two.out.lines[0]!, /more than one machine is called box: m-w in the fleet work, m-h in the fleet home. Name one by its id/);
+  assert.deepEqual(two.asked, []);
+  assert.deepEqual((await on([work, home], "m-h")).asked, ["box-h"], "the id is the way to name one");
+  // One that sleeps may be the machine the reader means.
+  assert.match((await on([work, { name: "box", asleep: true }])).out.lines[0]!, /and one that did not answer/);
+  assert.deepEqual((await on([work])).asked, ["box-w"]);
+});
+
+test("a project delete on another machine names the chat that goes with it", async () => {
+  const notes = SNAP.projects[1]!;
+  const snap = { ...SNAP, projects: [...SNAP.projects, { ...notes, id: "talk", localId: `.covey-project-${notes.id}`, chatOf: notes.id }] };
+  const f = fakeFleet([{ name: "box", snap }]);
+  await runAdmin(request("admin project delete notes --on box") as AdminVerb, CHAT_ENV, f.connect, 50);
+  const ask = f.calls.find(([, m]) => m === "admin.ask")![2] as { summary: string };
+  assert.match(ask.summary, /and its project chat on box/);
+});

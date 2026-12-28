@@ -219,16 +219,18 @@ function removeProjectKey(app: AppCtx, row: SidebarRow): void {
   // disk either way; the rows and the threads go.
   const pool = row.pool ?? [];
   const name = (k: string) => machineLabel(state, k);
+  // The chat of the project goes with it, so the label says so where there is one.
+  const chat = (xs: typeof pool) => xs.some((x) => [...(state.machines.get(x.machine)?.projects.values() ?? [])].some((p) => p.chatOf === x.projectId));
   // A machine key is a URL, so it can never read as `no` or `all`.
   const opts: PickOption[] = [
     { id: "no", label: "Cancel" },
-    ...(pool.length > 1 ? [{ id: "all", label: `Remove from every machine (${poolMachines(pool)}) and delete its threads` }] : []),
+    ...(pool.length > 1 ? [{ id: "all", label: `Remove from every machine (${poolMachines(pool)}) and delete its threads${chat(pool) ? " and its chat" : ""}` }] : []),
     // A machine that holds the repository twice, as a clone and as a
     // checkout from before, gets a row for each, named by kind.
     ...pool.map((x) => {
       const twice = pool.filter((y) => y.machine === x.machine).length > 1;
       const what = twice ? ` (${x.project.kind === "clone" ? "the clone" : "your checkout"})` : "";
-      return { id: `${x.machine}\n${x.projectId}`, label: pool.length > 1 ? `Remove from ${name(x.machine)}${what} and delete its threads there` : "Remove project and all its threads", hint: name(x.machine) };
+      return { id: `${x.machine}\n${x.projectId}`, label: pool.length > 1 ? `Remove from ${name(x.machine)}${what} and delete its threads${chat([x]) ? " and its chat" : ""} there` : chat([x]) ? "Remove project, all its threads and its chat" : "Remove project and all its threads", hint: name(x.machine) };
     }),
   ];
   return openPick(`Remove project "${row.project!.title}"?`, opts, (id) => {

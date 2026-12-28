@@ -1383,7 +1383,7 @@ export class Engine {
     const bad = adminCommandError(String((cmd as { type?: unknown })?.type), cmd);
     if (bad) throw new EngineError("unsupported", bad);
     if (chat && chatLevel(chat) === "project") {
-      const own = { id: chat.chatOf ?? "", title: this.db.getProject(chat.chatOf ?? "")?.title ?? chat.title };
+      const own = { id: chat.chatOf ?? "", chat: chat.id, title: this.db.getProject(chat.chatOf ?? "")?.title ?? chat.title };
       const outside = projectReachError(cmd, own, (id) => this.db.getThread(id)?.projectId ?? null);
       if (outside) throw new EngineError("forbidden", outside);
     }
@@ -1392,6 +1392,7 @@ export class Engine {
         project: (id) => this.db.getProject(id),
         thread: (id) => this.db.getThread(id),
         threadsOf: (id) => this.db.listThreads().filter((t) => t.projectId === id).length,
+        hasChat: (id) => this.db.listProjects().some((p) => p.chatOf === id),
       });
       await this.adminAsk(caller, summary, cmd, signal);
     }
