@@ -38,6 +38,7 @@ import type { PanelStored } from "./panels.js";
  *  command_receipts                 — idempotency for retried commands
  *  secrets                          — a project's or a thread's environment (#126)
  *  extensions                       — the scope record and approval of each extension (#248)
+ *  shared_agreed                    — what a shared folder and a peer last held in common
  *  events                           — the journal of events and what each one did (#251)
  */
 /** Take over the database that the previous name of this program wrote. The
@@ -149,6 +150,9 @@ export class Db {
       CREATE TABLE IF NOT EXISTS source_seen (
         ext TEXT NOT NULL, source TEXT NOT NULL, key TEXT NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL,
         PRIMARY KEY (ext, source, key));
+      CREATE TABLE IF NOT EXISTS shared_agreed (
+        folder TEXT NOT NULL, peer TEXT NOT NULL, json TEXT NOT NULL,
+        PRIMARY KEY (folder, peer));
       CREATE TABLE IF NOT EXISTS panel_state (
         ext TEXT NOT NULL, panel TEXT NOT NULL, json TEXT NOT NULL,
         PRIMARY KEY (ext, panel));
@@ -328,6 +332,17 @@ export class Db {
   }
   clearPanels(ext: string) {
     this.sql.prepare("DELETE FROM panel_state WHERE ext = ?").run(ext);
+  }
+  /** What the shared folder `folder` and the machine `peer` held in common after their last sync. */
+  sharedAgreed(folder: string, peer: string): Record<string, string> {
+    const r = this.sql.prepare("SELECT json FROM shared_agreed WHERE folder = ? AND peer = ?").get(folder, peer) as { json: string } | undefined;
+    return r ? JSON.parse(r.json) : {};
+  }
+  putSharedAgreed(folder: string, peer: string, agreed: Record<string, string>) {
+    this.sql.prepare("INSERT OR REPLACE INTO shared_agreed(folder,peer,json) VALUES(?,?,?)").run(folder, peer, JSON.stringify(agreed));
+  }
+  forgetSharedAgreed(folder: string) {
+    this.sql.prepare("DELETE FROM shared_agreed WHERE folder = ?").run(folder);
   }
   getSourceState(ext: string, source: string): SourceState | null {
     const r = this.sql.prepare("SELECT json FROM source_state WHERE ext = ? AND source = ?").get(ext, source) as { json: string } | undefined;

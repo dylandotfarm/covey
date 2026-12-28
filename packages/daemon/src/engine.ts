@@ -17,7 +17,8 @@ import type { AgentBackend, AgentCapabilities, AgentModels, AgentSession, Sessio
 import { claudeBackend, type QueryFactory } from "./claudeBackend.js";
 import { acpBackend } from "./acpBackend.js";
 import { acpAgent } from "./acpAgents.js";
-import { preambleFor, preambleWithoutPlugin } from "./plugin.js";
+import { SharedFiles, sharedEnv } from "./sharedFiles.js";
+import { preambleFor, preambleWithoutPlugin, sharedNote } from "./plugin.js";
 import { setupChecklist } from "./setup.js";
 import { describeScope, Extensions, readScope } from "./extensions.js";
 import { SourceRunner } from "./sources.js";
@@ -31,7 +32,7 @@ import { keepFilePaths, redactDeep, redactor, unredactor } from "./redact.js";
 import { threadFileTarget } from "./threadFiles.js";
 import { normaliseRemote, projectSlug, repositoryNames, publishDirectory, listRemoteBranches, remoteUrl, currentBranch, createWorktree, removeWorktree, restoreWorktree, isGitRepo, gitInfo, defaultBranchRef, baseBranchRef, remoteHasBranch, isBranchName, cleanStartBase, cleanStartNote, cloneBare, fetchBranch, trackBranch, worktreePath, captureCheckpoint, diffCheckpoints, patchBetween, deleteCheckpointRefs, restoreTree, type CleanStart } from "./git.js";
 import { materialiseAttachments, attachmentsDir, keepAttachmentFile, removeThreadFiles, reserveUploadPath, storeShownFiles, threadFilesDir, type ShownFile } from "./attachments.js";
-import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, defaultLiveSessionLimit, DEFAULT_SESSION_IDLE_MINUTES, SESSION_MEMORY_BYTES, fleetSetting, projectsDir, readPeers, savePeers } from "./config.js";
+import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, sharedDir, defaultLiveSessionLimit, DEFAULT_SESSION_IDLE_MINUTES, SESSION_MEMORY_BYTES, fleetSetting, projectsDir, readPeers, savePeers } from "./config.js";
 import { peerFor, relayAsk } from "./peerRelay.js";
 import { generateTitle, fallbackTitle, issueTitle } from "./title.js";
 import { ChainTracker, summariseActivity } from "./activity.js";
@@ -41,7 +42,7 @@ import { summariseReply } from "./digest.js";
 import { isAuthFailure, credentialStamp } from "./auth.js";
 import { isUsageLimit, planUsageLimit, usageLimitNote, withoutReset, USAGE_LIMIT_MAX_ROUNDS } from "./usageLimit.js";
 import { DECISION_PROVIDERS, DECISION_THRESHOLD_MIN, decisionThreshold, decisionThresholdOf, type DecisionAnswer, type DecisionPatch, type DecisionProvider, type DecisionReport } from "@covey/protocol";
-import type { DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
+import type { SharedFolder, DecisionSettings, Attachment, PullRequestAttachment, TurnDiff, ProjectGit, SlashCommandInfo, PathEntry, TurnUsage, UsageGroupBy, UsageQuery, UsageReport, RunIssue, RunPullRequest, AuditFinding, GateVerdict, MemberDiff, MergeParty, QueueEntryWire, QueuePosition, RegressionEvidence, RunMemberRef, RunMemberState, PullRequestWatch, WatchState, WatchRole, MergePolicy, MergeMethod, GitHubAction, GitHubItem, ReviewRequirement, ReviewerRecord, ReviewerState } from "@covey/protocol";
 import { COVEY_EVENT_KINDS, reviewStanding, type CoveyEvent, type ExtensionOwner, type JournalEvent, type RuleTestReport } from "@covey/protocol";
 import { cloneUrlsFor, GH_CWD } from "./repos.js";
 import { builtinPreset } from "./integrate/builtin.js";
@@ -153,6 +154,8 @@ export interface EngineOptions {
   backend?: AgentBackend;
   /** Where the extension directories are (#248). With none, `<COVEY_HOME>/extensions`. */
   extensionsDir?: string;
+  /** Where the shared folders are. With none, `sharedDir()`. */
+  sharedDir?: string;
   /** The backend for a thread that runs an ACP agent (#250), by agent id.
    *  With none, the engine builds `acpBackend` for each agent `acpAgents.ts`
    *  knows, and `thread.create` refuses any other id. */
@@ -348,6 +351,8 @@ export class Engine {
    * session behind them, so `approval.respond` looks here first.
    */
   private daemonAsks = new Map<string, { item: ApprovalItem; settle: (status: "allowed" | "denied" | "expired") => void }>();
+  /** The shared folders of this machine: one for each project, one for the fleet, one for all of covey. */
+  readonly shared: SharedFiles;
   /** The extensions of this machine (#248): the directories, the scope records and the approvals. */
   readonly extensions: Extensions;
   /**
@@ -369,6 +374,7 @@ export class Engine {
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
     this.backend = opts.backend ?? claudeBackend(db, opts.spawn);
     this.extensions = new Extensions(db, opts.extensionsDir ?? join(dataDir(), "extensions"), (m) => opts.log?.(m), () => this.machine.name, () => this.machine.machineId, () => this.machine.settings.fleet ?? null);
+    this.shared = new SharedFiles(db, opts.sharedDir ?? sharedDir(), () => this.machine.settings.fleet);
     this.events = this.makeEventBus();
     this.sources = new SourceRunner({ db, extensions: this.extensions, now: () => this.now(), emit: (d) => this.events.emit(d), changed: () => this.publishExtensions(), log: (m) => opts.log?.(m) });
     this.panels = new PanelRunner({ db, extensions: this.extensions, now: () => this.now(), journal: (kind, limit) => this.db.listEvents({ kind, limit }), changed: () => this.publishPanels(), log: (m) => opts.log?.(m) });
@@ -4119,6 +4125,7 @@ export class Engine {
       cwd,
       cols,
       rows,
+      env: { ...process.env, ...sharedEnv(this.sharedFor(t.projectId)) },
       onEvent: (ev) => this.emitTerminal(id, t.id, ev),
     }));
     this.terminals.set(t.id, term);
@@ -4185,7 +4192,7 @@ export class Engine {
       panel: false, drew: false, output: null,
     };
     this.persistItem(item);
-    const run = new ShellRun(item, { cols: clampSize(p.cols, 80), rows: clampSize(p.rows, 24) }, {
+    const run = new ShellRun(item, { cols: clampSize(p.cols, 80), rows: clampSize(p.rows, 24), env: { ...process.env, ...sharedEnv(this.sharedFor(t.projectId)) } }, {
       persist: (i) => { this.persistItem(i); },
       emit: (id, threadId, ev) => this.emitTerminal(id, threadId, ev),
       ended: (i, quiet) => {
@@ -4670,13 +4677,27 @@ export class Engine {
    * none of them. A suspended extension gives nothing, and the thread is told
    * which file changed, once for each change.
    */
-  private sessionPlugins(t: Thread, p: Project, takesPlugins: boolean): { plugins?: string[]; systemPromptAppend?: string } {
+  private sessionPlugins(t: Thread, p: Project, takesPlugins: boolean, shared: SharedFolder[]): { plugins?: string[]; systemPromptAppend?: string } {
     const own = this.opts.plugins ?? [];
-    if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preambleFor(p, this.forgeKindOf(p)), own) } : {};
+    const preamble = [preambleFor(p, this.forgeKindOf(p)), ...(shared.length ? [sharedNote(shared)] : [])].join("\n\n");
+    if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preamble, own) } : {};
     const ext = this.extensions.useExtensions(p, fleetOf(this.machine.settings.fleet), t.id);
     for (const s of ext.suspended) if (s.once) this.note(t.id, "warning", s.text);
     const plugins = [...own, ...ext.plugins];
-    return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preambleFor(p, this.forgeKindOf(p)) } : {}) };
+    return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preamble } : {}) };
+  }
+
+  /**
+   * The shared folders of a thread. A disk that refuses to make them costs
+   * the folders and never the session or the shell.
+   */
+  private sharedFor(projectId: string): SharedFolder[] {
+    try {
+      return this.shared.forProject({ id: projectId });
+    } catch (e) {
+      this.opts.log?.(`shared folders are not available: ${e instanceof Error ? e.message : String(e)}`);
+      return [];
+    }
   }
 
   private async startSession(t: Thread, live: AgentSession | undefined): Promise<AgentSession> {
@@ -4700,6 +4721,7 @@ export class Engine {
     // The project's environment with the thread's own on top. Read here, at
     // the start, so it is the environment of every tool call the session makes.
     const secrets = threadEnv(this.db, p.id, t.id);
+    const shared = this.sharedFor(p.id);
     const session = backend.create(
       {
         threadId: t.id, sessionId: t.sessionId, projectId: p.id, cwd: t.worktreePath ?? p.workspaceRoot,
@@ -4711,7 +4733,8 @@ export class Engine {
         // note that names a skill the session cannot load is worse than none.
         // An agent that takes no plugin gets the note with the skill's file
         // named in it, which any agent with a shell can read (#250).
-        ...this.sessionPlugins(t, p, caps.plugins),
+        ...this.sessionPlugins(t, p, caps.plugins, shared),
+        ...(shared.length ? { sharedFolders: shared } : {}),
         // The admin tier goes to the covey chat and to nothing else (#247).
         ...(isChatProject(p) ? { adminKey: this.adminKey } : {}),
       },

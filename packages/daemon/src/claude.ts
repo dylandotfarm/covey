@@ -3,7 +3,8 @@ import type { Options, Query, SDKMessage, SDKUserMessage, PermissionResult, Perm
 // machine runs, and it binds the executable onto every query (`sdk.ts`).
 import { query } from "./sdk.js";
 import { randomUUID } from "node:crypto";
-import type { PermissionMode, TimelineItem, ToolBackground, ApprovalItem, QuestionItem, QuestionAsk, Attachment, ModelCounts, TurnUsage } from "@covey/protocol";
+import { sharedEnv } from "./sharedFiles.js";
+import type { SharedFolder, PermissionMode, TimelineItem, ToolBackground, ApprovalItem, QuestionItem, QuestionAsk, Attachment, ModelCounts, TurnUsage } from "@covey/protocol";
 import { summariseTool } from "./toolSummary.js";
 import { toCommandInfos } from "./slashCommands.js";
 import { attachmentBlocks } from "./attachments.js";
@@ -50,6 +51,9 @@ export interface SessionParams {
    * covey sets itself can be one of these (`secretKeyError`).
    */
   secrets?: Record<string, string>;
+  /** The shared folders of the thread (`sharedFiles.ts`): their paths go into
+   *  the environment, and the session may read and write them. */
+  sharedFolders?: SharedFolder[];
   /**
    * The daemon's admin key, for the covey chat's session alone (#247). It goes
    * into the environment as `COVEY_ADMIN_KEY`, which `covey admin` hands back
@@ -254,6 +258,7 @@ export class ClaudeSession implements AgentSession {
         ...this.params.secrets,
         COVEY_THREAD_ID: this.params.threadId,
         COVEY_PROJECT_ID: this.params.projectId,
+        ...sharedEnv(this.params.sharedFolders ?? []),
         ...(this.params.adminKey ? { [ADMIN_KEY_ENV]: this.params.adminKey } : {}),
       },
       // The covey chat runs covey's own read-only commands with no approval
@@ -261,6 +266,11 @@ export class ClaudeSession implements AgentSession {
       // with it and with nothing else.
       ...(this.params.adminKey ? { allowedTools: [...CHAT_READ_RULES] } : {}),
       ...(this.params.model ? { model: this.params.model } : {}),
+      // The settings key and not the option `additionalDirectories`. The
+      // option loads the skills, commands and agents under `.claude/` of each
+      // directory, so any thread could give a skill to every other session.
+      // The settings key gives access to the files and loads nothing.
+      ...(this.params.sharedFolders?.length ? { settings: { permissions: { additionalDirectories: this.params.sharedFolders.map((f) => f.path) } } } : {}),
       ...(this.params.additionalDirectories ? { additionalDirectories: this.params.additionalDirectories } : {}),
       ...(this.params.plugins?.length ? { plugins: this.params.plugins.map((path) => ({ type: "local" as const, path })) } : {}),
       ...(this.params.resume ? { resume: this.params.sessionId } : { sessionId: this.params.sessionId }),

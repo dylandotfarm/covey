@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, isChatProject, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery, type AskRelay } from "@covey/protocol";
+import { PROTOCOL_VERSION, isChatProject, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery, type AskRelay, type SharedRef, type SharedScope } from "@covey/protocol";
+import { SharedFilesError } from "./sharedFiles.js";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
 import { serveApk } from "./apk.js";
@@ -381,8 +382,8 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
       case "thread.markMoved":
         engine.markMoved(p.threadId, p.machineId, p.newThreadId);
         return null;
-      case "models.list":
-        return engine.models();
+      case "models.list": return engine.models();
+      case "shared.folders": case "shared.manifest": case "shared.read": case "shared.write": case "shared.agree": return sharedRpc(engine, req.method, p);
       case "thread.listDir":
         return engine.listThreadDir(p.threadId, String(p.dir ?? ""));
       case "thread.readFile":
@@ -625,6 +626,43 @@ function tellCurrent(engine: Engine, o: ServerOptions, send: (m: WireFromDaemon)
   if (held.length > 0) send({ push: "panel.updated", panels: held });
   return engine.onPanels((panels) => send({ push: "panel.updated", panels }));
 }
+
+/**
+ * The shared folders. The socket is the whole gate, as it is for
+ * `thread.readFile`: a client that may open a shell on this machine may
+ * already read and write every file in them.
+ */
+async function sharedRpc(engine: Engine, method: "shared.folders" | "shared.manifest" | "shared.read" | "shared.write" | "shared.agree", p: SharedParams) {
+  const ref: SharedRef = { scope: p.scope as SharedScope, ...(p.projectId ? { projectId: String(p.projectId) } : {}) };
+  const peer = String(p.peer ?? "");
+  try {
+    switch (method) {
+      case "shared.folders": {
+        const t = p.threadId ? engine.db.getThread(String(p.threadId)) : null;
+        if (p.threadId && !t) throw new EngineError("not_found", "thread not found");
+        return { folders: await engine.shared.list(t?.projectId ?? ref.projectId ?? null) };
+      }
+      case "shared.manifest": return await engine.shared.manifest(ref, peer);
+      case "shared.read": return engine.shared.read(ref, String(p.path ?? ""));
+      case "shared.write": {
+        if (p.bytes !== null && typeof p.bytes !== "string") throw new EngineError("bad_request", "shared.write takes the bytes as base64, or null to delete the file");
+        engine.shared.write(ref, { path: String(p.path ?? ""), bytes: p.bytes, executable: p.executable === true, expect: typeof p.expect === "string" ? p.expect : null });
+        return null;
+      }
+      case "shared.agree": {
+        const agreed = Object.entries((p.agreed ?? {}) as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string");
+        engine.shared.agree(ref, peer, Object.fromEntries(agreed));
+        return null;
+      }
+    }
+  } catch (e) {
+    if (e instanceof SharedFilesError) throw new EngineError(e.code, e.message);
+    throw e;
+  }
+}
+
+/** What a client sent, before anything checked it. */
+interface SharedParams { scope?: unknown; projectId?: unknown; threadId?: unknown; peer?: unknown; path?: unknown; bytes?: unknown; executable?: unknown; expect?: unknown; agreed?: unknown }
 
 /**
  * The three calls that change an extension (#248). A connection that names a

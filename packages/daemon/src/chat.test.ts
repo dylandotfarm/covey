@@ -23,7 +23,7 @@ import { startServer } from "./server.js";
 import { Updater } from "./update.js";
 import { ClaudeUpdater } from "./claudeUpdate.js";
 import { AppBuilder } from "./appBuild.js";
-import { COVEY_CHAT_PREAMBLE, COVEY_LOCAL_PREAMBLE, preambleFor } from "./plugin.js";
+import { COVEY_CHAT_PREAMBLE, COVEY_LOCAL_PREAMBLE, preambleFor, sharedNote } from "./plugin.js";
 import { CHAT_READ_COMMANDS, describeDestructive } from "./chat.js";
 import type { DaemonConfig } from "./config.js";
 
@@ -171,8 +171,8 @@ test("the chat's session holds the admin key and its own note, and no other sess
   assert.match(adminEnv.COVEY_ADMIN_KEY!, /^[0-9a-f]{64}$/);
   assert.equal(s.engine.isAdminKey(adminEnv.COVEY_ADMIN_KEY), true);
   assert.equal(s.engine.isAdminKey("inherited-from-whoever-started-this-daemon"), false);
-  assert.equal((plain!.systemPrompt as { append?: string }).append, COVEY_LOCAL_PREAMBLE);
-  assert.equal((admin!.systemPrompt as { append?: string }).append, COVEY_CHAT_PREAMBLE);
+  assert.equal((plain!.systemPrompt as { append?: string }).append, `${COVEY_LOCAL_PREAMBLE}\n\n${sharedNote(s.engine.shared.forProject(s.db.getProject(s.db.getThread("t1")!.projectId)!))}`);
+  assert.equal((admin!.systemPrompt as { append?: string }).append, `${COVEY_CHAT_PREAMBLE}\n\n${sharedNote(s.engine.shared.forProject({ id: chat.projectId }))}`);
   assert.equal(preambleFor(s.db.getProject(chat.projectId)!), COVEY_CHAT_PREAMBLE);
 });
 

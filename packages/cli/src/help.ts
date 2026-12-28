@@ -18,6 +18,7 @@ import { FORGE_USAGE } from "./forge.js";
 import { EVENTS_USAGE } from "./events.js";
 import { SHOW_USAGE } from "./show.js";
 import { THREADS_USAGE } from "./threads.js";
+import { FILES_USAGE } from "./files.js";
 import { TIMER_USAGE } from "./timer.js";
 import { ANSWER_USAGE } from "./answer.js";
 import { SETUP_USAGE } from "./setup.js";
@@ -75,6 +76,7 @@ ${LOOP_USAGE}
 ${SHOW_USAGE}
 ${TIMER_USAGE}
 ${THREADS_USAGE}
+${FILES_USAGE}
 ${ANSWER_USAGE}
 ${ENV_USAGE}
 ${EVENTS_USAGE}
@@ -102,6 +104,7 @@ const COMMAND_USAGE: Record<string, string> = {
   project: LOOP_USAGE,
   env: ENV_USAGE,
   threads: THREADS_USAGE,
+  files: FILES_USAGE,
   answer: ANSWER_USAGE,
   timer: TIMER_USAGE,
   admin: ADMIN_USAGE,

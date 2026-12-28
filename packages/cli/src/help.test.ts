@@ -32,7 +32,7 @@ test("the help flag asks for that command's help, for every command", () => {
   assert.equal(helpTopic(["info", "--help"]), "info");
   assert.equal(helpTopic(["daemon", "--port", "3799", "--help"]), "daemon");
   assert.equal(helpTopic(["--no-local", "--help"]), "tui");
-  for (const c of ["tui", "open", "daemon", "machines", "info", "update", "restart", "stop", "token", "setup", "issue", "pr", "review", "project", "env", "threads", "answer", "timer", "admin", "show", "forge", "events", "rule", "decide"]) {
+  for (const c of ["tui", "open", "daemon", "machines", "info", "update", "restart", "stop", "token", "setup", "issue", "pr", "review", "project", "env", "threads", "files", "answer", "timer", "admin", "show", "forge", "events", "rule", "decide"]) {
     assert.ok(isCommand(c), c);
     assert.equal(helpTopic([c, "--help"]), c);
     assert.ok(helpText(c).ok, c);

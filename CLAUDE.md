@@ -888,6 +888,17 @@
   `ERR_FS_FILE_TOO_LARGE` rather than cutting the file short as this promises. Change
   `packages/cli/src/threads.ts`, the `/covey` skill and both preambles together, as with
   the loop and `covey env`.
+- **Shared folders** are plain directories outside git, for one project, one fleet, or all of covey
+  (`<COVEY_SHARED or ~/.covey/shared>`, `daemon/src/sharedFiles.ts`). A session gets their paths
+  in `COVEY_FILES_*` and in `sharedNote`, and access through the *settings key*
+  `permissions.additionalDirectories`. Never use the SDK option of that name for them: it loads
+  the skills under each directory, so one thread could give a skill to every session. Each
+  machine holds a copy, and `covey files sync` brings two together; the CLI dials, never a
+  daemon. The rule is `planShared` in `@covey/client`, and it must never lose a file: a delete
+  needs a record that *both* sides hold, a folder covey made forgets its records, a write names
+  the hash it replaces, and a file the sync cannot carry is `skipped` by name, because a file
+  left out in silence reads as deleted. Change `packages/cli/src/files.ts`, `sharedNote` and the
+  skill's *Shared folders* section together. `docs/DESIGN.md` holds the rest.
 - A project needs a commit to exist (#176). A repository with no commits has no branch,
   so `git remote set-head origin --auto` fails after a fetch that worked, and nothing
   could branch a worktree from it anyway — so `cloneBare` refuses it by name rather than

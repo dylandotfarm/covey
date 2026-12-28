@@ -2682,6 +2682,42 @@ export const MAX_SHOWN_FILES = 20;
  */
 export const MAX_THREAD_FILE_BYTES = 8 * 1024 * 1024;
 
+// ---------------------------------------------------------------------------
+// Shared folders
+// ---------------------------------------------------------------------------
+
+/** Who shares a folder: the threads of one project, of one fleet, or of all of covey. */
+export type SharedScope = "project" | "fleet" | "covey";
+
+/** One shared folder. `projectId` names the project for the scope `project`, on the machine that is asked. */
+export interface SharedRef { scope: SharedScope; projectId?: ProjectId }
+
+/** One shared folder of a machine, as `covey files` lists it. */
+export interface SharedFolder extends SharedRef {
+  /** The title of the project, or the name of the fleet. Empty for all of covey. */
+  name: string;
+  /** The absolute path of the folder on that machine. */
+  path: string;
+  /** How many files a sync can carry. */
+  files: number;
+}
+
+/** One file of a shared folder. `path` is relative and has `/` between its parts on every platform. */
+export interface SharedFile { path: string; hash: string; size: number }
+
+export interface SharedManifest {
+  files: SharedFile[];
+  /** What a sync does not carry, and why. A directory stands for everything in it. */
+  skipped: { path: string; why: string }[];
+  /** The hash of each file that this machine and `peer` last held in common. */
+  agreed: Record<string, string>;
+}
+
+/** The largest file that a sync of a shared folder carries. It bounds the frame, as `MAX_THREAD_FILE_BYTES` does. */
+export const MAX_SHARED_FILE_BYTES = MAX_THREAD_FILE_BYTES;
+/** The most files that one shared folder may hold for a sync. */
+export const MAX_SHARED_FILES = 5000;
+
 /** Image media types the model accepts. */
 export const IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"] as const;
 
@@ -3883,6 +3919,27 @@ export interface RpcMethods {
   /** The panels of this machine, as the last `panel.updated` push said them (#249). Reads only. */
   "panel.list": { params: Record<string, never>; result: { panels: PanelView[] } };
   "events.list": { params: EventsQuery; result: { events: JournalEntry[] } };
+  /**
+   * The shared folders of a machine: plain directories outside every
+   * repository, for the threads of one project, one fleet, or all of covey.
+   * `threadId` or `projectId` adds the project's own folder to the list. The
+   * socket is the gate, as for `thread.readFile`: a client that may open a
+   * shell here may already read and write these files.
+   */
+  "shared.folders": { params: { threadId?: ThreadId; projectId?: ProjectId }; result: { folders: SharedFolder[] } };
+  /** Every file of one shared folder with its hash, and what this machine and `peer` agreed on last. */
+  "shared.manifest": { params: SharedRef & { peer: MachineId }; result: SharedManifest };
+  /** One whole file, as base64. A file over `MAX_SHARED_FILE_BYTES` is refused. */
+  "shared.read": { params: SharedRef & { path: string }; result: { bytes: string; hash: string; executable: boolean } };
+  /**
+   * Write one file, or delete it when `bytes` is null. `expect` is the hash
+   * that the caller read, or null for no file. The daemon refuses the write
+   * when the file is another one by now, so a sync never replaces an edit
+   * that it did not see.
+   */
+  "shared.write": { params: SharedRef & { path: string; bytes: string | null; executable?: boolean; expect: string | null }; result: null };
+  /** Record what this machine and `peer` hold in common after a sync. It replaces the last record. */
+  "shared.agree": { params: SharedRef & { peer: MachineId; agreed: Record<string, string> }; result: null };
   /**
    * `covey decide` (#313): ask the machine's decision model typed questions
    * about a state. The daemon holds the key and calls the host; the caller

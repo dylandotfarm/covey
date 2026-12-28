@@ -297,6 +297,10 @@ Data lives in `~/.local/share/covey` (Linux), `~/Library/Application Support/cov
 The projects live in `~/.covey/projects`: a bare clone of each repository, the worktree of
 each thread beside it, and each local project under `local/`. `COVEY_PROJECTS` moves them,
 and with `COVEY_HOME` set they go to `<COVEY_HOME>/projects`.
+The shared folders live in `~/.covey/shared`: files that threads share and git does not hold.
+There is one folder for each project, one for each fleet, and one for all of covey. `covey files`
+prints their paths, and `covey files sync` carries them to your other machines. `COVEY_SHARED`
+moves them, and with `COVEY_HOME` set they go to `<COVEY_HOME>/shared`.
 `COVEY_PORT` moves the local daemon and the client that starts it off 3790, so a throwaway
 instance can run beside a real one. Stop one of them by port — `covey stop --port 3799` —
 and never by a pattern over the command line: every daemon runs the same program, so a

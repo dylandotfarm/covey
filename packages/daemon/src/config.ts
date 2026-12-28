@@ -40,6 +40,19 @@ export function projectsDir(): string {
   return join(homedir(), ".covey", "projects");
 }
 
+/**
+ * Where this machine keeps the shared folders: `covey`, `fleets/<name>` and
+ * `projects/<id>` (`sharedFiles.ts`). It sits beside the projects for the same
+ * reason: a person can find it and read it. Override with `COVEY_SHARED`.
+ */
+export function sharedDir(): string {
+  if (process.env.COVEY_SHARED) return process.env.COVEY_SHARED;
+  if (process.env.COVEY_HOME) return join(process.env.COVEY_HOME, "shared");
+  const scratch = testScratchDir();
+  if (scratch) return join(scratch, "shared");
+  return join(homedir(), ".covey", "shared");
+}
+
 let scratchDir: string | null = null;
 
 /**

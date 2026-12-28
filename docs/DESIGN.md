@@ -808,6 +808,59 @@ does. The database is `0600` and its directory `0700`, because that is where the
 A moved thread arrives with its names dropped and a note that says which ones went: a value
 never leaves the machine that holds it.
 
+## Shared folders: files that threads share and git does not hold
+
+A thread of a repository works in its own worktree. A file that git must not hold therefore
+reached no other thread. Covey keeps plain folders for such files, outside every repository:
+
+```
+~/.covey/shared/projects/<project id>    every thread of one project
+~/.covey/shared/fleets/<fleet>           every thread of the machine's fleet
+~/.covey/shared/covey                    every thread of covey
+```
+
+The daemon makes the folders and names them in three places: the environment of each session and
+of each reader's shell (`COVEY_FILES_PROJECT`, `COVEY_FILES_FLEET`, `COVEY_FILES_COVEY`), the note
+in the system prompt (`sharedNote`), and `covey files`. A session gets access to them through the
+settings key `permissions.additionalDirectories`. The SDK option `additionalDirectories` is not
+used. It loads the skills, commands and agents under `.claude/` of each directory, so one thread
+could give a skill to every other session.
+
+The project's folder is named by the project's id. A rename, and a local project that becomes a
+repository, both keep it. `project.delete` leaves the folder on disk, as it leaves the clone. A
+machine that moves to another fleet reads the folder of that fleet, and the old folder stays.
+
+### The sync
+
+Each machine holds its own copy, and `covey files sync` brings two copies together. The CLI dials
+the other machines, as `covey threads` does, so no daemon dials a daemon. The covey folder goes to
+every machine. The fleet folder stays inside the fleet. A project's folder goes to the machines
+that hold the project, and only when the caller names it.
+
+After a sync, both daemons record the hash of each file they hold in common. That record tells an
+edit from an old copy, and a deleted file from a file that one side never had. The rule is
+`planShared` in `@covey/client`:
+
+- One side changed the file: the change goes to the other side.
+- One side deleted it and the other did not change it: it is deleted on both.
+- One side deleted it and the other changed it: the changed file stays.
+- Both changed it: both versions stay on both machines, and the second gets a name such as
+  `notes.from-box.md`.
+
+Four guards stand between a sync and a lost file:
+
+- A record counts only when both sides hold the same one. A machine that was installed again has
+  none, so its empty folder deletes nothing.
+- A folder that covey had to make forgets its records, for the same reason. To delete the files
+  everywhere, delete what is in the folder and not the folder.
+- A write names the hash that the caller read, and the daemon refuses it when the file changed.
+- A file that a sync cannot carry is named and never reads as deleted. These are a file over 8 MB,
+  a link, a git repository, and a file that covey cannot read.
+
+A path from the wire never leaves the folder, and covey follows no link inside it. The socket is
+the gate, as it is for `thread.readFile`. The files are not secrets: covey stores them as they are
+and copies them as they are, so a credential belongs in `covey env`.
+
 ## Runs
 
 A **run** is a named group of threads with one goal: one request from the operator becomes
