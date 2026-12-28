@@ -4,8 +4,8 @@
  *
  * A spawned thread asks its supervisor first (#54). When the supervisor is a
  * thread on another machine of the fleet, the daemon of the thread that asks
- * dials the supervisor's daemon and sends `ask.relay`. Nothing else crosses
- * this way: no daemon starts, moves or answers anything on another machine.
+ * dials the supervisor's daemon and sends `ask.relay`. The check-ins of a
+ * member go the same way, as `checkIn.relay`. Nothing else crosses this way: no daemon starts, moves or answers anything on another machine.
  * The answer goes from the supervisor's own CLI (`covey answer --on`), as
  * `covey admin --on` does.
  *
@@ -19,7 +19,7 @@
  * sleeps can take the connection and then stop answering.
  */
 import { fleetKey, fleetOf } from "@covey/client";
-import { PROTOCOL_VERSION, type AskRelay, type AskRelayAnswer, type MachineInfo, type PeerMachine } from "@covey/protocol";
+import { PROTOCOL_VERSION, type AskRelay, type AskRelayAnswer, type CheckInRelay, type MachineInfo, type PeerMachine } from "@covey/protocol";
 
 /** How long one try may take, from the dial to the answer. As `PEER_BUDGET_MS` in the CLI. */
 export const RELAY_BUDGET_MS = 10_000;
@@ -59,11 +59,21 @@ export function withToken(url: string, token: string | undefined): string {
  * when the machine cannot be reached or is not the machine the peer list says;
  * the caller keeps the request and tries again.
  */
-export async function relayAsk(
+export function relayAsk(here: RelayHere, peers: PeerMachine[], machineId: string, params: AskRelay, connect?: (url: string) => Promise<RelayRpc>, budgetMs?: number): Promise<AskRelayAnswer> {
+  return relayTo(here, peers, machineId, "ask.relay", params, connect, budgetMs);
+}
+
+/** The same for the check-in of the threads on this machine, whose supervisor is on that one. */
+export function relayCheckIn(here: RelayHere, peers: PeerMachine[], machineId: string, params: CheckInRelay): Promise<AskRelayAnswer> {
+  return relayTo(here, peers, machineId, "checkIn.relay", params);
+}
+
+async function relayTo(
   here: RelayHere,
   peers: PeerMachine[],
   machineId: string,
-  params: AskRelay,
+  method: "ask.relay" | "checkIn.relay",
+  params: AskRelay | CheckInRelay,
   connect: (url: string) => Promise<RelayRpc> = openRelayRpc,
   budgetMs = RELAY_BUDGET_MS,
 ): Promise<AskRelayAnswer> {
@@ -84,7 +94,7 @@ export async function relayAsk(
     const info = (await opened.call("hello", { protocolVersion: PROTOCOL_VERSION, client: RELAY_CLIENT })) as MachineInfo;
     if (info.machineId !== machineId) throw new Error(`the address ${peer.url} now answers as another machine (${info.name})`);
     if (!here.everyFleet && fleetKey(fleetOf(info.settings?.fleet)) !== fleetKey(fleetOf(here.fleet))) throw new Error(`${info.name} is in another fleet`);
-    return (await opened.call("ask.relay", params)) as AskRelayAnswer;
+    return (await opened.call(method, params)) as AskRelayAnswer;
   })();
   exchange.catch(() => {});
   try {

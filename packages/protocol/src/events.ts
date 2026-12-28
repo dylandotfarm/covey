@@ -54,6 +54,8 @@ export interface EventDataMap {
   "issue.taken": { number: number; title: string | null };
   /** `fireTimers`. */
   "timer.fired": { round: number; note: string | null };
+  /** `fireCheckIns`: the thread of this event is the supervisor. `news` is true when a member finished, failed or merged. */
+  "members.checkIn": { members: string[]; news: boolean; machine: string | null };
   /** `armUsageLimit`. */
   "limit.hit": { round: number; dueAt: string; resetsAt: string | null };
   /** `fireLimits`. */
@@ -73,7 +75,7 @@ export type CoveyEventKind = keyof EventDataMap;
 /** The kinds covey emits, as a list, for a reader of the journal and for a test. */
 export const COVEY_EVENT_KINDS: readonly CoveyEventKind[] = [
   "pr.opened", "pr.checks", "pr.ready", "pr.conflict", "pr.pushed", "pr.review", "pr.comment", "pr.merged", "pr.closed", "pr.mergeFailed",
-  "review.signedOff", "review.changesRequested", "review.dropped", "watch.budgetSpent", "issue.taken", "timer.fired",
+  "review.signedOff", "review.changesRequested", "review.dropped", "watch.budgetSpent", "issue.taken", "timer.fired", "members.checkIn",
   "limit.hit", "limit.reset", "thread.done", "thread.failed", "thread.waiting", "thread.archived", "action.clicked",
 ];
 

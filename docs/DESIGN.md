@@ -1572,6 +1572,47 @@ threads, and the command palette has a row for it. The page and the phone have n
 keys, so there the caret folds and the name opens the chat. The control panel of a fleet
 is in the palette with the cursor on the fleet.
 
+## A supervisor hears from the threads it spawned
+
+A thread that spawns another one is its supervisor. Its questions reached the supervisor
+(#54) and nothing else did: the supervisor ended its turn, no message came, and it never
+learned that the work was done, had failed or stood still. So covey sends it a turn that
+starts `covey check-in:`. `checkIn.ts` holds the rules and the words, and `checkInRun.ts`
+does the work on the watch tick.
+
+**News goes at once and progress goes at an interval.** A member that finishes, fails or
+merges is news. A member that works reports at `ThreadCheckIn.everyMs`, 15 minutes unless
+the supervisor or the reader changes it. A member that pauses (a timer, a usage limit, a
+review of its pull request) reports the pause once, at the interval. A member that does
+nothing new sends nothing, so an idle fleet costs no tokens.
+
+**The record is on the member's row**, in the daemon that holds it: the time and the
+`memberKey` the supervisor last heard. A restart loses nothing. A thread from before this
+existed gets a record of what it is now and no turn, or an update would send every
+supervisor a turn about threads that ended last month.
+
+**One turn for all of them.** The members of one supervisor on one machine share a turn,
+and one that is halfway to its interval rides along, so their clocks fall together.
+
+**A check-in waits for a supervisor that can read it**: not one that works, waits on its
+usage limit, or is held by a rule's command. Progress also waits while the supervisor's last
+reply ends with a question for the reader. A person reads the last sentence, and a turn
+about nothing must not push the question away. News does not wait for that.
+
+**The reader hears of news and not of progress.** `LatestTurn.by` is `checkIn` on a turn
+that brought progress only, and `threadNews` says nothing at its end. The daemon drops the
+mark when the reply ends with a question. The mark also stops a tree of supervisors: the
+end of such a turn is no news to the supervisor above. `by: "reader"` marks a turn the
+reader started in a member, whose end waits for the interval, because the reader has it.
+
+**A supervisor on another machine** gets the reports through `checkIn.relay`, on the dial of
+`ask.relay` and with its checks. The reports are fields, and the daemon there writes the
+turn. A machine that is away is tried again every two minutes.
+
+The turn is the rule `checkin.turn` on the event `members.checkIn`, so an extension can
+switch it off, and `covey events` shows each one. Change `packages/cli/src/checkIn.ts`, the
+preambles and the `/covey` skill together.
+
 ## Who started a thread, and where it sits
 
 A thread a program started used to look exactly like a thread the user opened by
@@ -1754,7 +1795,8 @@ same check covers a parent named in the command itself — `thread.create` and
 `run.create` both take the id the caller asked for, resolve it, and record only
 what resolved — so the stored data can never hold a link to a thread nobody can
 paint. Like `client`, the id is self-declared: a hint for a reader, never a
-permission. Nothing but the sidebar's shape and its `←` key reads it.
+permission. The sidebar's shape and its `←` key read it, and so do the supervisor's
+questions and check-ins.
 
 ## The machine control panel
 

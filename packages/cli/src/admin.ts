@@ -614,7 +614,7 @@ async function act(request: AdminVerb, chat: { rpc: Rpc; reach: AdminReach }, th
 async function supervisedLine(there: Reached, threadId: string): Promise<string> {
   const snap = await readSnapshot(there.rpc, there.name).catch(() => null);
   const t = snap?.threads.find((x) => x.id === threadId);
-  if (t?.origin?.remoteParent) return "you supervise it: its questions and approvals come to this conversation as covey ask: turns";
+  if (t?.origin?.remoteParent) return "you supervise it: its questions and approvals come to this conversation as covey ask: turns, and its progress as covey check-in: turns";
   return `${there.name} keeps no link back to this chat, so the thread asks the reader itself. The covey TUI gives each machine the list of the fleet when it connects to both`;
 }
 

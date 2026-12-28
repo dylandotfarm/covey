@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, isChatProject, chatLevel, type Project, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery, type AskRelay, type SharedRef, type SharedScope } from "@covey/protocol";
+import { PROTOCOL_VERSION, isChatProject, chatLevel, type Project, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery, type AskRelay, type CheckInRelay, type SharedRef, type SharedScope } from "@covey/protocol";
 import { SharedFilesError } from "./sharedFiles.js";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
@@ -428,7 +428,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         // token: a tailnet peer is the owner, and the others already have it.
         return { token: o.token!.current, addresses: webAddresses({ port: o.config.port, bind: o.config.bind, tailnetName: tailnet?.dnsName, tailnetIps: tailnet?.ips }), peers: readPeers() };
       case "machine.rotateToken": return rotateToken(o, { loopback, admin: isWide(admin), callerThread, signal: closed.signal });
-      case "ask.relay": return relayRpc(engine, p, callerThread);
+      case "ask.relay": case "checkIn.relay": return relayRpc(engine, req.method, p, callerThread);
       case "machine.update": return o.updater.start({ restart: p.restart });
       case "machine.buildApp": return o.builder.start();
       case "machine.setClaude":
@@ -786,14 +786,14 @@ function copyRpc(engine: Engine, method: CopyMethod, p: Record<string, unknown>,
 }
 
 /**
- * The one command a daemon sends a daemon (#306). The relay names no thread at
+ * The two commands a daemon sends a daemon to put a turn in a thread (#306). The relay names no thread at
  * `hello`, and a thread's own connection is refused: the turn it makes is
  * marked as covey's, and an agent must not write one into another thread. It
  * is a gate and not a sandbox, as for `action.run`. `relayIn` writes the text.
  */
-function relayRpc(engine: Engine, p: AskRelay, callerThread: string) {
-  if (callerThread) throw new EngineError("forbidden", "ask.relay is sent by a covey daemon to another one; a thread cannot send it");
-  return engine.relayIn(p);
+function relayRpc(engine: Engine, method: "ask.relay" | "checkIn.relay", p: AskRelay | CheckInRelay, callerThread: string) {
+  if (callerThread) throw new EngineError("forbidden", `${method} is sent by a covey daemon to another one; a thread cannot send it`);
+  return method === "ask.relay" ? engine.relayIn(p as AskRelay) : engine.checkInRelay(p as CheckInRelay);
 }
 
 /**

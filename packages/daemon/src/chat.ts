@@ -140,6 +140,7 @@ export const CHAT_READ_COMMANDS: readonly string[] = [
   "covey env",
   "covey timer",
   "covey answer",
+  "covey check-in",
   "covey --help",
   "covey help:*",
 ];

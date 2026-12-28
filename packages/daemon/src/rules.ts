@@ -100,6 +100,8 @@ export const DEFAULT_RULES: readonly Rule[] = [
   { id: "limit.note", on: "limit.hit", do: ["note"] },
   { id: "limit.turn", on: "limit.reset", do: ["turn"] },
   { id: "timer.turn", on: "timer.fired", do: ["turn"] },
+  // A supervisor hears how the threads it spawned are doing.
+  { id: "checkin.turn", on: "members.checkIn", do: ["turn"] },
   { id: "signedoff.note", on: "review.signedOff", do: ["note", "archive"], locked: "it ends a review that signed off" },
   { id: "changes.note", on: "review.changesRequested", do: ["note"] },
   { id: "dropped.turn", on: "review.dropped", match: { watching: true }, do: ["turn"], locked: "it tells the author that a review ended with no verdict" },

@@ -1437,6 +1437,12 @@ export interface Thread {
    */
   timer?: ThreadTimer | null;
   /**
+   * What the supervisor of this thread last heard of it, and how often it
+   * hears. The daemon that holds this thread keeps it. Absent on a thread that
+   * no thread spawned, and on a supervised one until the first watch tick.
+   */
+  checkIn?: ThreadCheckIn | null;
+  /**
    * The usage limit this thread's work is waiting on, or absent when none.
    *
    * A turn that died because the account ran out of its plan's usage is not a
@@ -1678,6 +1684,61 @@ export interface ThreadTimer {
    * has.
    */
   round: number;
+}
+
+/** How often a supervisor hears of a member that still works, until somebody chooses. */
+export const CHECK_IN_DEFAULT_MS = 15 * 60_000;
+
+/**
+ * The check-in of a spawned thread with the thread that spawned it.
+ *
+ * A supervisor that starts a thread and ends its turn is woken by nothing but
+ * a message, so before this it never learned that the work was done, had
+ * failed or stood still. Covey sends it a `covey check-in:` turn: at once when
+ * the member finishes, fails or merges, and at each interval while it works.
+ */
+export interface ThreadCheckIn {
+  /** The interval in milliseconds, between the bounds of a timer. `null` turns the check-ins of this thread off. */
+  everyMs: number | null;
+  /** When the supervisor last heard of this thread, ISO 8601. */
+  at: string;
+  /** What it heard: `memberKey` of the thread then. The same key is no news. */
+  key: string;
+}
+
+/** What a member is doing, as its supervisor reads it. */
+export type MemberState = "working" | "finished" | "failed" | "merged" | "closed" | "paused";
+
+/**
+ * One member in a `covey check-in:` turn. These are fields and not a text: the
+ * daemon of the supervisor writes the turn, as it does for `ask.relay`.
+ */
+export interface MemberReport {
+  threadId: ThreadId;
+  title: string;
+  state: MemberState;
+  /** Why it is paused or what failed, in one line. */
+  detail?: string;
+  /** How long the running turn has run, in milliseconds. */
+  runningMs?: number;
+  /** Tool calls since the last check-in. */
+  calls: number;
+  /** Nothing was written since the last check-in, although it works. */
+  still?: true;
+  /** The last tool call, in one line. */
+  doing?: string;
+  /** The end of the last thing it said. */
+  said?: string;
+  pullRequest?: { number: number; url: string };
+}
+
+/** `checkIn.relay`: the reports of the members on one machine, for their supervisor on another one. */
+export interface CheckInRelay {
+  to: ThreadId;
+  from: { machineId: MachineId; machineName: string };
+  /** A member finished, failed or merged, so the reader may want to hear of the reply. */
+  news: boolean;
+  reports: MemberReport[];
 }
 
 /**
@@ -2097,6 +2158,15 @@ export interface LatestTurn {
    * already begun when covey saw the first line of it.
    */
   unprompted?: boolean;
+  /**
+   * Who started the turn, when that changes who hears of its end.
+   *  - `checkIn`: covey told this thread that the threads it spawned still
+   *    work. Its end is no news to the reader or to its own supervisor. The
+   *    daemon drops the mark when the reply ends with a question.
+   *  - `reader`: the reader wrote to a spawned thread. They hold the answer, so
+   *    the supervisor hears of it at the next interval and not at once.
+   */
+  by?: "checkIn" | "reader";
   /** This turn's estimated cost. See `TokenCounts.estimatedCostUsd`. */
   costUsd?: number;
   inputTokens?: number;
@@ -2453,8 +2523,8 @@ export interface AskRoute {
 
 /**
  * `ask.relay` (#306): the daemon of a spawned thread puts its request in the
- * supervisor's thread on another machine of the fleet. It is the one command
- * that a daemon sends to a daemon. The receiving daemon writes the turn text
+ * supervisor's thread on another machine of the fleet. It and `checkIn.relay`
+ * are the two commands that put a turn in a thread of another machine. The receiving daemon writes the turn text
  * itself from these fields, so the sender cannot write words of its own into
  * a turn that covey marks as covey's.
  *  - `ask`: the request, as the first `covey ask:` turn.
@@ -3458,6 +3528,12 @@ export type Command =
    */
   | { type: "thread.timer"; threadId: ThreadId; ms: number | null; note?: string | null }
   /**
+   * Set how often the supervisor of this thread hears of it while it works, or
+   * turn its check-ins off with `null`. `everyMs` has the bounds of a timer. A
+   * connection that names a thread must be the supervisor.
+   */
+  | { type: "thread.checkIn"; threadId: ThreadId; everyMs: number | null }
+  /**
    * Change who merges, on a thread whose watch runs. A person who has looked
    * at the change and wants it landed switches the thread to `auto`; the
    * daemon merges on the next poll that finds it ready.
@@ -4297,6 +4373,7 @@ export interface RpcMethods {
   "machine.access": { params: Record<string, never>; result: MachineAccess };
   /** A daemon puts a spawned thread's request in its supervisor's thread on this machine (#306). */
   "ask.relay": { params: AskRelay; result: AskRelayAnswer };
+  "checkIn.relay": { params: CheckInRelay; result: AskRelayAnswer };
   /**
    * Give this machine a new token, close every socket the old one let in, and
    * answer the new token (#319). From this machine only. A connection that

@@ -56,3 +56,18 @@ export function askTurnLead(item: TimelineItem): string | null {
   const lead = question ? `${who.replace(/ and waits( for the answer)?$/, "")}: ${question.trim()}` : who;
   return lead.length <= NOTE_LEAD + 20 ? lead : `${lead.slice(0, NOTE_LEAD + 19).trimEnd()}…`;
 }
+
+/** The start of every turn that tells a supervisor how the threads it spawned are doing. */
+export const CHECK_IN_PREFIX = "covey check-in:";
+
+/**
+ * A turn covey sent a supervisor, as the one line it folds to: `name` is the
+ * label a client paints, and `lead` the rest. Null for any other item. The
+ * first line of a check-in is written to be that line.
+ */
+export function supervisorTurn(item: TimelineItem): { name: string; lead: string } | null {
+  const ask = askTurnLead(item);
+  if (ask !== null) return { name: "covey ask", lead: ask };
+  if (item.kind !== "user" || item.system !== true || !item.text.startsWith(CHECK_IN_PREFIX)) return null;
+  return { name: "covey check-in", lead: item.text.split("\n")[0]!.slice(CHECK_IN_PREFIX.length).trim().replace(/\.$/, "") };
+}
