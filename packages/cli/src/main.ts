@@ -15,6 +15,7 @@ import { EVENTS_USAGE, parseEventsArgs, runEvents } from "./events.js";
 import { parseShowArgs, runShow, SHOW_USAGE } from "./show.js";
 import { PEER_BUDGET_MS, parseThreadsArgs, runThreads, THREADS_USAGE } from "./threads.js";
 import { parseTimerArgs, runTimer, TIMER_USAGE } from "./timer.js";
+import { FILES_USAGE, parseFilesArgs, runFiles } from "./files.js";
 import { ANSWER_USAGE, parseAnswerArgs, runAnswer } from "./answer.js";
 import { parseSetupArgs, runSetup, SETUP_USAGE } from "./setup.js";
 import { parseAdminArgs, runAdmin, ADMIN_USAGE } from "./admin.js";
@@ -108,7 +109,7 @@ async function main() {
       // asks, prints the answer, and exits, so a tool call sees one result.
       return agentCommand(parseLoopArgs(argv), LOOP_USAGE, (r) => runLoop(r, agentEnv()));
     }
-    case "threads": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule": case "decide":
+    case "threads": case "files": case "answer": case "timer": case "setup": case "admin": case "show": case "forge": case "events": case "rule": case "decide":
       return runAgentCommand(cmd);
     case "env": {
       // The names of this thread's secrets, or one command run with them.
@@ -136,12 +137,14 @@ async function main() {
 
 /** `covey info`: this machine's daemon, and the addresses another machine or a phone uses. */
 /** One of the commands an agent runs from its shell, each of which asks the local daemon once. */
-function runAgentCommand(name: "threads" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide"): Promise<never> {
+function runAgentCommand(name: "threads" | "files" | "answer" | "timer" | "setup" | "admin" | "show" | "forge" | "events" | "rule" | "decide"): Promise<never> {
   switch (name) {
     // The other threads of this thread's project, wherever in the fleet they
     // run. This one dials the other machines itself, which is what a
     // client does; the local daemon only says which machines there are.
     case "threads": return agentCommand(parseThreadsArgs(argv), THREADS_USAGE, (r) => runThreads(r, agentEnv()));
+    // The shared folders. It dials the other machines itself, as `threads` does.
+    case "files": return agentCommand(parseFilesArgs(argv), FILES_USAGE, (r) => runFiles(r, agentEnv()));
     // The turn an agent asks for later. The daemon holds the record
     // and fires it from the thread's row, so a restart loses nothing; this
     // asks, prints the answer, and exits.

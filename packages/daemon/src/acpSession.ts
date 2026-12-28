@@ -1,5 +1,6 @@
 import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { sharedEnv } from "./sharedFiles.js";
 import type { ApprovalItem, Attachment, PermissionMode, QuestionItem, TimelineItem, TurnUsage } from "@covey/protocol";
 import type { AgentSession, AgentSessionParams, ApprovalAnswer, SessionSink } from "./agentSession.js";
 import { ADMIN_KEY_ENV, withoutAdminKey } from "./chat.js";
@@ -203,6 +204,7 @@ export class AcpSession implements AgentSession {
         ...this.params.secrets,
         COVEY_THREAD_ID: this.params.threadId,
         COVEY_PROJECT_ID: this.params.projectId,
+        ...sharedEnv(this.params.sharedFolders ?? []),
         // Every tool call inherits this, so an archive can find what the
         // agent left running (`threadProcesses.ts`).
         [AGENT_MARK]: this.opts.command,

@@ -326,7 +326,7 @@ async function onThatMachine<T>(
  * thread.readFile" reads as a bug in covey; "pi runs an older covey" reads as
  * an update somebody has to run.
  */
-function olderDaemon(message: string, machine: string): string {
+export function olderDaemon(message: string, machine: string): string {
   return /^unknown method /.test(message)
     ? `${machine} runs an older covey and does not know this yet — update it there (\`covey update\`), or press enter on that machine in the covey TUI`
     : message;

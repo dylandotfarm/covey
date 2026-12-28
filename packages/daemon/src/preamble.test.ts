@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import type { Options, Query, SessionStore } from "@anthropic-ai/claude-agent-sdk";
 import type { MachineInfo, Project, Thread } from "@covey/protocol";
 import { ClaudeSession, type SessionSink } from "./claude.js";
-import { COVEY_LOCAL_PREAMBLE, COVEY_PREAMBLE } from "./plugin.js";
+import { COVEY_LOCAL_PREAMBLE, COVEY_PREAMBLE, sharedNote } from "./plugin.js";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
 
@@ -94,7 +94,7 @@ function setup(plugins?: string[]) {
     ...(plugins ? { plugins } : {}),
   });
   return {
-    seen,
+    seen, engine,
     async send() {
       await engine.dispatch({ commandId: randomUUID(), type: "turn.send", threadId: "t1", turnId: randomUUID(), text: "hello" });
       await settle();
@@ -109,7 +109,7 @@ test("a session that gets the skill gets the note with it", async (t) => {
   await s.send();
   assert.equal(s.seen.length, 1);
   assert.deepEqual(s.seen[0]!.plugins, [{ type: "local", path: "/srv/covey/plugin" }]);
-  assert.deepEqual(s.seen[0]!.systemPrompt, { type: "preset", preset: "claude_code", append: COVEY_PREAMBLE });
+  assert.deepEqual(s.seen[0]!.systemPrompt, { type: "preset", preset: "claude_code", append: `${COVEY_PREAMBLE}\n\n${sharedNote(s.engine.shared.forProject({ id: "p1" }))}` });
 });
 
 /**

@@ -1,4 +1,4 @@
-import type { ApprovalItem, Attachment, ModelChoice, PermissionMode, QuestionItem, SlashCommandInfo, TimelineItem, ToolCallItem, TurnUsage } from "@covey/protocol";
+import type { ApprovalItem, Attachment, ModelChoice, PermissionMode, QuestionItem, SharedFolder, SlashCommandInfo, TimelineItem, ToolCallItem, TurnUsage } from "@covey/protocol";
 
 /**
  * The seam between the engine and the agent that does the work (#246).
@@ -123,6 +123,8 @@ export interface AgentSessionParams {
   projectId: string;
   /** The thread's secrets (#126), for the session's environment. */
   secrets?: Record<string, string>;
+  /** The shared folders of the thread (`sharedFiles.ts`). Every backend puts their paths in the environment. */
+  sharedFolders?: SharedFolder[];
   /** The daemon's admin key, for the covey chat's session alone (#247). */
   adminKey?: string;
   /** Plugin directories. The engine sets them only for a backend with

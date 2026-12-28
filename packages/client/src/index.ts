@@ -70,5 +70,6 @@ export {
 } from "./chat.js";
 export { cleanRemote } from "./remote.js";
 export { MAX_CHAT_MOVE_BYTES, MAX_CHAT_MOVE_FILES, moveChat, planChatMove, readChatFiles, type ChatCall, type ChatMoved, type ChatMovePlan, type ChatSide } from "./chatMove.js";
+export { conflictName, planShared, syncShared, type SharedEnd, type SharedResult, type SharedStep } from "./sharedSync.js";
 export { SETUP_CAUSE, SETUP_TURN, claudeReady, setupAction, setupLine, setupMark, setupNote, setupPickLine, setupTodo } from "./setup.js";
 export { ASK_PREFIX, approvalFold, askTurnLead, type ApprovalFold } from "./approval.js";
