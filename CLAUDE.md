@@ -895,7 +895,8 @@
   the skills under each directory, so one thread could give a skill to every session. Each
   machine holds a copy, and `covey files sync` brings two together; the CLI dials, never a
   daemon. The rule is `planShared` in `@covey/client`, and it must never lose a file: a delete
-  needs a record that *both* sides hold, a folder covey made forgets its records, a write names
+  needs a record that *both* sides hold, a folder without the mark covey put there (`.covey-folder`) forgets its records (never test for
+  the absence of the folder, because a session can make it again), a write names
   the hash it replaces, and a file the sync cannot carry is `skipped` by name, because a file
   left out in silence reads as deleted. Change `packages/cli/src/files.ts`, `sharedNote` and the
   skill's *Shared folders* section together. `docs/DESIGN.md` holds the rest.

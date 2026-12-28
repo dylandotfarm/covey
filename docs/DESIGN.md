@@ -847,15 +847,25 @@ edit from an old copy, and a deleted file from a file that one side never had. T
 - Both changed it: both versions stay on both machines, and the second gets a name such as
   `notes.from-box.md`.
 
-Four guards stand between a sync and a lost file:
+Five guards stand between a sync and a lost file:
 
 - A record counts only when both sides hold the same one. A machine that was installed again has
   none, so its empty folder deletes nothing.
-- A folder that covey had to make forgets its records, for the same reason. To delete the files
-  everywhere, delete what is in the folder and not the folder.
+- Covey marks each folder with a random id in the file `.covey-folder`, and keeps the id beside
+  the records. A folder with another mark, or with none, forgets its records. The absence of the
+  folder is not the test, because a session holds the path and may make the folder again before
+  covey looks. To delete the files everywhere, delete what is in the folder and keep the mark.
 - A write names the hash that the caller read, and the daemon refuses it when the file changed.
+- A daemon keeps the record of a sync only when the folder and the last record are still the ones
+  that the sync started from.
 - A file that a sync cannot carry is named and never reads as deleted. These are a file over 8 MB,
   a link, a git repository, and a file that covey cannot read.
+
+A git repository inside a shared folder is left out whole, with its working files. When the shared
+folder is itself a repository, the sync of that folder stops and says so.
+
+`covey admin chat move` does not carry the project folder of the chat, and `--project` does not
+reach it, because one machine holds the chat's project. Keep such files in the chat's directory.
 
 A path from the wire never leaves the folder, and covey follows no link inside it. The socket is
 the gate, as it is for `thread.readFile`. The files are not secrets: covey stores them as they are

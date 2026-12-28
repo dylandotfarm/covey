@@ -188,7 +188,7 @@ async function syncFolder(here: SharedEnd, others: SharedEnd[]): Promise<{ resul
   };
   const last = await round(others);
   if (last > 0) await round(others.slice(0, last));
-  return { results, failed: results.some((r) => "why" in r || r.result.failed.length > 0) };
+  return { results, failed: results.some((r) => "why" in r || r.result.failed.length > 0 || r.result.unrecorded !== undefined) };
 }
 
 const title = (f: SharedFolder) => f.scope === "covey" ? "All of covey" : f.scope === "fleet" ? `Fleet ${f.name}` : `Project ${f.name}`;
@@ -215,6 +215,7 @@ export function renderSync(f: SharedFolder, results: Synced[]): string[] {
     lines.push(`  ${r.machine}: ${acts.length ? acts.join("; ") : x.conflicts.length || x.failed.length ? "see below" : "already the same"}`);
     for (const c of x.conflicts) lines.push(`    ${c.path} changed on both machines. ${r.machine}'s version is now ${c.copy}, on both. Merge the two, delete the copy, and sync again.`);
     for (const e of x.failed) lines.push(`    ${e.path} did not go: ${e.why}`);
+    if (x.unrecorded) lines.push(`    The files went, but this sync was not recorded: ${x.unrecorded}. Run the sync again.`);
     for (const s of x.skipped) skipped.set(s.path, s.why);
   }
   for (const [path, why] of skipped) lines.push(`  left out: ${path}: ${why}`);

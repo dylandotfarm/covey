@@ -27,12 +27,12 @@ function machine(name: string) {
   const end: SharedEnd = {
     machineId: name, name, ref: { scope: "covey" },
     call: async (method, params) => {
-      const p = JSON.parse(JSON.stringify(params)) as SharedRef & { peer: string; path: string; bytes: string | null; executable?: boolean; expect: string | null; agreed: Record<string, string> };
+      const p = JSON.parse(JSON.stringify(params)) as SharedRef & { peer: string; path: string; bytes: string | null; executable?: boolean; expect: string | null; agreed: Record<string, string>; state: string };
       switch (method) {
         case "shared.manifest": return shared.manifest(p, p.peer);
         case "shared.read": return shared.read(p, p.path);
         case "shared.write": return shared.write(p, p);
-        case "shared.agree": return shared.agree(p, p.peer, p.agreed);
+        case "shared.agree": return shared.agree(p, p.peer, p.agreed, p.state);
         default: throw new Error(`unknown method ${method}`);
       }
     },
@@ -68,7 +68,7 @@ test("a file, an edit and a delete all reach the other machine", async () => {
   a.drop("net");
   await syncShared(a.end, b.end);
   assert.equal(b.has("net"), false, "an empty directory goes with its last file");
-  assert.deepEqual(readdirSync(b.root), ["run.sh"], "and no part file is left");
+  assert.deepEqual(readdirSync(b.root), [".covey-folder", "run.sh"], "and no part file is left");
 });
 
 test("two edits of one file keep both versions on both machines", async () => {
@@ -91,6 +91,53 @@ test("a folder that is gone is filled again, and never empties the other machine
   rmSync(b.root, { recursive: true });
   await syncShared(b.end, a.end);
   assert.deepEqual([a.text("n.md"), b.text("n.md")], ["one", "one"]);
+});
+
+test("a folder that something else made again deletes nothing on the other machine", async () => {
+  const a = machine("a"), b = machine("b");
+  a.put("n.md", "one");
+  a.put("m.md", "two");
+  await syncShared(a.end, b.end);
+  rmSync(a.root, { recursive: true });
+  a.put("new.md", "three"); // `mkdir -p` and a write, before covey looks again
+  const r = await syncShared(a.end, b.end);
+  assert.deepEqual([r.deletedThere, r.taken.sort(), r.sent], [[], ["m.md", "n.md"], ["new.md"]]);
+  for (const m of [a, b]) assert.deepEqual(readdirSync(m.root).sort(), [".covey-folder", "m.md", "n.md", "new.md"]);
+  assert.notEqual(a.text(".covey-folder"), b.text(".covey-folder"), "the mark stays on its machine");
+  // With the folder still there, deleting what is in it is a delete.
+  a.drop("n.md");
+  assert.deepEqual((await syncShared(a.end, b.end)).deletedThere, ["n.md"]);
+});
+
+test("a folder made again in the middle of a sync keeps no record", async () => {
+  const a = machine("a"), b = machine("b");
+  a.put("n.md", "one");
+  const slow: SharedEnd = { ...a.end, call: async (method, params) => {
+    if (method === "shared.agree") { rmSync(a.root, { recursive: true }); mkdirSync(a.root); }
+    return a.end.call(method, params);
+  } };
+  const r = await syncShared(slow, b.end);
+  assert.match(r.unrecorded!, /made again/);
+  assert.deepEqual(r.sent, ["n.md"], "what the sync did is still said");
+  assert.deepEqual((await syncShared(a.end, b.end)).deletedThere, []);
+  assert.equal(b.text("n.md"), "one");
+});
+
+test("a git repository is left out whole, and one at the root stops the sync", async () => {
+  const a = machine("a"), b = machine("b");
+  a.put("repo/x.c", "x");
+  a.put("n.md", "one");
+  await syncShared(a.end, b.end);
+  a.put("repo/.git/HEAD", "ref");
+  a.put("tree/.git", "gitdir: /elsewhere"); // a worktree has a file and not a directory
+  a.put("tree/y.c", "y");
+  a.drop("repo/x.c");
+  const r = await syncShared(a.end, b.end);
+  assert.deepEqual([r.sent, r.deletedThere, r.skipped.map((s) => s.path)], [[], [], ["repo on a", "tree on a"]]);
+  assert.deepEqual([b.has("repo/x.c"), b.has("tree")], [true, false]);
+  a.put(".git/HEAD", "ref");
+  await assert.rejects(syncShared(a.end, b.end), /is itself a git repository/);
+  assert.equal(b.text("n.md"), "one");
 });
 
 test("a file over the cap and a link stay where they are, and are named", async () => {

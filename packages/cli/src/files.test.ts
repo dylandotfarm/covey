@@ -36,7 +36,7 @@ function fleet(here: Fake, peers: Fake[]) {
       }
       if (m.old) throw new Error(`unknown method ${method}`);
       switch (method) {
-        case "shared.manifest": return { files: Object.entries(box).map(([path, hash]) => ({ path, hash, size: 1 })), skipped: [], agreed: agreed.get(key) ?? {} } satisfies SharedManifest;
+        case "shared.manifest": return { files: Object.entries(box).map(([path, hash]) => ({ path, hash, size: 1 })), skipped: [], agreed: agreed.get(key) ?? {}, state: "" } satisfies SharedManifest;
         case "shared.read": return { bytes: box[p.path], hash: box[p.path], executable: false };
         case "shared.write":
           if ((box[p.path] ?? null) !== p.expect) throw new Error("changed");

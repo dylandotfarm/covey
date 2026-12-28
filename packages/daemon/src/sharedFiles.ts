@@ -18,9 +18,11 @@
  *   is refused. So a sync never replaces an edit that it did not see.
  * - A path from the wire never leaves the folder, and a link is never
  *   followed, or a write could land anywhere on the machine.
- * - A folder that covey had to make forgets what it agreed with every peer.
- *   Without that, an empty new folder reads as "every file was deleted", and
- *   the next sync deletes the files of the other machines.
+ * - A folder that is not the one covey marked forgets what it agreed with
+ *   every peer. Without that, an empty new folder reads as "every file was
+ *   deleted", and the next sync deletes the files of the other machines. The
+ *   mark is a file with a random id, and not the absence of the folder,
+ *   because a session holds the path and may make the folder again itself.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
@@ -38,6 +40,9 @@ const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** A file that a write of covey has not finished. A listing leaves it out. */
 const PART = ".covey-part-";
 
+/** The file that says which folder this is. It stays on its machine. */
+const MARK = ".covey-folder";
+
 export class SharedFilesError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
@@ -45,7 +50,7 @@ export class SharedFilesError extends Error {
 /** Why `path` cannot name a file of a shared folder, or null when it can. */
 export function sharedPathError(path: string): string | null {
   const parts = path.split("/");
-  const bad = path === "" || /[\\\0]/.test(path) || parts.some((p) => p === "" || p === "." || p === ".." || p === ".git" || p.startsWith(PART));
+  const bad = path === "" || /[\\\0]/.test(path) || parts.some((p) => p === "" || p === "." || p === ".." || p === ".git" || p === MARK || p.startsWith(PART));
   return bad ? `${JSON.stringify(path)} is not a path of a file in a shared folder` : null;
 }
 
@@ -59,14 +64,25 @@ const hashOf = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 export class SharedFiles {
   constructor(private db: Db, private root: string, private fleet: () => string | null | undefined) {}
 
-  /** The folder of `ref`, made when it is not there. */
-  folder(ref: SharedRef): SharedFolder & { key: string } {
+  /** The folder of `ref`, made and marked when it is not the one that covey marked before. */
+  folder(ref: SharedRef): SharedFolder & { key: string; id: string } {
     const { key, name, path } = this.locate(ref);
-    if (!existsSync(path)) {
+    // The id is a record of the folder with no peer.
+    let id = this.db.sharedAgreed(key, "").id ?? "";
+    if (!id || readMark(path) !== id) {
+      id = randomUUID();
       mkdirSync(path, { recursive: true, mode: 0o700 });
+      // Forget first: a stop between the two steps then costs a copy and never a file.
       this.db.forgetSharedAgreed(key);
+      rmSync(join(path, MARK), { recursive: true, force: true });
+      writeFileSync(join(path, MARK), `${id}\n`);
+      this.db.putSharedAgreed(key, "", { id });
     }
-    return { ...ref, key, name, path, files: 0 };
+    return { ...ref, key, id, name, path, files: 0 };
+  }
+
+  private state(f: { key: string; id: string }, agreed: Record<string, string>): string {
+    return hashOf(Buffer.from(f.id + JSON.stringify(agreed)));
   }
 
   private locate(ref: SharedRef): { key: string; name: string; path: string } {
@@ -92,7 +108,7 @@ export class SharedFiles {
   async list(projectId: string | null): Promise<SharedFolder[]> {
     const refs: SharedRef[] = [...(projectId ? [{ scope: "project" as const, projectId }] : []), { scope: "fleet" }, { scope: "covey" }];
     return Promise.all(refs.map(async (ref) => {
-      const { key: _key, ...f } = this.folder(ref);
+      const { key: _key, id: _id, ...f } = this.folder(ref);
       const found = await walk(f.path);
       return { ...f, files: found.files.length };
     }));
@@ -100,7 +116,12 @@ export class SharedFiles {
 
   async manifest(ref: SharedRef, peer: string): Promise<SharedManifest> {
     const f = this.folder(ref);
+    // The record comes before the files. If another sync ends in between, the
+    // record is old, and an old record only makes covey copy. A new record
+    // beside an old list would read a file that just arrived as deleted.
+    const agreed = this.db.sharedAgreed(f.key, peer);
     const { files, skipped } = await walk(f.path);
+    if (skipped.some((s) => s.path === "")) throw new SharedFilesError("bad_path", `${f.path} is itself a git repository, and a sync copies none. Move the repository into a directory of its own there`);
     if (files.length > MAX_SHARED_FILES) throw new SharedFilesError("too_large", `${f.path} holds ${files.length} files, and a sync carries ${MAX_SHARED_FILES} at most`);
     const out: SharedFile[] = [];
     for (const path of files) {
@@ -112,7 +133,8 @@ export class SharedFiles {
         skipped.push({ path, why: `covey could not read it: ${(e as NodeJS.ErrnoException).code ?? why(e)}` });
       }
     }
-    return { files: out, skipped, agreed: this.db.sharedAgreed(f.key, peer) };
+    if (this.folder(ref).id !== f.id) throw new SharedFilesError("changed", `${f.path} was made again while covey read it. Run the sync again`);
+    return { files: out, skipped, agreed, state: this.state(f, agreed) };
   }
 
   read(ref: SharedRef, path: string): { bytes: string; hash: string; executable: boolean } {
@@ -151,8 +173,10 @@ export class SharedFiles {
     }
   }
 
-  agree(ref: SharedRef, peer: string, agreed: Record<string, string>): void {
-    this.db.putSharedAgreed(this.folder(ref).key, peer, agreed);
+  agree(ref: SharedRef, peer: string, agreed: Record<string, string>, state: string): void {
+    const f = this.folder(ref);
+    if (this.state(f, this.db.sharedAgreed(f.key, peer)) !== state) throw new SharedFilesError("changed", "another sync of this folder ended first, or the folder was made again");
+    this.db.putSharedAgreed(f.key, peer, agreed);
   }
 
   /** The absolute path of one file, with no link on the way to it. */
@@ -180,6 +204,10 @@ export class SharedFiles {
 
 const tooLarge = (size: number) => `it weighs ${size} bytes, and a sync carries ${MAX_SHARED_FILE_BYTES} at most for one file`;
 
+function readMark(folder: string): string | null {
+  try { return readFileSync(join(folder, MARK), "utf8").trim(); } catch { return null; }
+}
+
 function statOf(path: string) {
   return lstatSync(path, { throwIfNoEntry: false }) ?? null;
 }
@@ -201,11 +229,16 @@ async function walk(root: string): Promise<{ files: string[]; skipped: { path: s
       skipped.push({ path: dir, why: `covey could not read it: ${(e as NodeJS.ErrnoException).code ?? why(e)}` });
       return;
     }
+    // A repository goes as one thing or not at all. Its working files without
+    // its history are a broken copy, and they would replace those of a clone.
+    if (entries.some((e) => e.name === ".git")) {
+      skipped.push({ path: dir, why: "it is a git repository, which a sync does not copy" });
+      return;
+    }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const path = dir ? `${dir}/${e.name}` : e.name;
-      if (e.name.startsWith(PART) || e.name === ".DS_Store") continue;
-      if (e.name === ".git") skipped.push({ path, why: "a git repository is not copied file by file" });
-      else if (e.name.includes("\\")) skipped.push({ path, why: "its name holds a backslash" });
+      if (e.name.startsWith(PART) || e.name === ".DS_Store" || path === MARK) continue;
+      if (e.name.includes("\\")) skipped.push({ path, why: "its name holds a backslash" });
       else if (e.isDirectory()) await visit(path);
       else if (!e.isFile()) skipped.push({ path, why: e.isSymbolicLink() ? "it is a link" : "it is not an ordinary file" });
       else {

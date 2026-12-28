@@ -651,7 +651,7 @@ async function sharedRpc(engine: Engine, method: "shared.folders" | "shared.mani
       }
       case "shared.agree": {
         const agreed = Object.entries((p.agreed ?? {}) as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string");
-        engine.shared.agree(ref, peer, Object.fromEntries(agreed));
+        engine.shared.agree(ref, peer, Object.fromEntries(agreed), String(p.state ?? ""));
         return null;
       }
     }
@@ -662,7 +662,7 @@ async function sharedRpc(engine: Engine, method: "shared.folders" | "shared.mani
 }
 
 /** What a client sent, before anything checked it. */
-interface SharedParams { scope?: unknown; projectId?: unknown; threadId?: unknown; peer?: unknown; path?: unknown; bytes?: unknown; executable?: unknown; expect?: unknown; agreed?: unknown }
+interface SharedParams { scope?: unknown; projectId?: unknown; threadId?: unknown; peer?: unknown; path?: unknown; bytes?: unknown; executable?: unknown; expect?: unknown; agreed?: unknown; state?: unknown }
 
 /**
  * The three calls that change an extension (#248). A connection that names a

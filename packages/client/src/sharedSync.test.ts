@@ -4,7 +4,7 @@ import type { SharedManifest } from "@covey/protocol";
 import { conflictName, planShared } from "./sharedSync.js";
 
 const side = (files: Record<string, string>, agreed: Record<string, string> = {}, skipped: string[] = []): SharedManifest => ({
-  files: Object.entries(files).map(([path, hash]) => ({ path, hash, size: 1 })), agreed, skipped: skipped.map((path) => ({ path, why: "big" })),
+  files: Object.entries(files).map(([path, hash]) => ({ path, hash, size: 1 })), agreed, state: "", skipped: skipped.map((path) => ({ path, why: "big" })),
 });
 const plan = (a: SharedManifest, b: SharedManifest) => planShared(a, b, "box").steps;
 

@@ -2711,6 +2711,8 @@ export interface SharedManifest {
   skipped: { path: string; why: string }[];
   /** The hash of each file that this machine and `peer` last held in common. */
   agreed: Record<string, string>;
+  /** Names this folder and this record. `shared.agree` hands it back, and a daemon refuses one that is out of date. */
+  state: string;
 }
 
 /** The largest file that a sync of a shared folder carries. It bounds the frame, as `MAX_THREAD_FILE_BYTES` does. */
@@ -3938,8 +3940,8 @@ export interface RpcMethods {
    * that it did not see.
    */
   "shared.write": { params: SharedRef & { path: string; bytes: string | null; executable?: boolean; expect: string | null }; result: null };
-  /** Record what this machine and `peer` hold in common after a sync. It replaces the last record. */
-  "shared.agree": { params: SharedRef & { peer: MachineId; agreed: Record<string, string> }; result: null };
+  /** Record what this machine and `peer` hold in common after a sync. It replaces the record that the manifest with `state` gave, and no newer one. */
+  "shared.agree": { params: SharedRef & { peer: MachineId; agreed: Record<string, string>; state: string }; result: null };
   /**
    * `covey decide` (#313): ask the machine's decision model typed questions
    * about a state. The daemon holds the key and calls the host; the caller

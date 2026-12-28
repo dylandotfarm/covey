@@ -91,6 +91,8 @@ export interface SharedResult {
   /** A file that did not go, and why. The next sync tries it again. */
   failed: { path: string; why: string }[];
   skipped: { path: string; why: string }[];
+  /** Why a machine did not record this sync. The files went, and the next sync compares them again. */
+  unrecorded?: string;
 }
 
 /** Bring one shared folder of two machines together. A file that fails does not stop the others. */
@@ -114,10 +116,13 @@ export async function syncShared(here: SharedEnd, there: SharedEnd): Promise<Sha
       out.failed.push({ path: s.path, why: e instanceof Error ? e.message : String(e) });
     }
   }
-  await Promise.all([
-    here.call("shared.agree", { ...here.ref, peer: there.machineId, agreed }),
-    there.call("shared.agree", { ...there.ref, peer: here.machineId, agreed }),
+  // A record that only one side keeps does not count, so a refusal here is
+  // safe. It must not hide what the sync already did.
+  const kept = await Promise.allSettled([
+    here.call("shared.agree", { ...here.ref, peer: there.machineId, agreed, state: a.state }),
+    there.call("shared.agree", { ...there.ref, peer: here.machineId, agreed, state: b.state }),
   ]);
+  for (const k of kept) if (k.status === "rejected") out.unrecorded = k.reason instanceof Error ? k.reason.message : String(k.reason);
   return out;
 }
 
