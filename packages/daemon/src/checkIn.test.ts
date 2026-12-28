@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { CHECK_IN_DEFAULT_MS, COVEY_CHAT_LOCAL_ID, USER_CLIENT, type CheckInRelay, type MachineInfo, type Project, type Thread } from "@covey/protocol";
+import { CHECK_IN_DEFAULT_MS, COVEY_CHAT_LOCAL_ID, USER_CLIENT, type CheckInEvery, type CheckInRelay, type MachineInfo, type Project, type Thread } from "@covey/protocol";
 import { supervisorTurn, threadNews } from "@covey/client";
 import { Db } from "./db.js";
 import { Engine } from "./engine.js";
@@ -37,7 +37,7 @@ test("a finish is due at once and once, and progress at the interval", () => {
   assert.equal(looked({ timer, latestTurn: turn("completed", { by: "checkIn" }) }), null, "nor does one read by a paused thread");
   assert.equal(looked({ latestTurn: turn("completed", { by: "reader" }) }), "due");
   assert.equal(looked({ status: "error", latestTurn: turn("error", { by: "checkIn" }) }), "due", "a failure is told");
-  assert.equal(checkInDue(busy, works, { ...rec, everyMs: null }, T0 + 9e9), null, "off is off");
+  assert.equal(checkInDue(busy, works, { ...rec, every: null }, T0 + 9e9), null, "off is off");
   assert.equal(checkInDue(busy, works, { ...rec, at: iso(T0 - 9e9) }, T0 + 1000), null, "the clock of a turn starts with it");
 });
 
@@ -139,14 +139,27 @@ test("a turn the reader started in a member waits for the interval", async () =>
 test("only the supervisor or the reader sets the interval, inside the bounds", async () => {
   const h = setup();
   try {
-    const set = (threadId: string, everyMs: number | null, caller = "") => h.engine.dispatch({ commandId: randomUUID(), type: "thread.checkIn", threadId, everyMs }, "covey-cli", caller);
+    const set = (threadId: string, every: CheckInEvery, caller = "") => h.engine.dispatch({ commandId: randomUUID(), type: "thread.checkIn", threadId, every }, "covey-cli", caller);
     await set("mem", null, "sup");
-    assert.equal(h.db.getThread("mem")!.checkIn!.everyMs, null);
+    assert.equal(h.db.getThread("mem")!.checkIn!.every, null);
     await assert.rejects(set("mem", 60_000, "mem"), /only the thread that spawned/);
-    await assert.rejects(set("mem", 1000, "sup"), /every 1m to 6h/);
+    await assert.rejects(set("mem", 1000, "sup"), /from 1m to 24h/);
     await assert.rejects(set("sup", 60_000), /no thread spawned/);
     await h.say("mem", "go");
     assert.deepEqual(await h.engine.fireCheckIns(), [], "off stops the finish too");
+    await set("mem", "done", "sup");
+    h.db.putThread({ ...h.db.getThread("mem")!, status: "running", latestTurn: turn("running") });
+    h.tick(9e8);
+    assert.deepEqual(await h.engine.fireCheckIns(), [], "done says nothing of the work");
+    h.db.putThread({ ...h.db.getThread("mem")!, status: "idle", latestTurn: turn("completed") });
+    assert.deepEqual(await h.engine.fireCheckIns(), ["sup"], "and tells the end at once");
+    const make = (threadId: string, checkIn?: CheckInEvery) => h.engine.dispatch({ commandId: randomUUID(), type: "thread.create", projectId: "p1", threadId, sessionId: randomUUID(), ...(checkIn === undefined ? {} : { checkIn }) }, "covey-cli", "sup");
+    await make("long", 4 * 3_600_000);
+    assert.equal(h.db.getThread("long")!.checkIn!.every, 4 * 3_600_000, "the supervisor chooses as it makes the thread");
+    await make("plain");
+    assert.equal(h.db.getThread("plain")!.checkIn!.every, CHECK_IN_DEFAULT_MS);
+    await assert.rejects(make("bad", 5), /from 1m to 24h/);
+    assert.equal(h.db.getThread("bad"), null);
   } finally { await h.cleanup(); }
 });
 

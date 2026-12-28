@@ -75,3 +75,5 @@ export { SETUP_CAUSE, SETUP_TURN, claudeReady, setupAction, setupLine, setupMark
 export { ASK_PREFIX, CHECK_IN_PREFIX, approvalFold, askTurnLead, supervisorTurn, type ApprovalFold } from "./approval.js";
 
 export { CONTINUE_WAIT_MS, continueNo, continuePrompt, continueYes, continuedLine, findCopy, foldCopy, machineIsAway, waitingLine, type CopyHolder, type HeldCopy } from "./copies.js";
+
+export { checkInEveryError, checkInEveryLabel, isCheckInEvery, parseCheckInEvery } from "./checkInEvery.js";

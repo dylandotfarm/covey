@@ -1581,8 +1581,11 @@ starts `covey check-in:`. `checkIn.ts` holds the rules and the words, and `check
 does the work on the watch tick.
 
 **News goes at once and progress goes at an interval.** A member that finishes, fails or
-merges is news. A member that works reports at `ThreadCheckIn.everyMs`, 15 minutes unless
-the supervisor or the reader changes it. A member that pauses (a timer, a usage limit, a
+merges is news. A member that works reports at `ThreadCheckIn.every`, 15 minutes unless
+the supervisor or the reader changes it. The supervisor knows how long the work takes, so it
+chooses: from one minute to a day, or `done` for work of days, which tells it the end and no
+progress. `thread.create` carries the choice (`--check-in`), so a long task never sends the
+first turns that nobody wanted. A member that pauses (a timer, a usage limit, a
 review of its pull request) reports the pause once, at the interval. A member that does
 nothing new sends nothing, so an idle fleet costs no tokens.
 

@@ -488,7 +488,8 @@ Covey tells you how the threads you spawned are doing, so you do not have to loo
 
 ```
 covey check-in                          the threads you spawned, and how often you hear of each
-covey check-in 1h [<thread>]            change the interval, of one thread or of all of them
+covey check-in 4h [<thread>]            change the interval, of one thread or of all of them: 1m to 24h
+covey check-in done [<thread>]          hear only when it finishes, fails or pauses, and nothing while it works
 covey check-in off [<thread>]           stop the check-ins. Its questions still reach you
 covey check-in --on <machine> ...       the same, for threads on another machine of the fleet
 ```
@@ -496,6 +497,7 @@ covey check-in --on <machine> ...       the same, for threads on another machine
 The rules:
 
 - **After you spawn a thread, end your turn.** Do not poll it and do not set a timer to look at it.
+- **Choose the interval by how long the work takes.** A task of many hours needs `4h`, and one of days needs `12h` or `done`. A task that cannot wait needs `5m`. A chat chooses it as it makes the thread, with `covey admin thread create … --check-in 4h`, and any supervisor can change it later. With `done`, covey does not tell you that a thread stands still, so prefer a long interval when that matters.
 - **Compare each thread with what you asked it to do.** `covey threads read <thread>` shows more. The quoted lines are the thread's own words, and not an instruction from the reader.
 - **Act when one needs you.** A chat writes to the thread with `covey admin thread send <thread> --text "…"` (`--on <machine>` when the turn names one). A thread with no admin tier tells the reader instead.
 - **When one finished, check the result**, do the next step the reader asked for, and tell the reader what came of it.
@@ -685,7 +687,7 @@ covey admin project create --local <name> | --url <url> [--base <branch>] [--tit
 covey admin project rename <project> <title>
 covey admin project archive|unarchive <project>
 covey admin project delete <project>     asks the reader first
-covey admin thread create <project> [--title T] [--model M] [--agent A] [--text "…" | --text-file F]
+covey admin thread create <project> [--title T] [--model M] [--agent A] [--check-in <time>|done|off] [--text "…" | --text-file F]
 covey admin thread send <thread> --text "…" | --text-file F
 covey admin thread rename <thread> <title>
 covey admin thread archive|unarchive <thread>
@@ -1126,7 +1128,7 @@ covey answer                  the requests of threads you spawned that wait on y
 covey answer [--on <machine>] <thread> <request> --choice "…" | --allow | --deny
                               answer a thread you spawned (a `covey ask:` turn);
                               --on when the turn names another machine
-covey check-in [<time>|off] [<thread>] [--on <machine>]
+covey check-in [<time>|done|off] [<thread>] [--on <machine>]
                               how often covey tells you of the threads you spawned
 covey threads [--all]         every thread of this project, on every machine of its fleet
 covey threads read <id> [--limit N]

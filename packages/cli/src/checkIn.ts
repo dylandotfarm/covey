@@ -7,23 +7,25 @@
  * accepts a change from the thread that spawned it alone. `--on <machine>`
  * names another machine of the fleet, as it does for `covey answer`.
  */
-import { PROTOCOL_VERSION, TIMER_MAX_MS, TIMER_MIN_MS, threadShownStatus, type MachineInfo, type Thread } from "@covey/protocol";
-import { parseTimer, timerLabel } from "@covey/client";
+import { PROTOCOL_VERSION, threadShownStatus, type CheckInEvery, type MachineInfo, type Thread } from "@covey/protocol";
+import { checkInEveryLabel, parseCheckInEvery, timerLabel } from "@covey/client";
 import { reachMachine } from "./admin.js";
 import { parentOf } from "./answer.js";
 import { LOOP_CLIENT, openRpc, type LoopEnv, type LoopOutcome, type Rpc } from "./loop.js";
 import { PEER_BUDGET_MS } from "./threads.js";
 
-export type CheckInRequest = ({ kind: "list" } | { kind: "set"; everyMs: number | null; thread?: string }) & { on?: string };
+export type CheckInRequest = ({ kind: "list" } | { kind: "set"; every: CheckInEvery; thread?: string }) & { on?: string };
 
 export const CHECK_IN_USAGE = `  covey check-in [--on <machine>]
                              the threads you spawned, and how often covey tells you of
                              each one. A thread that finishes, fails or merges reaches you
                              at once; one that still works reaches you at its interval
-  covey check-in <time>|off [<thread>] [--on <machine>]
-                             change the interval of one thread, or of every live thread
-                             you spawned on that machine. <time> is 10m, 1h or 1h30m,
-                             from 1m to 6h. off stops every check-in of the thread`;
+  covey check-in <time>|done|off [<thread>] [--on <machine>]
+                             change it for one thread, or for every live thread you
+                             spawned on that machine. <time> is 10m, 4h or 1h30m, from
+                             1m to 24h: long for work of many hours, short for work
+                             that cannot wait. done tells you only of the end. off
+                             tells you nothing but the thread's questions`;
 
 export function parseCheckInArgs(argv: string[]): { request: CheckInRequest } | { error: string } {
   const rest = argv.slice(1);
@@ -42,16 +44,14 @@ export function parseCheckInArgs(argv: string[]): { request: CheckInRequest } | 
   const [time, thread, extra] = words;
   if (time === undefined) return { request: { kind: "list", ...where } };
   if (extra !== undefined) return { error: `name one time and one thread, not ${extra} as well` };
-  const ms = time === "off" ? null : parseTimer(time);
-  if (ms !== null && typeof ms !== "number") {
-    return { error: `${time} is not an interval covey can use. Write a time from ${timerLabel(TIMER_MIN_MS)} to ${timerLabel(TIMER_MAX_MS)}, for example 10m, 1h or 1h30m, or off` };
-  }
-  return { request: { kind: "set", everyMs: ms, ...(thread ? { thread } : {}), ...where } };
+  const got = parseCheckInEvery(time);
+  if ("error" in got) return got;
+  return { request: { kind: "set", every: got.every, ...(thread ? { thread } : {}), ...where } };
 }
 
 /** One line for each thread. */
 export function describeCheckIn(t: Thread, nowMs: number): string {
-  const every = t.checkIn === undefined || t.checkIn === null ? "not set yet" : t.checkIn.everyMs === null ? "off" : `every ${timerLabel(t.checkIn.everyMs)} while it works`;
+  const every = t.checkIn ? checkInEveryLabel(t.checkIn.every) : "not set yet";
   const last = t.checkIn?.key ? `, last told ${timerLabel(Math.max(0, nowMs - Date.parse(t.checkIn.at)))} ago` : "";
   return `${t.id.slice(0, 8)} "${t.title}" (${threadShownStatus(t)}): ${every}${last}`;
 }
@@ -86,13 +86,11 @@ async function onMachine(rpc: Rpc, request: CheckInRequest, me: string, machine:
   const mine = snap.threads.filter((t) => parentOf(t) === me && !t.reviewOf && !t.archivedAt && !t.movedTo);
   if (mine.length === 0) return { ok: request.kind === "list", lines: [`you spawned no live thread on ${machine}. For another machine, add --on <machine>`] };
   if (request.kind === "list") return { ok: true, lines: mine.map((t) => describeCheckIn(t, Date.now())) };
-  const { thread, everyMs } = request;
+  const { thread, every } = request;
   const picked = thread ? mine.filter((t) => t.id.startsWith(thread)) : mine;
   if (thread && picked.length !== 1) {
     return { ok: false, lines: [picked.length ? `${thread} names ${picked.length} threads: ${picked.map((t) => t.id.slice(0, 12)).join(", ")}` : `you spawned no live thread named ${thread} on ${machine}`] };
   }
-  for (const t of picked) await rpc.call("command", { commandId: crypto.randomUUID(), type: "thread.checkIn", threadId: t.id, everyMs });
-  return { ok: true, lines: picked.map((t) => everyMs === null
-    ? `${t.id.slice(0, 8)} "${t.title}": check-ins are off. Its questions still reach you`
-    : `${t.id.slice(0, 8)} "${t.title}": every ${timerLabel(everyMs)} while it works, and at once when it finishes or fails`) };
+  for (const t of picked) await rpc.call("command", { commandId: crypto.randomUUID(), type: "thread.checkIn", threadId: t.id, every });
+  return { ok: true, lines: picked.map((t) => `${t.id.slice(0, 8)} "${t.title}": ${checkInEveryLabel(every)}`) };
 }

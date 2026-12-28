@@ -1688,6 +1688,16 @@ export interface ThreadTimer {
 
 /** How often a supervisor hears of a member that still works, until somebody chooses. */
 export const CHECK_IN_DEFAULT_MS = 15 * 60_000;
+/** The shortest and the longest interval. Work that runs for days takes `done`. */
+export const CHECK_IN_MIN_MS = 60_000;
+export const CHECK_IN_MAX_MS = 24 * 3_600_000;
+
+/**
+ * How often a supervisor hears of a member: at an interval in milliseconds
+ * while it works, or `done` for its end alone. The end reaches the supervisor
+ * at once with either. `null` turns the check-ins off.
+ */
+export type CheckInEvery = number | "done" | null;
 
 /**
  * The check-in of a spawned thread with the thread that spawned it.
@@ -1698,8 +1708,8 @@ export const CHECK_IN_DEFAULT_MS = 15 * 60_000;
  * the member finishes, fails or merges, and at each interval while it works.
  */
 export interface ThreadCheckIn {
-  /** The interval in milliseconds, between the bounds of a timer. `null` turns the check-ins of this thread off. */
-  everyMs: number | null;
+  /** How often. The supervisor chooses it when it makes the thread, or later. */
+  every: CheckInEvery;
   /** When the supervisor last heard of this thread, ISO 8601. */
   at: string;
   /** What it heard: `memberKey` of the thread then. The same key is no news. */
@@ -3503,6 +3513,11 @@ export type Command =
        * machine does not know the agent.
        */
       agent?: string;
+      /**
+       * How often the supervisor hears of this thread. Omitted = every
+       * `CHECK_IN_DEFAULT_MS`. It says nothing on a thread with no supervisor.
+       */
+      checkIn?: CheckInEvery;
     }
   | { type: "thread.rename"; threadId: ThreadId; title: string }
   /**
@@ -3529,10 +3544,10 @@ export type Command =
   | { type: "thread.timer"; threadId: ThreadId; ms: number | null; note?: string | null }
   /**
    * Set how often the supervisor of this thread hears of it while it works, or
-   * turn its check-ins off with `null`. `everyMs` has the bounds of a timer. A
+   * turn its check-ins off with `null` (`CheckInEvery`). A
    * connection that names a thread must be the supervisor.
    */
-  | { type: "thread.checkIn"; threadId: ThreadId; everyMs: number | null }
+  | { type: "thread.checkIn"; threadId: ThreadId; every: CheckInEvery }
   /**
    * Change who merges, on a thread whose watch runs. A person who has looked
    * at the change and wants it landed switches the thread to `auto`; the

@@ -15,7 +15,7 @@
 import { CHECK_IN_PREFIX, limitLeftLabel, timerLabel, timerLine } from "@covey/client";
 import {
   CHECK_IN_DEFAULT_MS, threadAwaitsSupervisor, threadIsBusy, threadOnLimit, threadOnTimer, threadReviewing,
-  type MemberReport, type MemberState, type Thread, type ThreadCheckIn, type TimelineItem,
+  type CheckInEvery, type MemberReport, type MemberState, type Thread, type ThreadCheckIn, type TimelineItem,
 } from "@covey/protocol";
 
 /** The most characters of a member's last words that a report carries. The end is kept, because the result stands there. */
@@ -25,8 +25,8 @@ export const SAID_CHARS = 1500;
 export interface MemberNow { state: MemberState; detail?: string }
 
 /** The record of a member that its supervisor has heard nothing of yet. */
-export function newCheckIn(nowMs: number): ThreadCheckIn {
-  return { everyMs: CHECK_IN_DEFAULT_MS, at: new Date(nowMs).toISOString(), key: "" };
+export function newCheckIn(nowMs: number, every: CheckInEvery = CHECK_IN_DEFAULT_MS): ThreadCheckIn {
+  return { every, at: new Date(nowMs).toISOString(), key: "" };
 }
 
 /**
@@ -79,13 +79,16 @@ function onlyCheckedIn(t: Thread, now: MemberNow): boolean {
 export type Due = "due" | "along" | null;
 
 export function checkInDue(t: Thread, now: MemberNow, rec: ThreadCheckIn, nowMs: number): Due {
-  if (rec.everyMs === null || onlyCheckedIn(t, now)) return null;
+  if (rec.every === null || onlyCheckedIn(t, now)) return null;
   const changed = memberKey(t, now) !== rec.key;
   if (isNews(t, now)) return changed ? "due" : null;
-  if (now.state !== "working") return !changed ? null : nowMs - Date.parse(rec.at) >= rec.everyMs ? "due" : "along";
+  if (rec.every === "done" && now.state === "working") return null;
+  // With `done`, a pause still says itself once, because nothing else tells that the end is not near.
+  const every = rec.every === "done" ? CHECK_IN_DEFAULT_MS : rec.every;
+  if (now.state !== "working") return !changed ? null : nowMs - Date.parse(rec.at) >= every ? "due" : "along";
   // The clock of a new turn starts with it: a member idle for a day is not a day late.
   const waited = nowMs - Math.max(Date.parse(rec.at), Date.parse(t.latestTurn?.startedAt ?? rec.at));
-  return waited >= rec.everyMs ? "due" : waited >= rec.everyMs / 2 ? "along" : null;
+  return waited >= every ? "due" : waited >= every / 2 ? "along" : null;
 }
 
 /** The report of one member. `items` are its latest ones, oldest first. */
@@ -145,7 +148,7 @@ export function checkInTurn(reports: readonly MemberReport[], to: CheckInTo): st
     to.news
       ? "If you asked the reader something that they have not answered, ask it again in your last sentence."
       : "Covey does not notify the reader of this turn, unless your reply ends with a question for them.",
-    "`covey check-in <time> <thread>` changes how often you hear of a thread, and `covey check-in off <thread>` stops it.",
+    `Choose how often you hear of a thread by how long its work takes: \`covey check-in ${to.machine ? `--on ${to.machine} ` : ""}4h <thread>\`, or \`done\` in place of the time to hear only of its end.`,
   ].join("\n");
 }
 

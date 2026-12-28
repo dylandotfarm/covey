@@ -78,7 +78,7 @@ import { builtinActions, type NoteLine, type Shared } from "./eventActions.js";
 import { eventOf, pullLink } from "./eventsOf.js";
 import { askTurnText, escalatedNote, escalatedTurnText, goneReason, reminderTurnText, routeNeedsReminder, supervisorOf, type AskItem } from "./routeAsk.js";
 import { findThreadProcesses, processLabels, stopProcesses, stoppedNote, stoppedPreface, type ThreadProcess } from "./threadProcesses.js";
-import { SETUP_TURN, claudeReady, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
+import { SETUP_TURN, checkInEveryError, claudeReady, isCheckInEvery, cleanRemote, fleetOf, limitLeftLabel, projectPool, setupNote, threadNews, timerLabel } from "@covey/client";
 
 /**
  * Why a covey admin command may not prompt the reader yet (#331). The words are
@@ -1042,7 +1042,8 @@ export class Engine {
    * not be made: an issue another thread holds, or an agent this daemon
    * cannot start.
    */
-  private assertCreatable(projectId: string, cmd: { threadId: string; issue?: number; agent?: string }): void {
+  private assertCreatable(projectId: string, cmd: { threadId: string; issue?: number; agent?: string; checkIn?: unknown }): void {
+    if (cmd.checkIn !== undefined && !isCheckInEvery(cmd.checkIn)) throw new EngineError("bad_interval", checkInEveryError(typeof cmd.checkIn === "number" ? timerLabel(cmd.checkIn) : String(cmd.checkIn)));
     if (cmd.issue !== undefined) this.assertIssueFree(projectId, cmd.issue, cmd.threadId);
     if (cmd.agent !== undefined && !this.opts.agentBackend && !acpAgent(cmd.agent)) throw new EngineError("unsupported", `this machine knows no agent named ${cmd.agent}`);
   }
@@ -1949,7 +1950,7 @@ export class Engine {
         const t: Thread = {
           id: cmd.threadId, projectId: p.id, title: cmd.title ?? "New thread", ...createdTitle(cmd.title), ...providerOf(cmd.agent),
           ...(origin ? { origin } : {}),
-          ...(origin?.parentThreadId || origin?.remoteParent ? { checkIn: newCheckIn(this.now()) } : {}),
+          ...(origin?.parentThreadId || origin?.remoteParent ? { checkIn: newCheckIn(this.now(), cmd.checkIn) } : {}),
           // The thread's own choice and nothing else: the project's and the
           // machine's are read when the session starts (`modelFor`), so a
           // default changed later still reaches this thread.
@@ -2432,11 +2433,8 @@ export class Engine {
     const parent = t.reviewOf ? undefined : t.origin?.parentThreadId ?? t.origin?.remoteParent?.threadId;
     if (!parent) throw new EngineError("no_supervisor", "no thread spawned this one, so nobody checks on it");
     if (caller && caller !== parent) throw new EngineError("forbidden", "only the thread that spawned this one may change its check-ins");
-    const ms = cmd.everyMs;
-    if (ms !== null && (!Number.isFinite(ms) || ms < TIMER_MIN_MS || ms > TIMER_MAX_MS)) {
-      throw new EngineError("bad_interval", `a check-in comes every ${timerLabel(TIMER_MIN_MS)} to ${timerLabel(TIMER_MAX_MS)}; ${Number.isFinite(ms) ? timerLabel(ms) : String(ms)} is outside that`);
-    }
-    t.checkIn = { ...(t.checkIn ?? newCheckIn(this.now())), everyMs: ms === null ? null : Math.round(ms) };
+    if (!isCheckInEvery(cmd.every)) throw new EngineError("bad_interval", checkInEveryError(typeof cmd.every === "number" ? timerLabel(cmd.every) : String(cmd.every)));
+    t.checkIn = { ...(t.checkIn ?? newCheckIn(this.now())), every: cmd.every };
     return this.putThreadAndEmit(t);
   }
 

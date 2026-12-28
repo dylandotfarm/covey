@@ -141,8 +141,8 @@ export class CheckIns {
   private heard(g: Group, nowMs: number): void {
     for (const m of g.members) {
       // Read again: the reader may have changed the interval while a relay ran.
-      const everyMs = this.host.thread(m.t.id)?.checkIn?.everyMs;
-      this.save(m.t.id, { everyMs: everyMs === undefined ? m.rec.everyMs : everyMs, at: new Date(nowMs).toISOString(), key: memberKey(m.t, m.now) });
+      const now = this.host.thread(m.t.id)?.checkIn ?? m.rec;
+      this.save(m.t.id, { every: now.every, at: new Date(nowMs).toISOString(), key: memberKey(m.t, m.now) });
     }
   }
 
