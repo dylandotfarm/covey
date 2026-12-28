@@ -1,5 +1,6 @@
 import React from "react";
 import { DEFAULT_FLEET } from "@covey/client";
+import { isChatProject } from "@covey/protocol";
 import { machineLabel, secretPanelKeys, machineFleet } from "../store.js";
 import { elide } from "../lines.js";
 import { type BarPart, layoutTitleBar, PART_GAP, RIGHT_GAP } from "../titleBar.js";
@@ -82,7 +83,8 @@ function titleBarParts(app: AppCtx): { barParts: BarPart[]; barTones: BarTone[] 
   const barParts: BarPart[] = summaryRow ? [{ text: summaryTitle || "", keep: true }, { text: summarySub || "" }]
     : header ? [
         { text: header.title, keep: true },
-        { text: headerProject?.title ?? "" },
+        // A chat's own title says what it is about; its hidden project adds nothing.
+        { text: isChatProject(headerProject) ? "" : headerProject?.title ?? "" },
         { text: header.pullRequest ? `PR #${header.pullRequest.number}` : "" },
         { text: header.movedTo ? "moved" : "" },
       ]

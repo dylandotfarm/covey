@@ -127,7 +127,7 @@ test("the background step waits until the turn has ended, then copies and delete
   // `--finish` asks nothing: the reader answered when the command ran.
   const out = await runAdmin(moveReq("box", true), ENV, f.connect, 200, FAST);
   assert.equal(out.ok, true, out.lines.join("\n"));
-  assert.match(out.lines.join(" "), /moved the covey chat from dylan to box, where it is ffffffff, with 0 files/);
+  assert.match(out.lines.join(" "), /moved the chat from dylan to box, where it is ffffffff, with 0 files/);
   const order = f.calls.map((c) => `${c[0]}:${c[1]}`).filter((x) => /export|import|moveToken/.test(x));
   assert.deepEqual(order, ["here:chat.moveToken", "here:thread.export", "box:thread.import", "here:chat.moveToken"]);
   // The token is checked first, and the delete goes through the daemon's check of it.

@@ -18,12 +18,18 @@
  *   tool call raises, so every client already paints it and already answers
  *   it with `approval.respond`.
  *
+ * There are three levels of chat (`chatLevel`): the covey chat, a fleet chat and
+ * a project chat. They are one feature and differ in reach. Each chat has a key
+ * of its own (`chatKey`), so the daemon knows from the key which chat asks, and
+ * never from what the client says. A project chat acts on its own project and
+ * on nothing else (`projectReachError`).
+ *
  * The tier is a gate on covey's admin verbs and not a sandbox. An agent runs
  * as the reader's own user, on the reader's own machine, and a program that
  * sets out to get round covey can do what the reader's shell can do.
  */
-import { timingSafeEqual } from "node:crypto";
-import { ADMIN_COMMANDS, ADMIN_DESTRUCTIVE } from "@covey/protocol";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { ADMIN_COMMANDS, ADMIN_DESTRUCTIVE, type Command } from "@covey/protocol";
 
 export { describeDestructive } from "@covey/client";
 
@@ -49,6 +55,30 @@ export const CHAT_CLIENT = "covey chat";
 export function adminKeyMatches(key: string, given: unknown): boolean {
   if (typeof given !== "string" || given.length !== key.length) return false;
   return timingSafeEqual(Buffer.from(given), Buffer.from(key));
+}
+
+/**
+ * The admin key of one chat: the daemon's secret, mixed with the id of the
+ * chat's project. So each chat has its own, and the daemon keeps no list.
+ */
+export function chatKey(secret: string, projectId: string): string {
+  return createHmac("sha256", secret).update(projectId).digest("hex");
+}
+
+/**
+ * Why a project chat may not send this command, or `null` when it may. The
+ * command must act on the chat's own project or on a thread of it.
+ * `projectOf` answers the project of a thread, or null.
+ */
+export function projectReachError(cmd: Command, own: { id: string; chat: string; title: string }, projectOf: (threadId: string) => string | null): string | null {
+  const outside = `this is the chat of the project ${own.title}, and it acts on that project only. Ask the fleet chat or the covey chat for the rest`;
+  if (cmd.type === "project.delete" && cmd.projectId === own.id) return `a project chat goes with its project, so it cannot delete ${own.title}. Ask the reader to do it, or the covey chat`;
+  if (cmd.type === "model.apply") return cmd.scope === "project" && cmd.projectId === own.id ? null : outside;
+  if ("projectId" in cmd) return cmd.projectId === own.id ? null : outside;
+  // The chat may speak in its own conversation: a failed move of the chat is told there (`adminChat.ts`).
+  if (cmd.type === "turn.send" && projectOf(cmd.threadId) === own.chat) return null;
+  if ("threadId" in cmd) return projectOf(cmd.threadId) === own.id ? null : outside;
+  return outside;
 }
 
 /** Why `admin.command` refuses a connection that holds no admin key. */

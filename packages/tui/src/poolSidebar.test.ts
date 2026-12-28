@@ -52,7 +52,7 @@ function tree(expanded: Record<string, boolean> = {}): AppState {
   const mac = machine(MAC, "mac", "connected",
     [project("m-covey", "covey", "github.com/dylandotfarm/covey", { kind: "clone", remoteUrl: "https://github.com/dylandotfarm/covey.git" }), project("m-other", "other", null)],
     [thread("on-mac", "m-covey", "2026-01-02T00:00:00Z"), thread("lone", "m-other", "2026-01-04T00:00:00Z")]);
-  return { machines: new Map([[PI, pi], [MAC, mac]]), order: [PI, MAC], expanded } as unknown as AppState;
+  return { machines: new Map([[PI, pi], [MAC, mac]]), order: [PI, MAC], expanded: { [MACHINES_KEY]: false, ...expanded } } as unknown as AppState;
 }
 
 test("one repository on two machines is one project row, with the threads of both under it", () => {
@@ -103,9 +103,11 @@ test("folding a pooled project folds the threads of every machine in it, and the
   assert.deepEqual(archived.map((r) => [r.thread!.id, r.tag]), [["old-pi", "pi"]]);
 });
 
-test("the machines section is furled by default and lists every machine when opened", () => {
+test("the machines section is open by default and lists every machine, and furled it is one row", () => {
   assert.deepEqual(sidebarRows(tree()).filter((r) => r.kind === "machine"), []);
-  const rows = sidebarRows(tree({ [MACHINES_KEY]: true }));
+  const untouched = tree();
+  delete untouched.expanded[MACHINES_KEY];
+  const rows = sidebarRows(untouched);
   const tail = rows.slice(rows.findIndex((r) => r.kind === "machines"));
   assert.deepEqual(tail.map((r) => `${r.kind}@${r.depth}:${r.machine}`), ["machines@0:", `machine@1:${PI}`, `machine@1:${MAC}`]);
 });

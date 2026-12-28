@@ -121,7 +121,8 @@ export async function runAnswer(request: AnswerRequest, env: LoopEnv, connect: (
     const info = (await rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: LOOP_CLIENT, threadId: me })) as MachineInfo;
     let on = rpc;
     if (request.on) {
-      const there = await reachMachine(rpc, info, request.on, connect, budgetMs, opened);
+      // Any fleet: the covey chat supervises across them, and the daemon there takes an answer from the parent alone.
+      const there = await reachMachine(rpc, info, request.on, connect, budgetMs, opened, true);
       if (there && "error" in there) return { ok: false, lines: [there.error] };
       if (there) {
         on = there.rpc;

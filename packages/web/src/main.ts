@@ -5,10 +5,10 @@
  * re-sends an item every few tens of milliseconds and the phone has one
  * thread for the paint and the keyboard.
  */
-import { actionPrompt, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, failedLine } from "@covey/client";
+import { actionPrompt, chatOpenCall, chatOpenError, applyDrop, budgetValue, DECISION_HOSTS, DEFAULT_DECISION_SECRET, coveyCommand, largeDropPrompt, MachineClient, shellCommand, uploadingLabel, uuid, failedLine } from "@covey/client";
 import { asLod, DEFAULT_LOD, WEB_CLIENT, type Lod, type ApprovalItem, type Command, type DecisionProvider, type PeerMachine, type PermissionMode, type QuestionItem } from "@covey/protocol";
 import { Renderer, type Actions } from "./render.js";
-import { DECISION_ROW, CHAT_CHOOSING, chatFleet, chatMachines, chatThread, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, retrySend, editSend, sendWaiting, type SendGo, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, readLayoutPrefs, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
+import { DECISION_ROW, chatChoosing, chatStep, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, baseHash, composerKey, emptyState, itemHash, machineHttpBase, mediaHash, openView, pendingAttachments, pendingBytes, primaryMachine, refuseSend, retrySend, editSend, sendWaiting, type SendGo, routeOf, isSettingsHash, neighbourThread, SETTINGS_HASH, readLayoutPrefs, sendDraft, takeDraft, draftEdited, setPendingAttachments, syncAttachments, threadHash, viewActions, viewRowNumber, type MachineSlot, type Route, type SheetTarget } from "./state.js";
 import { attachingLabel, readConfirmed, readPicked, sendingLabel } from "./attach.js";
 import { picked, shrinkInBrowser, uploadInBrowser } from "./shrink.js";
 import { RunPanel } from "./runPanel.js";
@@ -418,20 +418,19 @@ const actions: Actions = {
       .then(() => actions.openThread(machine, threadId))
       .catch(fail);
   },
-  openChat(machine) {
+  openChat(at, machine) {
     state.choosing = null;
-    const held = chatThread(state);
-    if (held && !machine) { actions.openThread(held.machine, held.thread.id); return; }
-    const target = machine ? { kind: "open" as const, key: machine } : chatTarget(chatMachines(state), chatFleet(state));
-    if (target.kind === "none") { fail(new Error(CHAT_OFFLINE)); return; }
-    if (target.kind === "away") { fail(new Error(chatAwayError(state.machines.get(target.key)?.name ?? target.key))); return; }
-    if (target.kind === "choose") { state.choosing = CHAT_CHOOSING; schedule(); return; }
-    const name = state.machines.get(target.key)?.name ?? target.key;
-    const client = clients.get(target.key);
-    if (!client) { fail(new Error(chatOpenError("not connected", name))); return; }
-    client.rpc("chat.open", {})
-      .then(({ threadId }) => actions.openThread(target.key, threadId))
-      .catch((e: Error) => fail(new Error(chatOpenError(e.message, name))));
+    const step = chatStep(state, at, machine);
+    if (step.kind === "thread") { actions.openThread(step.machine, step.threadId); return; }
+    if (step.kind === "error") { fail(new Error(step.message)); return; }
+    if (step.kind === "choose") { state.choosing = chatChoosing(at); schedule(); return; }
+    const name = state.machines.get(step.machine)?.name ?? step.machine;
+    const client = clients.get(step.machine);
+    if (!client) { fail(new Error(chatOpenError("not connected", name, step.scope))); return; }
+    const { method, params } = chatOpenCall(step.scope, step.machine);
+    client.rpc(method, params)
+      .then(({ threadId }) => actions.openThread(step.machine, threadId))
+      .catch((e: Error) => fail(new Error(chatOpenError(e.message, name, step.scope))));
   },
   chooseMachine(rowKey) { state.choosing = state.choosing === rowKey ? null : rowKey; schedule(); },
   toggleFold(rowKey) {

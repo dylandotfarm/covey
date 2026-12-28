@@ -18,7 +18,7 @@ import {
   type PanelPlace, type PanelView, type ThreadSnapshot, type TimelineItem, type WebAddress, isImageMime, type Attachment,
 } from "@covey/protocol";
 import { Outbox, mergeDraft, sendableAttachments, unsentLine, uuid, withLocal, type LocalMessage } from "@covey/client";
-import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
+import { DECISION_HOSTS, DEFAULT_FLEET, findReferences, forgeForms, liveActions, referenceForms, type LinkForm, type ReferenceHit, cleanFleet, chatAwayError, chatName, chatOfflineError, chatProjectOf, chatTarget, chatThreadOf, type ChatScope, decisionRows, thresholdChoices, extensionNotes, fleetKey, fleetOf, fleetScope, idleChoices, idleValueLabel, keepTagged, limitLine, liveChoices, liveValueLabel, projectPool, sortFleets, timelineRows, timerLine, type BudgetChoice, type LiveAction, type ChatMachine, type ConnState, type MachinePanels, type TaggedAttachment, type TimelineRow } from "@covey/client";
 
 export interface MachineSlot {
   /** The `ws://` URL the page dials. */
@@ -509,13 +509,36 @@ export function projectRows(s: State, fleet?: string): ProjectRow[] {
   return out;
 }
 
-/** `State.choosing` while the reader picks the machine the covey chat starts on. */
-export const CHAT_CHOOSING = "chat:choose";
+/**
+ * Which chat a tap names: the covey chat, a fleet's, or that of a project row.
+ * A string, so the page can keep it on an element and look the rest up when
+ * the reader taps, and never act on a row as it was at an older paint.
+ */
+export type ChatAt = "covey" | `fleet:${string}` | `project:${string}`;
+
+/** `State.choosing` while the reader picks the machine a chat starts on. */
+export function chatChoosing(at: ChatAt): string {
+  return `chat:${at}`;
+}
+
+/** What the chat at `at` is about, or null when that row is gone or holds no project a machine lists. */
+export function chatScope(s: State, at: ChatAt): ChatScope | null {
+  if (at === "covey") return { level: "covey", fleet: chatFleet(s) };
+  if (at.startsWith("fleet:")) return { level: "fleet", fleet: at.slice("fleet:".length) };
+  const row = projectRows(s).find((r) => r.key === at.slice("project:".length));
+  return row ? projectScope(row) : null;
+}
+
+/** What the chat of a project row is about, or null for a row whose project no machine lists. */
+export function projectScope(row: ProjectRow): ChatScope | null {
+  if (row.homes.length === 0) return null;
+  return { level: "project", fleet: row.fleet, title: row.title, members: row.homes.map((h) => ({ key: h.machine, projectId: h.project.id })) };
+}
 
 /**
- * The fleet whose covey chat the title opens (#247): the fleet of the machine
- * that served the page, which is the machine the reader chose to open, else
- * the first one there is.
+ * The fleet the covey chat is looked for first in (#247), and starts in: the
+ * fleet of the machine that served the page, which is the machine the reader
+ * chose to open, else the first one there is.
  */
 export function chatFleet(s: State): string {
   const m = primaryMachine(s) ?? s.machines.values().next().value;
@@ -528,21 +551,55 @@ export function chatMachines(s: State): ChatMachine[] {
 }
 
 /**
- * The covey chat's live thread and the machine that holds it, once a machine
- * of the fleet does; else null, and the title asks a machine to make one.
- * The newest, should there be two: the one the reader spoke to last.
+ * The live thread of a chat and the machine that holds it, once a connected
+ * machine does; else null, and a tap asks a machine to make one.
  */
+export function heldChat(s: State, scope: ChatScope): { machine: string; thread: Thread } | null {
+  const target = chatTarget(chatMachines(s), scope);
+  const m = target.kind === "open" ? s.machines.get(target.key) : undefined;
+  const p = m ? chatProjectOf(m.projects.values(), scope, m.key) : undefined;
+  const thread = m && p ? chatThreadOf(m.threads.values(), p.id) : null;
+  return m && thread ? { machine: m.key, thread } : null;
+}
+
+/** The covey chat's live thread, or null. */
 export function chatThread(s: State): { machine: string; thread: Thread } | null {
-  const fleet = fleetKey(chatFleet(s));
-  for (const m of s.machines.values()) {
-    if (m.conn !== "connected" || fleetKey(machineFleet(m)) !== fleet) continue;
-    const p = [...m.projects.values()].find(isChatProject);
-    if (!p) continue;
-    const live = [...m.threads.values()].filter((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo);
-    const thread = live.sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
-    if (thread) return { machine: m.key, thread };
-  }
-  return null;
+  return heldChat(s, { level: "covey", fleet: chatFleet(s) });
+}
+
+/** The tone of a chat's dot, or null while the chat has nothing to say. */
+export function chatTone(s: State, scope: ChatScope | null): Tone | null {
+  const held = scope && heldChat(s, scope);
+  const tone = held ? threadTone(held.thread) : "idle";
+  return tone === "idle" || tone === "done" ? null : tone;
+}
+
+/** What a tap on a chat does next. The page and the phone both read this, so the two open one conversation. */
+export type ChatStep =
+  | { kind: "thread"; machine: string; threadId: string }
+  /** Ask this machine for the chat. */
+  | { kind: "ask"; machine: string; scope: ChatScope }
+  | { kind: "choose" }
+  | { kind: "error"; message: string };
+
+/** `machine` is the reader's pick when there was a choice to make. */
+export function chatStep(s: State, at: ChatAt, machine?: string): ChatStep {
+  const scope = chatScope(s, at);
+  if (!scope) return { kind: "error", message: "covey no longer lists that project" };
+  const held = machine ? null : heldChat(s, scope);
+  if (held) return { kind: "thread", machine: held.machine, threadId: held.thread.id };
+  const target = machine ? { kind: "open" as const, key: machine } : chatTarget(chatMachines(s), scope);
+  if (target.kind === "none") return { kind: "error", message: chatOfflineError(scope) };
+  if (target.kind === "away") return { kind: "error", message: chatAwayError(s.machines.get(target.key)?.name ?? target.key, scope) };
+  if (target.kind === "choose") return { kind: "choose" };
+  return { kind: "ask", machine: target.key, scope };
+}
+
+/** What the reader picks a machine for: the words, and the machines in order. Null when there is nothing to pick. */
+export function chatChoice(s: State, at: ChatAt): { title: string; keys: string[] } | null {
+  const scope = s.choosing === chatChoosing(at) ? chatScope(s, at) : null;
+  const target = scope ? chatTarget(chatMachines(s), scope) : null;
+  return target?.kind === "choose" ? { title: `Start the ${chatName(scope!)} on`, keys: target.keys } : null;
 }
 
 /**

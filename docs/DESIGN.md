@@ -1303,8 +1303,7 @@ A project with no remote is a group of its own, keyed by machine and id, so two 
 directories of the same name never merge. The fold key of a project is its group key. A fold
 made under the old key, `<machine>:<project id>`, moves to the group key when the machine's
 snapshot arrives, so a fold from before pooled rows still holds. The machines sit in a
-section of their own below the projects, furled by default: they are where the work runs,
-not what it is. The machine row still opens the control panel, and an offline one still says
+section of their own below the projects. The machine row still opens the control panel, and an offline one still says
 what to press.
 
 **The window over the tree is the reader's own.** `sidebarCells` gives every row one line and
@@ -1395,8 +1394,8 @@ paint, since the new subscription carries `afterSeq = snap.seq` and replays
 anything it missed. Browsing used to pay three round trips per row for one
 paint's worth of data.
 
-Clicking a row does exactly what enter does on it — open the thread, fold the
-project, open the machine's control panel — because the mouse should not have a
+Clicking a row does exactly what enter does on it — open the thread, open the
+chat of the project or the fleet, open the machine's control panel — because the mouse should not have a
 vocabulary of its own. That requires the click to land on the row that is
 actually painted there, which is not `screenRow - 1`: every top-level row after
 the first is preceded by a blank line, and a tree taller than the pane is a
@@ -1405,6 +1404,37 @@ hands that one array to both `Sidebar` and the hit test — the same trick the
 transcript uses for drag-selection. The wheel over the sidebar moves the cursor
 instead of scrolling a viewport of its own, so one thing decides both what is
 visible and what is shown.
+
+## The chats: covey, a fleet, a project
+
+A chat is a thread of a local project the daemon makes, and no client paints that project
+as a row. There are three levels, and a level is only a scope: the same session, the same
+`covey admin`, the same prompts. The covey title row opens the covey chat, a fleet row the
+fleet's, and a project row the project's.
+
+**The identity is the hidden project's `localId`.** It is `.covey`, `.covey-fleet` or
+`.covey-project-<id>`, and `localProjectId` strips a leading dot, so no name a reader types
+makes one. A project chat also has `Project.chatOf`, the project it is about on the same
+machine. `chatLevel` is the one test of the level, and `isChatProject` is true for all three.
+
+**The key carries the scope.** The daemon gives each chat's session its own
+`COVEY_ADMIN_KEY`, an HMAC of the daemon's secret over the id of the hidden project. The
+connection's thread id decides nothing. `Engine.adminCommand` refuses a command outside a
+project chat's project with `forbidden`, before the reader is asked. The token, the
+extensions and the machine settings answer a covey chat and a fleet chat alone. A daemon
+knows its own machine only, so the line between a fleet chat and the covey chat is the
+CLI's: `admin.check` answers the level, and `adminReach.ts` decides which machines `--on`
+may name.
+
+**The covey chat reaches every fleet.** `remoteParent.everyFleet` marks a thread it makes
+in another fleet, so the relay of that thread's question may cross the line back. No
+other relay may.
+
+**A click opens and never folds.** A row that opened a chat *and* folded would hide the
+work each time the reader spoke about it. So `←` and `→` fold, as they do for a group of
+threads, and the command palette has a row for it. The page and the phone have no arrow
+keys, so there the caret folds and the name opens the chat. The control panel of a fleet
+is in the palette with the cursor on the fleet.
 
 ## Who started a thread, and where it sits
 
@@ -1433,9 +1463,9 @@ person types into, so it says `{ by: "agent" }` outright and the command wins.
 
 ### In the sidebar
 
-A child sits under its parent, indented, **furled by default** — fifteen
-dispatched threads become one row, with a count on the parent saying what it is
-holding. `◇` marks a thread a program started: a glyph, not colour alone,
+A child sits under its parent, indented, and a group is **open until the reader
+furls it** — then fifteen dispatched threads become one row, with a count on the
+parent saying what it is holding. `◇` marks a thread a program started: a glyph, not colour alone,
 because covey runs over ssh and in tmux, and colour alone also fails a reader
 who cannot tell the pair apart.
 
@@ -1458,8 +1488,8 @@ The same two keys work a run row, and for a while only one of them did: `←`
 furled a run and `→` opened its panel, so a run the operator closed could not be
 opened again from the sidebar at all. `→` unfurls first and opens second, on
 every kind of group there is. Which default a key reads travels with the key —
-a run is open until furled, a thread group furled until opened — because reading
-one without the other answers "is this furled?" wrongly for half the tree.
+every group is open until furled, and an archive is furled until opened — because
+reading one without the other answers "is this furled?" wrongly for the archives.
 
 A furled group hides the children that are **working**. It never hides one that
 failed, is `waiting`, or has a pending approval: nobody else is watching a

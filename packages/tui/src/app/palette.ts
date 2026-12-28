@@ -1,5 +1,5 @@
 import { moveChatRow, openChatRow } from "./chat.js";
-import { failedSendOf, type PickOption, type SidebarRow, machinesKey, archiveKey, projectsArchiveKey } from "../store.js";
+import { failedSendOf, type PickOption, type SidebarRow, fleetRowKey, machinesKey, archiveKey, projectsArchiveKey } from "../store.js";
 import { modelSourceLabel, DEFAULT_FLEET } from "@covey/client";
 import { truncate } from "../lines.js";
 import { LOD_LABEL, type PermissionMode } from "@covey/protocol";
@@ -15,7 +15,7 @@ import { openLink } from "./pointer.js";
 import { projectSecrets } from "./secrets.js";
 import { startRun } from "./runs.js";
 import { lodPick, machinePanel, settingsPanel, updateClient } from "./settings.js";
-import { askMachine, fleetPanel, newFleet, pickFleet } from "./fleets.js";
+import { askMachine, contextFleet, fleetPanel, newFleet, pickFleet } from "./fleets.js";
 import { setupMachine } from "./setup.js";
 
 type PaletteThread = NonNullable<AppCtx["state"]["view"]>["thread"] | undefined;
@@ -74,7 +74,8 @@ function paletteOptions(app: AppCtx, t: PaletteThread, modelRow: PickOption | nu
     hint: "a checklist",
     keywords: ["setup", "onboarding", "login", "log in", "sign in", "install", "checklist", "first run"],
   });
-  opts.push({ id: "movechat", label: "Move the covey chat to another machine — with its conversation and files", hint: "its fleet", keywords: ["chat", "covey chat", "move chat", "relocate"] });
+  opts.push(...foldOptions(app));
+  opts.push({ id: "movechat", label: "Move the chat to another machine — the open one, else the covey chat", hint: "with its files", keywords: ["chat", "covey chat", "move chat", "relocate"] });
   opts.push({ id: "machine", label: "Machine control panel — update, restart, defaults, session memory", hint: "enter on a machine" });
   // Only offered when there is something to retry, so the list does not grow
   // a row that does nothing when every machine is up.
@@ -86,6 +87,24 @@ function paletteOptions(app: AppCtx, t: PaletteThread, modelRow: PickOption | nu
   opts.push({ id: "lod", label: `Detail: ${LOD_LABEL[state.lod].label}`, hint: "ctrl+o" });
   opts.push({ id: "settings", label: `Settings — theme, detail, the bell`, hint: themeFor(store.theme).label });
   opts.push({ id: "help", label: "Keyboard help", hint: "?" });
+  return opts;
+}
+
+/**
+ * The folds of the place the cursor is in. Enter and a click on a fleet or a
+ * project open its chat, so the arrow keys and these rows are the way to fold.
+ */
+function foldOptions(app: AppCtx): PickOption[] {
+  const { currentRow: row, store } = app;
+  const opts: PickOption[] = [];
+  if (row?.groupKey && row.kind !== "archived" && !(row.kind === "project" && row.archived)) {
+    opts.push({ id: "foldproject", label: `${store.isExpanded(row.groupKey) ? "Fold" : "Unfold"} this project`, hint: "← and →", keywords: ["collapse", "expand"] });
+  }
+  if (store.fleets().length > 1) {
+    const fleet = contextFleet(app);
+    opts.push({ id: "foldfleet", label: `${store.isExpanded(fleetRowKey(fleet)) ? "Fold" : "Unfold"} the fleet ${fleet}`, hint: "← and →", keywords: ["collapse", "expand"] });
+    opts.push({ id: "fleet", label: `Fleet control panel for ${fleet} — add a machine or a project, rename`, hint: "" });
+  }
   return opts;
 }
 
@@ -152,6 +171,9 @@ function runPaletteCommand(app: AppCtx, id: string, t: PaletteThread, ms: Palett
     case "run": return startRun(app);
     case "usage": return void store.loadUsage(0, "thread");
     case "movechat": return moveChatRow(app);
+    case "foldproject": return app.currentRow?.groupKey ? store.toggleExpanded(app.currentRow.groupKey) : undefined;
+    case "foldfleet": return store.toggleExpanded(fleetRowKey(contextFleet(app)));
+    case "fleet": return fleetPanel(app, contextFleet(app));
     case "machine": return machinePanel(app);
     case "setup": { const m = setupMachine(app); return m ? void store.openSetup(m) : store.notify("no machine is connected, so there is nothing to set up", "warning"); }
     case "retry": { for (const k of offline) store.retryMachine(k); return; }
@@ -188,12 +210,13 @@ export function activateRow(app: AppCtx, row?: SidebarRow) {
       store.setFocus("composer");
       return;
     }
-    // A project inside the ARCHIVED section has no fold to open, so enter
-    // does nothing there. The summary pane already names what is in it, and
+    // Enter and a click open the project's chat; the arrow keys fold the row.
+    // A project inside the ARCHIVED section is put away, so enter does
+    // nothing there. The summary pane already names what is in it, and
     // the way back is `x`, or `n`, which brings the project out and works in
     // it.
-    case "project": return row.archived ? undefined : store.toggleExpanded(row.groupKey!);
-    case "machines": return store.toggleExpanded(machinesKey(row.fleet ?? DEFAULT_FLEET), false);
+    case "project": return openChatRow(app, row);
+    case "machines": return store.toggleExpanded(machinesKey(row.fleet ?? DEFAULT_FLEET));
     case "run": {
       setOvCursor(0);
       return store.setOverlay({ kind: "run", machine: row.machine, runId: row.run!.id, marked: new Set(), busy: null });
@@ -210,7 +233,7 @@ export function activateRow(app: AppCtx, row?: SidebarRow) {
     case "archived": return store.toggleExpanded(archiveKey(row.groupKey!), false);
     case "archivedProjects": return store.toggleExpanded(projectsArchiveKey(row.fleet ?? DEFAULT_FLEET), false);
     case "machine": return machinePanel(app, row.machine);
-    case "fleet": return fleetPanel(app, row.fleet!);
+    case "fleet": return openChatRow(app, row);
     case "empty": return addProject(app, row.fleet);
   }
 }
