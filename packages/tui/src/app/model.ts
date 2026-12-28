@@ -497,7 +497,9 @@ function useRowContext(m: M10) {
   };
   const rowCtx = rowContext(currentRow);
   const contextMachine = state.selected?.machine || rowCtx.machine || state.order[0];
-  const contextProject = state.view?.thread?.projectId ?? rowCtx.projectId;
+  // A project chat stands in a hidden project, so an act there is for the project it is about.
+  const openProject = state.view?.thread?.projectId;
+  const contextProject = (openProject && state.machines.get(state.view!.machine)?.projects.get(openProject)?.chatOf) || openProject || rowCtx.projectId;
   /**
    * The project an act on a project works in: the one under the cursor when
    * the cursor is on one, because that is the project the summary beside it

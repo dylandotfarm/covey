@@ -800,6 +800,11 @@ export interface Project {
    */
   localId?: string;
   /**
+   * The project a *project chat* is about, on the same machine. Set on the
+   * hidden local project that holds such a chat (`chatLevel`), and on no other.
+   */
+  chatOf?: ProjectId;
+  /**
    * The branch the project works from. Every new thread branches from
    * `origin/<baseBranch>`, and every pull request a thread opens targets it.
    * Absent, the remote's default branch is the base. Set it to work on one
@@ -979,9 +984,48 @@ export function localProjectError(name: string): string | null {
  */
 export const COVEY_CHAT_LOCAL_ID = ".covey";
 
-/** True for the covey chat's project. Every client leaves it out of the project list: the title row is its way in. */
+/**
+ * How much of covey a chat is about. The three chats are one feature and
+ * differ in reach alone: `covey` is every fleet, `fleet` is the fleet of the
+ * machine that holds the chat, and `project` is one project on every machine
+ * of its pool.
+ */
+export type ChatLevel = "covey" | "fleet" | "project";
+
+/** The identity of a machine's fleet chat. It follows the machine when the fleet is renamed, because it names none. */
+export const FLEET_CHAT_LOCAL_ID = ".covey-fleet";
+
+/** The identity of the chat about one project of this machine. */
+export function projectChatLocalId(projectId: ProjectId): string { return `.covey-project-${projectId}`; }
+
+/** Which chat a project holds, or null for a project of the reader's. */
+export function chatLevel(p: Pick<Project, "kind" | "localId"> | null | undefined): ChatLevel | null {
+  if (!p || p.kind !== "local" || !p.localId) return null;
+  if (p.localId === COVEY_CHAT_LOCAL_ID) return "covey";
+  if (p.localId === FLEET_CHAT_LOCAL_ID) return "fleet";
+  return p.localId.startsWith(projectChatLocalId("")) ? "project" : null;
+}
+
+/**
+ * True for the project of a chat, whatever its level. Every client leaves it
+ * out of the project list: the title row, the fleet row and the project row
+ * are the ways in.
+ */
 export function isChatProject(p: Pick<Project, "kind" | "localId"> | null | undefined): boolean {
-  return !!p && p.kind === "local" && p.localId === COVEY_CHAT_LOCAL_ID;
+  return chatLevel(p) !== null;
+}
+
+/**
+ * What a chat may act on, as its daemon answers `admin.check`. `covey admin`
+ * reads it to know which machines it may dial and which projects it may name.
+ */
+export interface AdminReach {
+  level: ChatLevel;
+  /** Set on a project chat: the project on the chat's own machine. */
+  projectId?: ProjectId;
+  title?: string;
+  /** Set on a project chat whose project may be on other machines: `projectPool`. */
+  pool?: string;
 }
 
 /**
@@ -1264,7 +1308,12 @@ export interface ThreadOrigin {
    * to that supervisor through `ask.relay`, which the daemon of this thread
    * sends to the daemon of the supervisor.
    */
-  remoteParent?: { machineId: MachineId; threadId: ThreadId };
+  remoteParent?: {
+    machineId: MachineId;
+    threadId: ThreadId;
+    /** The supervisor is the covey chat, whose reach is every fleet, so the relay may cross the line. */
+    everyFleet?: true;
+  };
 }
 
 export type TitleSource = "user" | "auto" | "creator";
@@ -3596,7 +3645,7 @@ export interface ThreadExport {
   exportedAt: string;
   sourceMachineId: MachineId;
   sourceMachineName: string;
-  project: Pick<Project, "title" | "workspaceRoot" | "repositoryIdentity" | "baseBranch" | "kind" | "localId"> & {
+  project: Pick<Project, "title" | "workspaceRoot" | "repositoryIdentity" | "baseBranch" | "kind" | "localId" | "chatOf"> & {
     /** The `origin` URL of the source project, so the destination can clone it. */
     remoteUrl?: string | null;
   };
@@ -3818,6 +3867,21 @@ export interface RpcMethods {
    * then carries the rows it read, so the client need not read them again.
    */
   "chat.open": { params: { setup?: boolean }; result: { projectId: ProjectId; threadId: ThreadId; setup?: SetupRow[] } };
+  /**
+   * The chat about this machine's fleet, or about one project of it, made on
+   * the first call. A method of its own and not a parameter of `chat.open`: a
+   * daemon from before it would ignore the parameter and open the covey chat,
+   * and here it answers `unknown method`, which a client reads as an update.
+   */
+  "chat.openScoped": { params: { projectId?: ProjectId }; result: { projectId: ProjectId; threadId: ThreadId } };
+  /**
+   * A fleet chat or a project chat arrives from another machine. `projectId`
+   * is the project of *this* machine that a project chat is about. The covey
+   * chat travels by `thread.import`, as it always did; this is a method of its
+   * own so that an older daemon refuses it, and does not make an ordinary
+   * project of it.
+   */
+  "chat.importScoped": { params: { export: ThreadExport; projectId?: ProjectId }; result: { threadId: ThreadId; projectId: ProjectId } };
   /** This machine's setup checklist (#252), read now. */
   "machine.setup": { params: Record<string, never>; result: { rows: SetupRow[] } };
   /**
@@ -3836,7 +3900,7 @@ export interface RpcMethods {
    * `forbidden` when it does not. `covey admin` asks first, so every verb —
    * the ones that only read as well — is refused by name in an ordinary thread.
    */
-  "admin.check": { params: Record<string, never>; result: { ok: true } };
+  "admin.check": { params: Record<string, never>; result: { ok: true } & Partial<AdminReach> };
   /**
    * Ask the reader before a delete on *another* machine of the fleet, in the
    * chat's own conversation, and answer when they do. Nothing is run here:

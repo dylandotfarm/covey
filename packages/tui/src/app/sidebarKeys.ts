@@ -6,15 +6,15 @@ import { addProject, changeBase, makeGit, moveThread, newThread } from "./projec
 import { openSecrets } from "./secrets.js";
 
 // The group a row heads, when it heads one, and whether that kind of group
-// is open before anyone touches it (#69). A run is open by default and a
-// thread group furled, so the default travels with the key — reading one
-// without the other answers "is it furled?" wrongly for half the tree.
+// is open before anyone touches it (#69). The default travels with the key.
 function groupOf(r: SidebarRow): { key: string; dflt: boolean } | null {
-  return r.kind === "thread" && r.group ? { key: threadGroupKey(r.machine, r.thread!.id), dflt: false }
+  return r.kind === "thread" && r.group ? { key: threadGroupKey(r.machine, r.thread!.id), dflt: true }
     : r.kind === "run" ? { key: runKey(r.machine, r.run!.id), dflt: true }
     // A fleet is open unless the reader furled it, the way a run is: what is
     // inside it is the work, and the work is what the sidebar is for.
     : r.kind === "fleet" ? { key: fleetRowKey(r.fleet!), dflt: true }
+    // An archived project is one row, so it has nothing to unfurl.
+    : r.kind === "project" && !r.archived ? { key: r.groupKey!, dflt: true }
     : null;
 }
 
@@ -37,6 +37,9 @@ export function handleSidebarKey(app: AppCtx, input: string, key: AppKey) {
     // opened again from the sidebar at all.
     const g = !key.return ? groupOf(row) : null;
     if (g && !store.isExpanded(g.key, g.dflt)) return store.toggleExpanded(g.key, g.dflt);
+    // On an open fleet or project → does nothing: enter opens its chat, and an
+    // arrow key that opened a conversation would surprise a reader who folds.
+    if (g && (row.kind === "fleet" || row.kind === "project")) return;
     return activateRow(app, row);
   }
   if (input === "h" || key.leftArrow) return sidebarLeft(app, row);
@@ -91,7 +94,7 @@ function leftFromSection(app: AppCtx, row: SidebarRow): boolean {
   if (row.archived) { const k = archiveKey(row.groupKey!); if (store.isExpanded(k, false)) store.toggleExpanded(k, false); return true; }
   if (row.kind === "machine" || row.kind === "machines") {
     const k = machinesKey(row.fleet ?? DEFAULT_FLEET);
-    if (store.isExpanded(k, false)) { store.toggleExpanded(k, false); return true; }
+    if (store.isExpanded(k)) { store.toggleExpanded(k); return true; }
     // A furled machines section: ← leaves the fleet, which is the row it
     // sits under, so ←← is the way out of a fleet from any row in it.
     if (row.fleet) { const at = rows.findIndex((r) => r.kind === "fleet" && r.fleet === row.fleet); if (at >= 0) { setCursorKey(rows[at]!.key); return true; } }

@@ -1,11 +1,12 @@
 /**
  * Where the covey chat lives (#247), as one answer every client reads.
  *
- * There is one chat for each fleet, on a machine the reader chooses. The
- * daemon makes the chat itself on `chat.open`, so what a client decides is
- * only which machine to ask:
+ * There are three levels (`ChatScope`): the covey chat, a chat for a fleet and
+ * a chat for a project. Each is on a machine the reader chooses. The daemon
+ * makes the chat itself on `chat.open` or `chat.openScoped`, so what a client
+ * decides is only which machine to ask:
  *
- * - a machine of the fleet that already holds the chat is asked, so a reader
+ * - a machine in the scope that already holds the chat is asked, so a reader
  *   on the phone and a reader at the terminal land in one conversation;
  * - else one machine connected is asked, because there is nothing to choose;
  * - else the reader chooses, because the chat's files and its admin tier stay
@@ -14,7 +15,7 @@
  * Pure, and the TUI, the page and the phone all read it, so the three clients
  * open the same conversation.
  */
-import { isChatProject, type Command, type Project, type Thread } from "@covey/protocol";
+import { chatLevel, type Command, type Project, type Thread } from "@covey/protocol";
 import { fleetKey } from "./fleets.js";
 
 /** One machine, as this rule needs to see it. */
@@ -41,39 +42,96 @@ export type ChatTarget =
   /** No machine of the fleet is connected. */
   | { kind: "none" };
 
-/** Which machine of `fleet` to ask for its chat. */
-export function chatTarget(machines: ChatMachine[], fleet: string): ChatTarget {
-  const inFleet = machines.filter((m) => fleetKey(m.fleet) === fleetKey(fleet));
-  const live = inFleet.filter((m) => m.connected);
-  const holds = (m: ChatMachine) => [...m.projects].some(isChatProject);
+/**
+ * What a chat is about, and so how far it reaches. The three are one feature:
+ * the covey chat reaches every fleet, a fleet chat reaches one, and a project
+ * chat reaches one project on every machine that pools it.
+ */
+export type ChatScope =
+  /** `fleet` is the reader's own: a chat there is preferred, and a new one starts there. */
+  | { level: "covey"; fleet: string }
+  | { level: "fleet"; fleet: string }
+  /** `title` names the project in a sentence; `members` is its pool, one project id for each machine. */
+  | { level: "project"; fleet: string; title: string; members: { key: string; projectId: string }[] };
+
+/** The hidden project that holds the chat of `scope` on machine `key`, or undefined when it holds none. */
+export function chatProjectOf(projects: Iterable<Project>, scope: ChatScope, key: string): Project | undefined {
+  const about = scope.level === "project" ? scope.members.find((m) => m.key === key)?.projectId : undefined;
+  if (scope.level === "project" && !about) return undefined;
+  for (const p of projects) if (chatLevel(p) === scope.level && p.chatOf === about) return p;
+  return undefined;
+}
+
+/** The conversation a chat's row opens: the live thread somebody wrote to last. */
+export function chatThreadOf(threads: Iterable<Thread>, projectId: string): Thread | null {
+  let best: Thread | null = null;
+  const at = (t: Thread) => t.lastMessageAt ?? t.createdAt;
+  for (const t of threads) {
+    if (t.projectId !== projectId || t.archivedAt || t.movedTo) continue;
+    if (!best || at(t) > at(best)) best = t;
+  }
+  return best;
+}
+
+/** Which machine to ask for the chat of `scope`. A plain name is the covey chat of a reader in that fleet. */
+export function chatTarget(machines: ChatMachine[], where: ChatScope | string): ChatTarget {
+  const scope: ChatScope = typeof where === "string" ? { level: "covey", fleet: where } : where;
+  const inFleet = machines.filter((m) => fleetKey(m.fleet) === fleetKey(scope.fleet));
+  const mine = scope.level === "project" ? inFleet.filter((m) => scope.members.some((x) => x.key === m.key)) : inFleet;
+  const live = mine.filter((m) => m.connected);
+  const holds = (m: ChatMachine) => chatProjectOf(m.projects, scope, m.key) !== undefined;
+  const others = scope.level === "covey" ? machines.filter((m) => !inFleet.includes(m)) : [];
   const holder = live.find(holds);
   if (holder) return { kind: "open", key: holder.key };
-  const away = inFleet.find(holds);
+  const away = mine.find(holds);
   if (away) return { kind: "away", key: away.key };
+  // The covey chat reaches every fleet, so one in another fleet is still the one.
+  const far = others.find((m) => m.connected && holds(m)) ?? others.find(holds);
+  if (far) return { kind: far.connected ? "open" : "away", key: far.key };
   if (live.length === 0) return { kind: "none" };
   if (live.length === 1) return { kind: "open", key: live[0]!.key };
   return { kind: "choose", keys: live.map((m) => m.key) };
 }
 
-/** The sentence for a fleet with no machine to ask. */
+/** The daemon call that opens the chat of `scope` on machine `key`. */
+export function chatOpenCall(scope: ChatScope, key: string): { method: "chat.open" | "chat.openScoped"; params: { projectId?: string } } {
+  if (scope.level === "covey") return { method: "chat.open", params: {} };
+  const projectId = scope.level === "project" ? scope.members.find((m) => m.key === key)?.projectId : undefined;
+  return { method: "chat.openScoped", params: projectId ? { projectId } : {} };
+}
+
+/** What a sentence calls the chat of `scope`. */
+export function chatName(scope?: ChatScope): string {
+  if (!scope || scope.level === "covey") return "covey chat";
+  return scope.level === "fleet" ? `chat of the fleet ${scope.fleet}` : `chat of ${scope.title}`;
+}
+
+/** The sentence for a scope with no machine to ask. */
 export const CHAT_OFFLINE = "No machine of this fleet is connected, so there is no covey chat to open";
+export function chatOfflineError(scope?: ChatScope): string {
+  if (!scope || scope.level === "covey") return CHAT_OFFLINE;
+  return `No machine of ${scope.level === "fleet" ? "this fleet" : "this project"} is connected, so covey cannot open the ${chatName(scope)}`;
+}
 
 /** The sentence for a chat whose machine is not connected. */
-export function chatAwayError(machine: string): string {
-  return `The covey chat is on ${machine}, which is not connected. It opens again when ${machine} is back`;
+export function chatAwayError(machine: string, scope?: ChatScope): string {
+  return `The ${chatName(scope)} is on ${machine}, which is not connected. It opens again when ${machine} is back`;
 }
 
 /** The title of the pick, when the reader chooses where the chat starts. */
 export const CHAT_CHOOSE = "Start the covey chat on which machine? Its files and its admin tier stay there";
+export function chatChoose(scope?: ChatScope): string {
+  return CHAT_CHOOSE.replace("covey chat", chatName(scope));
+}
 
 /**
  * What a daemon that predates the chat answers, in words a reader can act on.
  * `unknown method chat.open` reads as a bug in covey; this reads as an update.
  */
-export function chatOpenError(message: string, machine: string): string {
+export function chatOpenError(message: string, machine: string, scope?: ChatScope): string {
   return /unknown method chat\.open/.test(message)
-    ? `${machine} runs a covey from before the covey chat: update it, then open the chat again`
-    : `could not open the covey chat on ${machine}: ${message}`;
+    ? `${machine} runs a covey from before the ${!scope || scope.level === "covey" ? "covey" : scope.level} chat: update it, then open the chat again`
+    : `could not open the ${chatName(scope)} on ${machine}: ${message}`;
 }
 
 /**

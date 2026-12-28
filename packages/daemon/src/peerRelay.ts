@@ -11,7 +11,8 @@
  * The address and the token come from the peer list the TUI gives every
  * daemon (`machine.peers`, `readPeers`). The machine must say the same id and
  * the same fleet at `hello`, or this sends nothing: an address can come to
- * name another machine, and the reader drew the fleet's line on purpose.
+ * name another machine, and the reader drew the fleet's line on purpose. The
+ * one relay that crosses it is to the covey chat, whose reach is every fleet.
  *
  * The whole exchange is bounded, not the dial alone, because a laptop that
  * sleeps can take the connection and then stop answering.
@@ -35,6 +36,8 @@ export interface RelayRpc {
 export interface RelayHere {
   machineId: string;
   fleet: string | null | undefined;
+  /** The covey chat supervises across fleets, so its relay is not held to one. */
+  everyFleet?: boolean;
 }
 
 /**
@@ -79,7 +82,7 @@ export async function relayAsk(
     rpc = opened;
     const info = (await opened.call("hello", { protocolVersion: PROTOCOL_VERSION, client: RELAY_CLIENT })) as MachineInfo;
     if (info.machineId !== machineId) throw new Error(`the address ${peer.url} now answers as another machine (${info.name})`);
-    if (fleetKey(fleetOf(info.settings?.fleet)) !== fleetKey(fleetOf(here.fleet))) throw new Error(`${info.name} is in another fleet`);
+    if (!here.everyFleet && fleetKey(fleetOf(info.settings?.fleet)) !== fleetKey(fleetOf(here.fleet))) throw new Error(`${info.name} is in another fleet`);
     return (await opened.call("ask.relay", params)) as AskRelayAnswer;
   })();
   exchange.catch(() => {});
