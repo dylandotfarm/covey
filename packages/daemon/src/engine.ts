@@ -8,7 +8,7 @@ import type {
 } from "@covey/protocol";
 import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, FLEET_CHAT_LOCAL_ID, chatLevel, projectChatLocalId, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
-import type { CopySettled, CopyShell, CopySource, SyncChanges, SyncPart } from "@covey/protocol";
+import type { CopySettleAnswer, CopyShell, CopySource, SyncChanges, SyncPart } from "@covey/protocol";
 import type { AdminReach, AskRelay, AskRelayAnswer, PeerMachine } from "@covey/protocol";
 import type { ClaudeInstall, ForgeLinks, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
@@ -37,7 +37,7 @@ import { resolveDefaultPermissionMode, saveMachineSettings, dataDir, sharedDir, 
 import { peerFor, relayAsk, type RelayRpc } from "./peerRelay.js";
 import { Copies } from "./copies.js";
 import { CopySync } from "./copySync.js";
-import { atRest, continuedFrom, conversationText, copyExport, copyShell, settledNote, settleState } from "./copyContinue.js";
+import { atRest, continuedFrom, conversationText, copyExport, copyShell, settledNote, settleState, wentOn, withFreeIds, type ThreadsOf } from "./copyContinue.js";
 import { syncChanges, syncPart } from "./syncHeads.js";
 import { generateTitle, fallbackTitle, issueTitle } from "./title.js";
 import { ChainTracker, summariseActivity } from "./activity.js";
@@ -403,6 +403,7 @@ export class Engine {
     this.copySync = this.copies && new CopySync({
       copies: this.copies, machineId: machine.machineId, fleet: () => this.machine.settings.fleet,
       enabled: () => this.machine.settings.keepCopies !== false, peers: () => this.peers(),
+      owed: () => this.owedMachines(),
       answered: (id, call) => this.settleContinued(id, call),
       ...(opts.copyConnect ? { connect: opts.copyConnect } : {}), now: () => this.now(), log: (m) => opts.log?.(m),
     });
@@ -2111,7 +2112,7 @@ export class Engine {
         if (proj && t.worktreePath && existsSync(t.worktreePath)) await removeWorktree(proj.workspaceRoot, t.worktreePath);
         rmSync(attachmentsDir(t.id), { recursive: true, force: true });
         this.db.deleteThread(t.id);
-        this.db.deleteTranscript(t.sessionId);
+        this.db.deleteTranscript(t.id, t.sessionId);
         this.redactors.delete(t.id);
         return this.emitShell({ kind: "thread.removed", threadId: t.id });
       }
@@ -2249,7 +2250,7 @@ export class Engine {
         // fresh session id: resuming an empty transcript is an error in the CLI.
         let freshSession: string | null = null;
         if (!this.db.transcriptHasMessages(t.id, t.sessionId)) {
-          this.db.deleteTranscript(t.sessionId);
+          this.db.deleteTranscript(t.id, t.sessionId);
           freshSession = randomUUID();
         }
         // 3. timeline + later checkpoints
@@ -4144,7 +4145,7 @@ export class Engine {
     // id has none.
     this.dropSession(t.id);
     this.db.clearItems(t.id);
-    this.db.deleteTranscript(t.sessionId);
+    this.db.deleteTranscript(t.id, t.sessionId);
     this.chains.forget(t.id);
     this.forgetAuthFailure(t.id);
     // A title query in flight reads the message of a conversation that has
@@ -4169,6 +4170,8 @@ export class Engine {
       // And the wait on the usage limit, for the same reason twice over: the
       // turn it holds is a turn of the conversation this has just emptied.
       x.usageLimit = null;
+      // The words that tell the agent where the old conversation was.
+      if (x.continuedFrom?.preface) x.continuedFrom = { ...x.continuedFrom, preface: null };
     });
   }
 
@@ -5839,7 +5842,20 @@ export class Engine {
 
   copyShell(machineId: string): CopyShell {
     const { copies, source } = this.copySource(machineId);
-    return copyShell(copies, source, { machineId: this.machine.machineId, threads: this.db.listThreads() });
+    return copyShell(copies, source, this.threadsOfAll(copies));
+  }
+
+  /** The threads here, then those of each machine this one holds a copy of. */
+  private threadsOfAll(copies: Copies): ThreadsOf[] {
+    return [
+      { machineId: this.machine.machineId, name: this.machine.name, threads: this.db.listThreads() },
+      ...copies.sources().map((s) => ({ machineId: s.machineId, name: s.name, threads: copies.threads(s.machineId) })),
+    ];
+  }
+
+  /** The machines that must still hear that a conversation of theirs went on here. */
+  private owedMachines(): Set<string> {
+    return new Set([...this.unsettled].flatMap((id) => this.db.getThread(id)?.continuedFrom?.machineId ?? []));
   }
 
   copyThread(machineId: string, threadId: string, limit = 200, beforeSeq?: number): ThreadSnapshot {
@@ -5864,9 +5880,12 @@ export class Engine {
   }
 
   private async continueCopyNow(machineId: string, threadId: string): Promise<{ threadId: string; projectId: string }> {
-    const mine = this.db.listThreads().find((t) => t.continuedFrom?.machineId === machineId && t.continuedFrom.threadId === threadId && !t.movedTo && !t.archivedAt);
-    if (mine) return { threadId: mine.id, projectId: mine.projectId };
     const { copies, source } = this.copySource(machineId);
+    // A thread that was put away does not hold the conversation: the reader asks for it again.
+    const live = this.threadsOfAll(copies).map((m) => ({ ...m, threads: m.threads.filter((t) => !t.movedTo && !t.archivedAt) }));
+    const at = wentOn(machineId, live).get(threadId);
+    if (at?.machineId === this.machine.machineId) return { threadId: at.thread.id, projectId: at.thread.projectId };
+    if (at) throw new EngineError("continued", `this conversation of ${source.name} already went on on ${at.name}, as "${at.thread.title}" (${at.thread.id.slice(0, 8)}). Go on with it there`);
     const held = copies.thread(machineId, threadId);
     if (!held?.read) throw new EngineError("not_copied", `${this.machine.name} has not copied this conversation from ${source.name} yet, so it cannot go on here`);
     const exp = copyExport(copies, source, held);
@@ -5909,27 +5928,40 @@ export class Engine {
       const from = this.db.getThread(id)?.continuedFrom;
       if (!from || from.settled) { this.unsettled.delete(id); continue; }
       if (from.machineId !== machineId) continue;
-      const { state } = (await call("copy.settle", { threadId: from.threadId, machineId: this.machine.machineId, newThreadId: id, seq: from.seq, running: from.running === true })) as { state: CopySettled };
+      const answer = (await call("copy.settle", { threadId: from.threadId, machineId: this.machine.machineId, newThreadId: id, seq: from.seq, running: from.running === true })) as CopySettleAnswer;
       // The row is read again: a turn may have written it during the call.
       const t = this.db.getThread(id);
-      if (!t?.continuedFrom || state === "busy") continue;
-      const settled = state === "diverged" ? "diverged" : "moved";
-      if (settled === "moved" && from.resumeWatch && t.watch && t.watch.state === "dropped" && !t.archivedAt) t.watch = { ...t.watch, state: "watching", reason: null, endedAt: null };
+      if (!t?.continuedFrom || answer.state === "busy") continue;
+      const settled = answer.state;
+      const project = this.db.getProject(t.projectId);
+      const isChat = isChatProject(project ?? undefined);
+      // A chat has one holder, and the first machine to settle is it.
+      const yields = settled === "gone" && isChat && !!answer.movedTo && !t.movedTo;
+      if (yields && (this.heldOrRunning(t) || this.sessions.get(id)?.busy)) continue;
+      if (settled === "moved" && !t.movedTo && from.resumeWatch && t.watch && t.watch.state === "dropped" && !t.archivedAt) t.watch = { ...t.watch, state: "watching", reason: null, endedAt: null };
       t.continuedFrom = { ...t.continuedFrom, settled };
       this.unsettled.delete(id);
       this.putThreadAndEmit(t);
-      this.note(id, settled === "moved" ? "info" : "warning", settledNote(settled, from.machineName, from.threadId, t.worktreePath ? t.branch : null));
+      this.note(id, settled === "moved" ? "info" : "warning", settledNote(answer, from.machineName, from.threadId, t, isChat));
+      if (yields && project) {
+        this.markMoved(id, answer.movedTo!.machineId, answer.movedTo!.threadId);
+        this.putChatHolder(project, { machineId: answer.movedTo!.machineId });
+      }
     }
   }
 
   /** `copy.settle`: another machine went on with this conversation while this one was away. */
-  copySettle(p: { threadId: string; machineId: string; newThreadId: string; seq: number; running: boolean }): { state: CopySettled } {
+  copySettle(p: { threadId: string; machineId: string; newThreadId: string; seq: number; running: boolean }): CopySettleAnswer {
     const t = this.db.getThread(p.threadId);
+    // The first answer was lost on the way, so the machine that has the conversation asks again.
+    if (t?.movedTo?.machineId === p.machineId && t.movedTo.threadId === p.newThreadId) return { state: "moved" };
     const project = t && this.db.getProject(t.projectId);
     const isChat = isChatProject(project ?? undefined);
     const busy = !!t && (this.heldOrRunning(t) || this.sessions.get(t.id)?.busy === true);
     const state = settleState(t, busy, p, t && !busy ? this.db.listItems(t.id, 200).items : [], isChat);
-    const who = peerFor(this.peers(), p.machineId)?.name ?? "another machine";
+    const nameOf = (id: string) => (id === this.machine.machineId ? this.machine.name : peerFor(this.peers(), id)?.name ?? "another machine");
+    const who = nameOf(p.machineId);
+    if (state === "gone") return { state, ...(t?.movedTo ? { movedTo: { ...t.movedTo, machineName: nameOf(t.movedTo.machineId) } } : {}) };
     if (state === "moved") {
       this.note(p.threadId, "info", `This conversation went on on ${who} while this machine could not be reached, and it lives there now.`);
       this.markMoved(p.threadId, p.machineId, p.newThreadId);
@@ -5958,8 +5990,8 @@ export class Engine {
     const project = this.db.getProject(thread.projectId)!;
     // flush any throttled streaming items first
     for (const [k, s] of this.streamTimers) if (s.latest.threadId === threadId) { clearTimeout(s.timer); this.streamTimers.delete(k); this.persistItem(s.latest); }
-    const transcripts = this.db.transcriptSubpaths(thread.sessionId)
-      .map(({ projectKey, subpath }) => ({ subpath, entries: this.db.loadTranscript(projectKey, thread.sessionId, subpath) ?? [] }));
+    const transcripts = this.db.transcriptSubpaths(thread.id, thread.sessionId)
+      .map((subpath) => ({ subpath, entries: this.db.loadTranscript(thread.id, thread.sessionId, subpath) ?? [] }));
     return {
       version: 1, exportedAt: new Date().toISOString(),
       sourceMachineId: this.machine.machineId, sourceMachineName: this.machine.name,
@@ -6005,6 +6037,20 @@ export class Engine {
     return project;
   }
 
+  /** Write an imported thread down with its items. */
+  private putImported(t: Thread, items: TimelineItem[]): void {
+    const free = withFreeIds(items, (id) => this.db.hasItem(id), t.id);
+    this.db.transaction(() => {
+      this.db.putThread(t);
+      for (const item of free) {
+        const moved = { ...item, threadId: t.id, seq: this.db.nextThreadSeq(t.id) };
+        this.db.putItem((moved.kind === "approval" || moved.kind === "question") && moved.status === "pending" ? { ...moved, status: "expired" as const } : moved);
+      }
+    });
+    // A thread that was moved here by hand takes the settling along.
+    if (t.continuedFrom && !t.continuedFrom.settled) this.unsettled.add(t.id);
+  }
+
   async importThread(exp: ThreadExport, opts: { projectId?: string; url?: string }): Promise<{ threadId: string; projectId: string }> {
     const project = await this.projectForImport(exp, opts);
     const threadId = randomUUID();
@@ -6023,15 +6069,7 @@ export class Engine {
     // and say which ones went — the reader sets them again here.
     const lostSecrets = exp.thread.secretKeys ?? [];
     delete t.secretKeys;
-    this.db.transaction(() => {
-      this.db.putThread(t);
-      for (const item of exp.items) {
-        const seq = this.db.nextThreadSeq(threadId);
-        const moved: TimelineItem = { ...item, threadId, seq };
-        if ((moved.kind === "approval" || moved.kind === "question") && moved.status === "pending") (moved as any).status = "expired";
-        this.db.putItem(moved);
-      }
-    });
+    this.putImported(t, exp.items);
     // The transcript names the directory the session ran in: the thread's old
     // worktree, or the project directory for a thread from before worktrees.
     const from = exp.thread.worktreePath ?? exp.project.workspaceRoot;
@@ -6092,13 +6130,7 @@ export class Engine {
     const lostSecrets = exp.thread.secretKeys ?? [];
     delete t.secretKeys;
     const items = JSON.parse(JSON.stringify(exp.items).split(JSON.stringify(oldStore).slice(1, -1)).join(JSON.stringify(newStore).slice(1, -1))) as TimelineItem[];
-    this.db.transaction(() => {
-      this.db.putThread(t);
-      for (const item of items) {
-        const moved = { ...item, threadId, seq: this.db.nextThreadSeq(threadId) };
-        this.db.putItem((moved.kind === "approval" || moved.kind === "question") && moved.status === "pending" ? { ...moved, status: "expired" as const } : moved);
-      }
-    });
+    this.putImported(t, items);
     for (const tr of exp.transcripts) {
       this.db.appendTranscript(threadId, t.sessionId, tr.subpath, tr.entries.map((e) => rewriteCwd(e, exp.project.workspaceRoot, project.workspaceRoot)));
     }
@@ -6127,7 +6159,15 @@ export class Engine {
     return { path, size: data.length };
   }
 
-  markMoved(threadId: string, machineId: string, newThreadId: string): void {
+  /** `thread.markMoved`: a client moved the thread, and the new one settles with the machine it came from. */
+  handedOver(threadId: string, machineId: string, newThreadId: string): void {
+    const from = this.db.getThread(threadId)?.continuedFrom;
+    if (from && !from.settled) this.mutateThread(threadId, (x) => { x.continuedFrom = { ...from, settled: "moved" }; });
+    this.unsettled.delete(threadId);
+    this.markMoved(threadId, machineId, newThreadId);
+  }
+
+  private markMoved(threadId: string, machineId: string, newThreadId: string): void {
     const t = this.db.getThread(threadId);
     if (!t) return;
     // The work moves and its processes do not, so they stop here, as on an

@@ -849,7 +849,13 @@ export class Store {
 
   /** Read the copies again when a machine goes or comes, and put a view that came from a copy back on its own machine. */
   private followCopies(ms: MachineState, conn: ConnState): void {
-    if (conn !== "connected") { if (this.isAway(ms.key)) void this.readCopy(ms); return; }
+    if (conn !== "connected") {
+      if (!this.isAway(ms.key)) return;
+      void this.readCopy(ms);
+      // It held the copy of another machine that is away: a third machine may hold one too.
+      for (const other of this.state.machines.values()) if (other.copy?.key === ms.key) { delete other.copy; void this.readCopy(other); }
+      return;
+    }
     delete ms.copy;
     const v = this.state.view;
     if (v?.machine === ms.key && (v.fromCopy || v.error)) void this.select({ machine: v.machine, threadId: v.threadId });

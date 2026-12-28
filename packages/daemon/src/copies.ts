@@ -89,7 +89,9 @@ export class Copies {
    * first contact, and a stop half way through loses only the reading.
    */
   takeChanges(machine: string, name: string, c: SyncChanges): void {
+    const at = this.cursor(machine);
     this.transaction(() => {
+      if (at.store && (at.store !== c.store || c.rev < at.rev)) this.startAgain(machine, c);
       this.sql.prepare("INSERT INTO sources(machine, name) VALUES(?, ?) ON CONFLICT(machine) DO UPDATE SET name = excluded.name").run(machine, name);
       for (const p of c.projects) {
         if (p.project) this.sql.prepare("INSERT OR REPLACE INTO projects(machine, id, json) VALUES(?, ?, ?)").run(machine, p.id, JSON.stringify(p.project));
@@ -105,6 +107,18 @@ export class Copies {
       }
       this.sql.prepare("UPDATE sources SET rev = ?, store = ? WHERE machine = ?").run(c.rev, c.store, machine);
     });
+  }
+
+  /**
+   * The machine has another database, or an older one, and `c` is all of it.
+   * What it does not hold goes. The words of the rest stay readable until each
+   * thread is read again, because no epoch is the empty one.
+   */
+  private startAgain(machine: string, c: SyncChanges): void {
+    const kept = new Set(c.threads.map((t) => t.id));
+    for (const { id } of this.sql.prepare("SELECT id FROM threads WHERE machine = ?").all(machine) as { id: string }[]) if (!kept.has(id)) this.dropThread(machine, id);
+    this.sql.prepare("UPDATE threads SET have = 0, epoch = '' WHERE machine = ?").run(machine);
+    this.sql.prepare("DELETE FROM projects WHERE machine = ?").run(machine);
   }
 
   private dropThread(machine: string, id: string): void {

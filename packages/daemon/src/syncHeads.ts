@@ -64,7 +64,10 @@ export function makeSyncHeads(sql: DatabaseSync): void {
 /** Every thread and project that moved after `since`, or all of them for a caller that read another database. */
 export function syncChanges(sql: DatabaseSync, fleet: string | null, since: number, store?: string): SyncChanges {
   const own = String((sql.prepare("SELECT id FROM sync_store").get() as { id: string }).id);
-  const from = store === own ? since : 0;
+  // A database that came back from a backup has the same id and is behind its
+  // reader, so the reader gets all of it again.
+  const top = (sql.prepare("SELECT COALESCE(MAX(rev), 0) AS n FROM sync_heads").get() as { n: number }).n;
+  const from = store === own && since <= top ? since : 0;
   const rows = sql.prepare(`
     SELECT h.kind, h.id, h.rev, t.json AS thread, p.json AS project FROM sync_heads h
     LEFT JOIN threads t ON h.kind = 'thread' AND t.id = h.id

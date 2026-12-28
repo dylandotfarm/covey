@@ -34,7 +34,13 @@ export class CopyDesk {
 
   /** A machine came or went. */
   follow(slot: MachineSlot): void {
-    if (slot.conn !== "connected") { if (this.isAway(slot.key)) void this.read(slot); return; }
+    if (slot.conn !== "connected") {
+      if (!this.isAway(slot.key)) return;
+      void this.read(slot);
+      // It held the copy of another machine that is away: a third machine may hold one too.
+      for (const m of this.state.machines.values()) if (m.copy?.key === slot.key) { delete m.copy; void this.read(m); }
+      return;
+    }
     delete slot.copy;
     const v = this.state.view;
     if (v?.machine === slot.key && v.fromCopy) { v.fromCopy = false; this.on.reload(v); }

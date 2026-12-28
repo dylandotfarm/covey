@@ -25,6 +25,8 @@ import { openRelayRpc, withToken, type RelayRpc } from "./peerRelay.js";
 export const SYNC_TICK_MS = 10_000;
 /** How long a machine that did not answer is left alone. */
 export const SYNC_RETRY_MS = 30_000;
+/** How long a machine of another fleet is left alone. A change of this machine's own fleet ends the wait. */
+export const OTHER_FLEET_MS = 5 * 60_000;
 /** The longest one call may take. A machine that sleeps can hold a socket open and say nothing. */
 const CALL_MS = 60_000;
 const DIAL_MS = 10_000;
@@ -40,6 +42,8 @@ export interface CopySyncDeps {
   fleet: () => string | null | undefined;
   enabled: () => boolean;
   peers: () => PeerMachine[];
+  /** The machines that must hear that a conversation of theirs went on here. They are dialled with the copies switched off too. */
+  owed: () => ReadonlySet<string>;
   /** A machine answered: tell it about the conversations that went on here. */
   answered: (machineId: string, call: RelayRpc["call"]) => Promise<void>;
   connect?: (url: string) => Promise<RelayRpc>;
@@ -47,7 +51,7 @@ export interface CopySyncDeps {
   log?: (m: string) => void;
 }
 
-interface Link { rpc: RelayRpc; machineId: string; name: string }
+interface Link { rpc: RelayRpc; machineId: string; name: string; fleet: string | null | undefined }
 
 export class CopySync {
   private links = new Map<string, Link>();
@@ -55,6 +59,7 @@ export class CopySync {
   private retryAt = new Map<string, number>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
+  private fleetWas: string | null = null;
 
   constructor(private deps: CopySyncDeps) {}
 
@@ -78,7 +83,11 @@ export class CopySync {
 
   /** Read every machine that is due. A test calls it by hand. */
   async tick(): Promise<void> {
-    const peers = this.deps.enabled() ? this.deps.peers().filter((p) => typeof p.url === "string" && p.machineId !== this.deps.machineId) : [];
+    const own = fleetKey(fleetOf(this.deps.fleet()));
+    if (own !== this.fleetWas) { this.fleetWas = own; this.retryAt.clear(); }
+    const on = this.deps.enabled();
+    const owed = this.deps.owed();
+    const peers = this.deps.peers().filter((p) => typeof p.url === "string" && p.machineId !== this.deps.machineId && (on || (p.machineId ? owed.has(p.machineId) : owed.size > 0)));
     for (const url of [...this.links.keys()]) if (!peers.some((p) => p.url === url)) this.drop(url);
     await Promise.all(peers.map((p) => this.syncPeer(p)));
   }
@@ -88,8 +97,9 @@ export class CopySync {
     this.busy.add(peer.url);
     try {
       const link = this.links.get(peer.url) ?? await this.open(peer);
-      if (link) await this.read(peer.url, link);
-      this.retryAt.delete(peer.url);
+      const sameFleet = !link || await (this.deps.enabled() ? this.read(link) : this.settleOnly(link));
+      if (sameFleet) this.retryAt.delete(peer.url);
+      else { this.drop(peer.url); this.retryAt.set(peer.url, this.now() + OTHER_FLEET_MS); }
     } catch (e) {
       this.drop(peer.url);
       this.retryAt.set(peer.url, this.now() + SYNC_RETRY_MS);
@@ -110,23 +120,31 @@ export class CopySync {
       const info = (await within(rpc.call("hello", { protocolVersion: PROTOCOL_VERSION, client: SYNC_CLIENT }), DIAL_MS)) as MachineInfo;
       if (info.machineId === this.deps.machineId) { rpc.close(); return null; }
       if (peer.machineId && info.machineId !== peer.machineId) throw new Error(`the address ${peer.url} now answers as another machine (${info.name})`);
-      const link = { rpc, machineId: info.machineId, name: info.name };
+      const link = { rpc, machineId: info.machineId, name: info.name, fleet: info.settings?.fleet };
       this.links.set(peer.url, link);
       return link;
     } catch (e) { rpc.close(); throw e; }
   }
 
-  private async read(url: string, link: Link): Promise<void> {
+  private sameFleet(fleet: string | null | undefined): boolean {
+    return fleetKey(fleetOf(fleet)) === fleetKey(fleetOf(this.deps.fleet()));
+  }
+
+  /** The copies are switched off, and this machine still tells the other one what went on here. */
+  private async settleOnly(link: Link): Promise<boolean> {
+    if (!this.sameFleet(link.fleet)) return false;
+    await this.deps.answered(link.machineId, (m, p) => within(link.rpc.call(m, p), CALL_MS));
+    return true;
+  }
+
+  /** @returns false for a machine of another fleet. */
+  private async read(link: Link): Promise<boolean> {
     const { copies } = this.deps;
     const call: RelayRpc["call"] = (m, p) => within(link.rpc.call(m, p), CALL_MS);
     const at = copies.cursor(link.machineId);
     const c = (await call("sync.changes", { since: at.rev, ...(at.store ? { store: at.store } : {}) })) as SyncChanges;
-    if (this.stopped) return;
-    if (fleetKey(fleetOf(c.fleet)) !== fleetKey(fleetOf(this.deps.fleet()))) {
-      copies.forget(link.machineId);
-      this.drop(url);
-      return;
-    }
+    if (this.stopped) return true;
+    if (!this.sameFleet(c.fleet)) { copies.forget(link.machineId); return false; }
     copies.takeChanges(link.machineId, link.name, c);
     await this.deps.answered(link.machineId, call);
     const until = Date.now() + ROUND_MS;
@@ -136,6 +154,7 @@ export class CopySync {
       want = this.stopped ? null : copies.nextWant(link.machineId);
     }
     if (!want && !this.stopped) copies.tried(link.machineId, link.name, null, new Date(this.now()).toISOString());
+    return true;
   }
 
   /** Read what one conversation has that the copy does not. */

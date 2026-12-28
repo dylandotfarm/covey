@@ -393,7 +393,7 @@ Every machine keeps a copy of the conversations of its fleet. When a machine is 
 - **Look before you rely on anything**: run `git status` and `git log`, and list the files you need. Then make again what is missing and what the work needs. The conversation says what you did.
 - **When covey names a `conversation.md`**, you do not remember the conversation. Read that file first.
 - A secret of the project does not come along. Run `covey env`, and tell the reader the name of one that is missing.
-- When the other machine is back, covey puts its copy away and writes a note here. When both machines went on, both conversations stay. Then read the other one with `covey threads read <id>`, and tell the reader what differs.
+- When the other machine is back, covey puts its copy away and writes a note here. When both machines went on, or a third machine continued it too, both conversations stay. Then read the other one with `covey threads read <id>`, and tell the reader what differs.
 
 ```
 covey sync                          the copies on this machine, and how new each one is

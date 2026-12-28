@@ -586,6 +586,13 @@ from the copy and imports it. The thread gets a worktree on its branch when the 
 other machine and says what did not come: commits that were not pushed, and files. The model
 has its whole memory of the work, so it can make them again.
 
+Two machines can hold a copy of one machine that is away. So a daemon also reads
+`continuedFrom` in its copies of the *other* machines. A conversation that one of them
+continued is painted as moved there, and `copy.continue` refuses it and names that machine. A
+thread that `diverged` or that the reader archived does not count, so its conversation can go
+on here a second time. An item id is unique in the whole database, so an import gives a new id
+to each item that a thread here holds already, and the first thread keeps its rows.
+
 **Settle.** When the other machine answers again, the daemon that continued tells it with
 `copy.settle`:
 
@@ -594,11 +601,16 @@ has its whole memory of the work, so it can make them again.
 | did nothing more in the thread | `moved` | The new thread. The old row points at it. |
 | worked on after the copy | `diverged` | Both, with a note on each. |
 | runs a turn now | `busy` | The daemon asks again. |
-| no longer has the thread | `gone` | The new thread. |
+| gave it to a third machine, or deleted it | `gone` | Both new threads, with a note that names the other one. |
 
-A chat has one holder for each scope, so a chat is `moved` in the first two cases. Its hidden
+The last case happens when two machines continued one conversation and neither saw the other.
+The first to settle has it, and takes the watch over. The second takes no watch over.
+
+A chat has one holder for each scope, so a chat is `moved` in the first two cases, and in the
+last one the second machine puts its own away. Its hidden
 project gets `movedTo` and no longer counts as the holder. The watch of a pull request starts
 on the new thread when the old one is put away, so two machines never watch for one thread.
+A daemon with `keepCopies` off still dials a machine that must hear of a conversation.
 
 **What this does not do.** A machine that was never connected while the other one was up has no
 copy. The last ten seconds before the link failed can be missing. `covey sync` prints how new

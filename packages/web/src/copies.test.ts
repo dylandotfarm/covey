@@ -32,7 +32,7 @@ function away(yes: boolean) {
     schedule() {}, fail: (e) => failed.push(e.message), send, reload: (v) => reloaded.push(v.threadId),
     ask: async (q) => { asked.push(q); return yes; }, open: (m, t) => { opened.push(`${m} ${t}`); openView(s, m, t); },
   });
-  return { s, box, boxClient, desk, calls, asked, sent, opened, failed, reloaded, send };
+  return { s, clients, box, boxClient, desk, calls, asked, sent, opened, failed, reloaded, send };
 }
 
 test("a chat of a machine that is away opens from the copy", async () => {
@@ -75,4 +75,19 @@ test("a no costs nothing: the message waits for its own machine", async () => {
   await x.desk.offer();
   assert.equal(x.calls.includes("copy.continue"), false);
   assert.deepEqual(x.s.outbox.of("ws://box", "talk").map((m) => m.state), ["waiting"]);
+});
+
+test("when the machine with the copy goes away too, a third one is asked", async () => {
+  const x = away(true);
+  x.desk.follow(x.box); await settle();
+  assert.equal(x.box.copy?.key, "ws://mac");
+  const source = { machineId: "m-box", name: "box", syncedAt: null, threads: 1, behind: 0, error: null };
+  const pi = addMachine(x.s, "ws://pi", "pi");
+  pi.conn = "connected";
+  x.clients.set("ws://pi", { state: "connected", attempts: 0, rpc: async (m: string) => (m === "copy.status" ? { enabled: true, sources: [source] } : { source, projects: [], threads: [] }) } as unknown as CopyClient);
+  const mac = x.s.machines.get("ws://mac")!;
+  mac.conn = "offline";
+  x.clients.set("ws://mac", { state: "offline", attempts: 12, rpc: async () => { throw new Error("not connected"); } } as unknown as CopyClient);
+  x.desk.follow(mac); await settle();
+  assert.equal(x.box.copy?.key, "ws://pi");
 });

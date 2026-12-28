@@ -1494,9 +1494,11 @@ export interface ContinuedFrom {
   running?: boolean;
   /**
    * Absent until the other machine answered. `moved`: it put its own away.
-   * `diverged`: it went on with the conversation too, so both stay.
+   * `diverged`: it went on with the conversation too, so both stay. `gone`: it
+   * had already given the conversation to another machine, or deleted it, so
+   * this thread does not take its watch over.
    */
-  settled?: "moved" | "diverged";
+  settled?: "moved" | "diverged" | "gone";
   /** The watch ran over there. This machine takes it over when the first copy is put away. */
   resumeWatch?: boolean;
   /** Said to the agent at the head of its turns until one answers, then `null`. */
@@ -3797,6 +3799,12 @@ export interface CopyShell {
 /** What became of the first copy of a conversation that another machine continued. */
 export type CopySettled = "moved" | "diverged" | "busy" | "gone";
 
+/** The answer to `copy.settle`. For `gone`, `movedTo` names the thread that has the conversation, when there is one. */
+export interface CopySettleAnswer {
+  state: CopySettled;
+  movedTo?: { machineId: MachineId; machineName: string; threadId: ThreadId };
+}
+
 // ---------------------------------------------------------------------------
 // RPC framing
 // ---------------------------------------------------------------------------
@@ -3943,12 +3951,12 @@ export interface RpcMethods {
   "copy.shell": { params: { machineId: MachineId }; result: CopyShell };
   /** `thread.snapshot`, read from the copy. */
   "copy.thread": { params: { machineId: MachineId; threadId: ThreadId; limit?: number; beforeSeq?: number }; result: ThreadSnapshot };
-  /** Go on with a conversation here, from the copy. A second call answers the thread the first one made. */
+  /** Go on with a conversation here, from the copy. A second call answers the thread the first one made, and a conversation that another machine continued is refused by name. */
   "copy.continue": { params: { machineId: MachineId; threadId: ThreadId }; result: { threadId: ThreadId; projectId: ProjectId } };
   /** Drop the copy of a machine. The next sync makes it again while the machine is in the fleet. */
   "copy.forget": { params: { machineId: MachineId }; result: null };
   /** From a daemon to the machine it continued a conversation of: put yours away, unless it went on too. */
-  "copy.settle": { params: { threadId: ThreadId; machineId: MachineId; newThreadId: ThreadId; seq: number; running: boolean }; result: { state: CopySettled } };
+  "copy.settle": { params: { threadId: ThreadId; machineId: MachineId; newThreadId: ThreadId; seq: number; running: boolean }; result: CopySettleAnswer };
   "thread.markMoved": {
     params: { threadId: ThreadId; machineId: MachineId; newThreadId: ThreadId };
     result: null;

@@ -380,7 +380,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
       case "thread.import": return importRpc(engine, p);
       case "chat.putFile": return engine.putChatFile(p.threadId, String(p.path ?? ""), String(p.bytes ?? ""));
       case "thread.markMoved":
-        engine.markMoved(p.threadId, p.machineId, p.newThreadId);
+        engine.handedOver(p.threadId, p.machineId, p.newThreadId);
         return null;
       case "models.list": return engine.models();
       case "shared.folders": case "shared.manifest": case "shared.read": case "shared.write": case "shared.agree": return sharedRpc(engine, req.method, p);

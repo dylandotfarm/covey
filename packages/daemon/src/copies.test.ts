@@ -40,7 +40,7 @@ function fakeQuery(prompt: AsyncIterable<SDKUserMessage>, options: Options, seen
 /** The machines of one test, and the network between them. */
 function fleet(t: TestContext) {
   const engines = new Map<string, Engine>();
-  const net = { up: true };
+  const net = { up: true, away: new Set<string>(), dials: [] as string[] };
   let clock = Date.now();
   const machine = (id: string, inFleet: string | null = null) => {
     const dir = mkdtempSync(join(tmpdir(), `covey-copies-${id}-`));
@@ -50,9 +50,12 @@ function fleet(t: TestContext) {
       copiesDir: dir, now: () => clock, spawn: ({ prompt, options }) => fakeQuery(prompt, options, seen),
       peers: () => [...engines.keys()].filter((k) => k !== id).map((k) => ({ name: k, url: `ws://${k}`, machineId: k })),
       copyConnect: async (url) => {
-        const at = engines.get(new URL(url).hostname)!;
+        const host = new URL(url).hostname;
+        const at = engines.get(host)!;
+        const up = () => net.up && !net.away.has(host) && !net.away.has(id);
+        net.dials.push(host);
         const call = async (method: string, p: never) => {
-          if (!net.up) throw new Error("connection refused");
+          if (!up()) throw new Error("connection refused");
           const q = p as { since: number; store?: string; threadId: string; cursor: number; epoch?: string; machineId: string; newThreadId: string; seq: number; running: boolean };
           switch (method) {
             case "hello": return at.machine;
@@ -63,7 +66,7 @@ function fleet(t: TestContext) {
           }
           throw new Error(`unexpected ${method}`);
         };
-        if (!net.up) throw new Error("connection refused");
+        if (!up()) throw new Error("connection refused");
         return { call: call as (m: string, p: unknown) => Promise<unknown>, close() {} };
       },
     });
@@ -244,4 +247,153 @@ test("a chat goes on here, and one machine holds it after", async (t) => {
   // Opened on box again, box holds one again.
   await box.engine.openChat();
   assert.equal(box.db.listProjects().find(isChatProject)!.movedTo, undefined);
+});
+
+test("a third machine does not continue what another one continued, and names it", async (t) => {
+  const f = fleet(t); const [box, mac, pi] = [f.machine("box"), f.machine("mac"), f.machine("pi")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  const chat = await box.engine.openChat();
+  say(box, chat.threadId, "c1", "hello");
+  await mac.sync(); await pi.sync();
+  f.net.away.add("box");
+  const { threadId } = await mac.engine.continueCopy("box", th.id);
+  await mac.engine.continueCopy("box", chat.threadId);
+  await pi.sync();
+  const shell = pi.engine.copyShell("box");
+  assert.deepEqual(shell.threads.find((x) => x.id === th.id)!.movedTo, { machineId: "mac", threadId });
+  assert.deepEqual(shell.projects.find(isChatProject)!.movedTo, { machineId: "mac" });
+  await assert.rejects(pi.engine.continueCopy("box", th.id), /already went on on mac/);
+  // Mac goes away too: its own thread is the one to go on with.
+  f.net.away.add("mac");
+  const next = await pi.engine.continueCopy("mac", threadId);
+  assert.deepEqual(words(pi, next.threadId), ["one"]);
+});
+
+test("two machines that went on unseen: the first to settle has it, and the second takes no watch over", async (t) => {
+  const f = fleet(t); const [box, mac, pi] = [f.machine("box"), f.machine("mac"), f.machine("pi")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  box.db.putThread({ ...box.db.getThread(th.id)!, watch: { number: 7, state: "watching" } as NonNullable<Thread["watch"]> });
+  const chat = await box.engine.openChat();
+  say(box, chat.threadId, "c1", "hello");
+  await mac.sync(); await pi.sync();
+  f.net.up = false;
+  const onMac = (await mac.engine.continueCopy("box", th.id)).threadId;
+  const onPi = (await pi.engine.continueCopy("box", th.id)).threadId;
+  const macChat = (await mac.engine.continueCopy("box", chat.threadId)).threadId;
+  const piChat = (await pi.engine.continueCopy("box", chat.threadId)).threadId;
+  f.net.up = true;
+  await mac.sync(); await pi.sync();
+  assert.equal(mac.db.getThread(onMac)!.watch!.state, "watching");
+  const second = pi.db.getThread(onPi)!;
+  assert.equal(second.continuedFrom!.settled, "gone");
+  assert.equal(second.watch!.state, "dropped");
+  const said = pi.db.allItems(onPi).flatMap((i) => (i.kind === "note" ? [i.text] : [])).at(-1)!;
+  assert.match(said, new RegExp(`went on on mac too.*covey threads read ${onMac.slice(0, 8)}.*covey pr watch 7`));
+  assert.doesNotMatch(said, /put its copy/);
+  assert.equal(second.movedTo, null, "both conversations stay");
+  // A chat has one holder.
+  assert.deepEqual(pi.db.getThread(piChat)!.movedTo, { machineId: "mac", threadId: macChat });
+  assert.equal(pi.db.listProjects().find(isChatProject)!.movedTo?.machineId, "mac");
+  assert.equal(mac.db.listProjects().find(isChatProject)!.movedTo, undefined);
+});
+
+test("an answer that was lost is asked for again, and the machine that has the conversation keeps it", async (t) => {
+  const f = fleet(t); const [box, laptop] = [f.machine("box"), f.machine("laptop")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  const ask = { threadId: th.id, machineId: "laptop", newThreadId: "new", seq: 99, running: false };
+  await laptop.sync();
+  assert.deepEqual(box.engine.copySettle(ask), { state: "moved" });
+  assert.deepEqual(box.engine.copySettle(ask), { state: "moved" });
+  assert.deepEqual(box.engine.copySettle({ ...ask, newThreadId: "other" }), { state: "gone", movedTo: { machineId: "laptop", machineName: "laptop", threadId: "new" } });
+});
+
+test("after both went on, a second continue brings the newer words and leaves the first thread whole", async (t) => {
+  const f = fleet(t); const [box, laptop] = [f.machine("box"), f.machine("laptop")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  box.db.putItem({ ...box.db.getItem(`${th.id}-1`)!, groupId: `${th.id}-1` });
+  await laptop.sync();
+  f.net.up = false;
+  const first = (await laptop.engine.continueCopy("box", th.id)).threadId;
+  say(box, th.id, "more", "box went on");
+  f.net.up = true;
+  await laptop.sync(); await laptop.sync();
+  f.net.up = false;
+  const second = (await laptop.engine.continueCopy("box", th.id)).threadId;
+  assert.notEqual(second, first);
+  assert.deepEqual(words(laptop, second), ["one", "box went on"]);
+  assert.deepEqual(words(laptop, first), ["one"], "the first thread keeps its rows");
+  const head = laptop.db.allItems(second).find((i) => i.kind === "assistant")!;
+  assert.notEqual(head.id, `${th.id}-1`);
+  assert.equal(head.groupId, head.id, "a chain follows its first item to the new id");
+  // The two share a session id, and a delete of one leaves the transcript of the other.
+  await laptop.engine.dispatch({ commandId: randomUUID(), type: "thread.delete", threadId: second });
+  const mine = laptop.db.getThread(first)!;
+  assert.equal(laptop.db.loadTranscript(first, mine.sessionId, "")?.length, 1);
+});
+
+test("a thread that was archived here is continued again, and both keep their items", async (t) => {
+  const f = fleet(t); const [box, laptop] = [f.machine("box"), f.machine("laptop")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  await laptop.sync();
+  f.net.up = false;
+  const first = (await laptop.engine.continueCopy("box", th.id)).threadId;
+  await laptop.engine.dispatch({ commandId: randomUUID(), type: "thread.archive", threadId: first, archived: true });
+  const second = (await laptop.engine.continueCopy("box", th.id)).threadId;
+  assert.notEqual(second, first);
+  assert.deepEqual([words(laptop, first), words(laptop, second)], [["one"], ["one"]]);
+});
+
+test("with the copies switched off, a conversation that went on still settles", async (t) => {
+  const f = fleet(t); const [box, laptop] = [f.machine("box"), f.machine("laptop")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  await laptop.sync();
+  f.net.up = false;
+  const { threadId } = await laptop.engine.continueCopy("box", th.id);
+  laptop.engine.machine.settings.keepCopies = false;
+  f.net.up = true;
+  await laptop.sync();
+  assert.equal(box.db.getThread(th.id)!.movedTo?.threadId, threadId);
+  f.net.dials.length = 0;
+  await laptop.sync(); await laptop.sync();
+  assert.deepEqual(f.net.dials, [], "nothing is owed, so nothing is dialled");
+});
+
+test("a clear takes the words about the old machine away", async (t) => {
+  const f = fleet(t); const [box, laptop] = [f.machine("box"), f.machine("laptop")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  await laptop.sync();
+  const { threadId } = await laptop.engine.continueCopy("box", th.id);
+  assert.ok(laptop.db.getThread(threadId)!.continuedFrom!.preface);
+  await laptop.engine.dispatch({ commandId: randomUUID(), type: "thread.clear", threadId });
+  assert.equal(laptop.db.getThread(threadId)!.continuedFrom!.preface, null);
+});
+
+test("a database that came back from a backup is copied again", async (t) => {
+  const f = fleet(t); const [box, laptop] = [f.machine("box"), f.machine("laptop")];
+  const remote = await scratchRemote(); t.after(remote.drop);
+  const th = await threadOn(box, remote.url);
+  const gone = await threadOn(box, remote.url);
+  await laptop.sync();
+  // What a restore looks like from outside: the same store, lower revisions and other rows.
+  say(box, th.id, `${th.id}-1`, "from the backup");
+  await box.engine.dispatch({ commandId: randomUUID(), type: "thread.delete", threadId: gone.id });
+  box.db.sql.exec("UPDATE sync_heads SET rev = rev - (SELECT MIN(rev) FROM sync_heads) + 1, epoch = 0; DELETE FROM sync_heads WHERE kind = 'thread' AND id NOT IN (SELECT id FROM threads)");
+  laptop.engine.copies!.sql.exec("UPDATE sources SET rev = 100000");
+  await laptop.sync();
+  assert.deepEqual(laptop.engine.copyThread("box", th.id).items.flatMap((i) => (i.kind === "assistant" ? [i.text] : [])), ["from the backup"]);
+  assert.deepEqual(laptop.engine.copyShell("box").threads.map((x) => x.id), [th.id]);
+  assert.equal(laptop.engine.copyStatus().sources[0]!.behind, 0);
+});
+
+test("a machine of another fleet is not dialled at every tick", async (t) => {
+  const f = fleet(t); const [, home] = [f.machine("box", "work"), f.machine("home", null)];
+  await home.sync(); await home.sync(); await home.sync();
+  assert.equal(f.net.dials.length, 1);
 });

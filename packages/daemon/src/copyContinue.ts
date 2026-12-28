@@ -7,7 +7,7 @@
  * wait on a limit stay there, the agent is told what it lost, and the two
  * machines settle later which copy stands.
  */
-import { chatLevel, type ContinuedFrom, type CopySettled, type CopyShell, type CopySource, type Project, type Thread, type ThreadExport, type TimelineItem } from "@covey/protocol";
+import { chatLevel, type ContinuedFrom, type CopySettleAnswer, type CopySettled, type CopyShell, type CopySource, type Project, type Thread, type ThreadExport, type TimelineItem } from "@covey/protocol";
 import { cleanRemote } from "@covey/client";
 import type { CopiedThread, Copies } from "./copies.js";
 
@@ -40,16 +40,52 @@ export function atRest(t: Thread): Thread {
   };
 }
 
-/** What a client paints for a machine that is away, with the conversations that went on here put away. */
-export function copyShell(copies: Copies, source: CopySource, here: { machineId: string; threads: Thread[] }): CopyShell {
-  const on = new Map(here.threads.flatMap((t) => (t.continuedFrom?.machineId === source.machineId && t.continuedFrom.settled !== "diverged" ? [[t.continuedFrom.threadId, t] as const] : [])));
+/** The threads of one machine: this one, or another as its copy shows it. */
+export interface ThreadsOf { machineId: string; name: string; threads: Thread[] }
+
+/** The thread that went on with a conversation of `from`, and the machine that holds it. */
+export interface WentOn { machineId: string; name: string; thread: Thread }
+
+/**
+ * Which conversations of the machine `from` went on, and where. A machine that
+ * is away can have two machines that hold its copy, so the threads of each one
+ * count and not only the threads here. The first of `all` wins, which is this
+ * machine. A thread that `diverged` does not count: the conversation of `from`
+ * is one of its own again.
+ */
+export function wentOn(from: string, all: ThreadsOf[]): Map<string, WentOn> {
+  const on = new Map<string, WentOn>();
+  for (const { machineId, name, threads } of all) for (const thread of threads) {
+    const c = thread.continuedFrom;
+    if (c?.machineId === from && c.settled !== "diverged" && !on.has(c.threadId)) on.set(c.threadId, { machineId, name, thread });
+  }
+  return on;
+}
+
+/**
+ * The items of an import, with a new id for each one that a thread here holds
+ * already. An item id is unique in the whole database, so a second import of
+ * one conversation would else take the rows away from the first.
+ */
+export function withFreeIds(items: TimelineItem[], taken: (id: string) => boolean, threadId: string): TimelineItem[] {
+  const next = new Map(items.flatMap((i) => (taken(i.id) ? [[i.id, `${i.id}~${threadId}`] as const] : [])));
+  if (next.size === 0) return items;
+  return items.map((i) => ({ ...i, id: next.get(i.id) ?? i.id, ...(i.groupId ? { groupId: next.get(i.groupId) ?? i.groupId } : {}) }));
+}
+
+/** What a client paints for a machine that is away, with the conversations that went on elsewhere put away. */
+export function copyShell(copies: Copies, source: CopySource, all: ThreadsOf[]): CopyShell {
+  const on = wentOn(source.machineId, all);
   const threads = copies.threads(source.machineId).map((t) => {
-    const mine = on.get(t.id);
-    return mine ? { ...atRest(t), movedTo: { machineId: here.machineId, threadId: mine.id } } : atRest(t);
+    const at = on.get(t.id);
+    return at ? { ...atRest(t), movedTo: { machineId: at.machineId, threadId: at.thread.id } } : atRest(t);
   });
   // A chat is held by its project, so the project says that it went too.
-  const chats = new Set(threads.filter((t) => t.movedTo).map((t) => t.projectId));
-  const projects = copies.projects(source.machineId).map((p) => (chatLevel(p) && chats.has(p.id) ? { ...p, movedTo: { machineId: here.machineId } } : p));
+  const chats = new Map(threads.flatMap((t) => (t.movedTo ? [[t.projectId, t.movedTo.machineId] as const] : [])));
+  const projects = copies.projects(source.machineId).map((p) => {
+    const machineId = chatLevel(p) ? chats.get(p.id) : undefined;
+    return machineId ? { ...p, movedTo: { machineId } } : p;
+  });
   return { source, projects, threads };
 }
 
@@ -106,7 +142,18 @@ export function settleState(t: Thread | null, busy: boolean, base: { seq: number
 }
 
 /** What the thread here says once the other machine answered. */
-export function settledNote(state: "moved" | "diverged", from: string, original: Thread["id"], branch: string | null): string {
-  if (state === "diverged") return `${from} is back, and it went on with this conversation too. Both copies stay. Read the other one with \`covey threads read ${original.slice(0, 8)}\`.`;
+export function settledNote(answer: CopySettleAnswer, from: string, original: Thread["id"], t: Thread, isChat: boolean): string {
+  if (answer.state === "diverged") return `${from} is back, and it went on with this conversation too. Both copies stay. Read the other one with \`covey threads read ${original.slice(0, 8)}\`.`;
+  if (answer.state === "gone") return goneNote(answer.movedTo, from, t, isChat);
+  const branch = t.worktreePath ? t.branch : null;
   return `${from} is back, and it put its copy of this conversation away. The conversation goes on here.${branch ? ` A commit that was not pushed is still on ${from}, on the branch ${branch}.` : ""}`;
+}
+
+/** Two machines can go on with one conversation when neither sees the other, and the first to settle has it. */
+function goneNote(to: CopySettleAnswer["movedTo"], from: string, t: Thread, isChat: boolean): string {
+  const watch = t.continuedFrom?.resumeWatch && t.watch ? ` This machine does not watch the pull request. To watch it from here, run \`covey pr watch ${t.watch.number}\`.` : "";
+  if (!to) return `${from} is back, and it does not hold this conversation any more. The conversation goes on here.${watch}`;
+  const read = `Read the other one with \`covey threads read ${to.threadId.slice(0, 8)}\`.`;
+  if (isChat) return `${from} is back, and this chat went on on ${to.machineName} too. A chat has one place, so covey uses the one on ${to.machineName} and puts this one away. Its words stay here.`;
+  return `${from} is back, and this conversation went on on ${to.machineName} too. Both copies stay. ${read}${watch}`;
 }

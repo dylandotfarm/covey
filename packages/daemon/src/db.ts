@@ -475,6 +475,9 @@ export class Db {
     this.sql.prepare("INSERT OR REPLACE INTO items(id,thread_id,seq,json) VALUES(?,?,?,?)")
       .run(item.id, item.threadId, item.seq, JSON.stringify(item));
   }
+  hasItem(id: string): boolean {
+    return this.sql.prepare("SELECT 1 FROM items WHERE id = ?").get(id) !== undefined;
+  }
   deleteItem(id: string) {
     this.sql.prepare("DELETE FROM items WHERE id = ?").run(id);
   }
@@ -722,17 +725,16 @@ export class Db {
     if (rows.length === 0) return null;
     return rows.map((r) => JSON.parse(r.json));
   }
-  transcriptSubpaths(sessionId: string): { projectKey: string; subpath: string }[] {
-    return this.sql.prepare(
-      "SELECT DISTINCT project_key AS projectKey, subpath FROM transcripts WHERE session_id=?",
-    ).all(sessionId) as any[];
+  transcriptSubpaths(projectKey: string, sessionId: string): string[] {
+    return (this.sql.prepare("SELECT DISTINCT subpath FROM transcripts WHERE project_key=? AND session_id=?").all(projectKey, sessionId) as { subpath: string }[]).map((r) => r.subpath);
   }
   listTranscriptSessions(projectKey: string): { sessionId: string; mtime: number }[] {
     return this.sql.prepare(
       "SELECT session_id AS sessionId, MAX(mtime) AS mtime FROM transcripts WHERE project_key=? AND subpath='' GROUP BY session_id",
     ).all(projectKey) as any[];
   }
-  deleteTranscript(sessionId: string) {
-    this.sql.prepare("DELETE FROM transcripts WHERE session_id=?").run(sessionId);
+  /** The session alone is not enough: two threads made from one copy have the same one. */
+  deleteTranscript(projectKey: string, sessionId: string) {
+    this.sql.prepare("DELETE FROM transcripts WHERE project_key=? AND session_id=?").run(projectKey, sessionId);
   }
 }

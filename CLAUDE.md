@@ -929,10 +929,14 @@
   that blinks would make two conversations of one, so the reader says yes, and `machineIsAway`
   waits for three dials. **Continue is an import** (`ThreadExport.fromCopy`), so a chat gets its
   hidden project and its own admin key from the machine it lands on, and a second call answers
-  the same thread. The watch, the timer and the wait on a limit do not come along, because the
+  the same thread. **`wentOn` also reads the copies of the other machines**, so a third machine
+  refuses by name what a second one continued. An item id is one key for the whole database, so
+  each import goes through `withFreeIds`, and a transcript is deleted by thread *and* session,
+  because two threads of one copy share the session id. The watch, the timer and the wait on a limit do not come along, because the
   other machine may still run them; the watch starts here when that machine settles.
   **When the machine is back, `settleState` decides**: it puts its copy away (`moved`), or both
-  stay with a note on each when it went on too (`diverged`). A chat has one holder, so a chat is
+  stay with a note on each when it went on too (`diverged`). `gone` means that a third machine
+  settled first: this one takes no watch over and its note names the other thread. A chat has one holder, so a chat is
   always `moved`, and its hidden project gets `Project.movedTo`: every "who holds the chat" test
   must skip such a project (`chatProjectOf`). **A copy fills only an empty machine in a client**
   (`foldCopy`), because rows the machine gave are newer. **A message is never lost**: it waits in
