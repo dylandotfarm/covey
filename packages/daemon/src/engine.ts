@@ -6,9 +6,9 @@ import type {
   PanelView, ShellSnapshot, ThreadSnapshot, AppBuild, MachineInfo, MachineResources, ThreadExport, PermissionMode, ShellEventBody, ThreadEventBody,
   ThreadOrigin, SecretEntry, SecretWrite, TerminalEvent, TerminalInfo, TerminalSignal, ApprovalItem,
 } from "@covey/protocol";
-import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
+import { CHAT_MOVE_TOKEN_MS, COVEY_CHAT_LOCAL_ID, FLEET_CHAT_LOCAL_ID, chatLevel, projectChatLocalId, isChatProject, isUserClient, KNOWN_MODELS, MAX_THREAD_FILE_BYTES, MIN_CHAIN, TIMER_MAX_MS, TIMER_MIN_MS, localProjectError, localProjectId, threadIsBusy, threadModel, type AssistantMessageItem, type ThreadTimer, type ThreadUsageLimit,} from "@covey/protocol";
 import { MAX_SHELL_COMMAND, MAX_TERMINAL_INPUT, MAX_TERMINALS, type ShellRunItem, type TitleSource } from "@covey/protocol";
-import type { AskRelay, AskRelayAnswer, PeerMachine } from "@covey/protocol";
+import type { AdminReach, AskRelay, AskRelayAnswer, PeerMachine } from "@covey/protocol";
 import type { ClaudeInstall, ForgeLinks, ModelChoice, SetupRow } from "@covey/protocol";
 import { versionWarning } from "./claudeBinary.js";
 import { Db } from "./db.js";
@@ -26,7 +26,7 @@ import { PanelRunner } from "./panels.js";
 import { MAX_THREADS_PER_BATCH, briefOf, findProject, machineError } from "./newThread.js";
 import { isSourceKind } from "./sourceConfig.js";
 import type { ExtensionBundle, ExtensionInfo, SecretScope } from "@covey/protocol";
-import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, describeDestructive } from "./chat.js";
+import { CHAT_CLIENT, adminCommandError, adminIsDestructive, adminKeyMatches, chatKey, describeDestructive, projectReachError } from "./chat.js";
 import { applySecretWrites, projectSecretList, threadEnv, threadSecretList } from "./secrets.js";
 import { keepFilePaths, redactDeep, redactor, unredactor } from "./redact.js";
 import { threadFileTarget } from "./threadFiles.js";
@@ -368,7 +368,7 @@ export class Engine {
   private panelsSent = "";
   /** The thread as the clients last saw it, so `threadNews` can read a change. */
   private seenThreads = new Map<string, Thread>();
-  /** The `chat.open` in flight, so two clients that ask at once get one thread. */
+  /** The opening of a chat in flight, so two clients that ask at once get one thread. */
   private chatOpening: Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> | null = null;
 
   constructor(readonly db: Db, readonly machine: MachineInfo, private opts: EngineOptions = {}) {
@@ -1271,9 +1271,29 @@ export class Engine {
 
   // ---- the covey chat (#247) ------------------------------------------------
 
-  /** True when `key` is this daemon's admin key. The server asks, at `hello`. */
+  /** The project of the chat that `key` belongs to, or null. The server asks, at `hello`. */
+  adminChat(key: unknown): Project | null {
+    if (typeof key !== "string" || !key) return null;
+    return this.db.listProjects().find((p) => isChatProject(p) && adminKeyMatches(chatKey(this.adminKey, p.id), key)) ?? null;
+  }
+
+  /** True when `key` is the admin key of a chat of this daemon. */
   isAdminKey(key: unknown): boolean {
-    return adminKeyMatches(this.adminKey, key);
+    return this.adminChat(key) !== null;
+  }
+
+  /** What the chat in the project `chat` may act on. */
+  adminReach(chat: Project): AdminReach {
+    const own = chat.chatOf ? this.db.getProject(chat.chatOf) : null;
+    const pool = own ? projectPool(own) : null;
+    return { level: chatLevel(chat) ?? "project", ...(own ? { projectId: own.id, title: own.title } : {}), ...(pool ? { pool } : {}) };
+  }
+
+  /** Delete a project's threads and then its row. */
+  private async deleteProject(projectId: string): Promise<number> {
+    for (const t of this.db.listThreads().filter((t) => t.projectId === projectId)) await this.apply({ type: "thread.delete", threadId: t.id });
+    this.db.deleteProject(projectId);
+    return this.emitShell({ kind: "project.removed", projectId });
   }
 
   /**
@@ -1290,7 +1310,19 @@ export class Engine {
   openChat(o: { setup?: boolean } = {}): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
     // One at a time: two clients that select the title row together must land
     // in one conversation, and the second would otherwise make a second thread.
-    const run = (this.chatOpening ?? Promise.resolve()).catch(() => {}).then(() => this.openChatNow(o.setup === true));
+    return this.oneChatAtATime(() => this.openChatNow(this.ensureChatProject(), "covey chat", o.setup === true));
+  }
+
+  /** The chat about this machine's fleet, or with `projectId` the chat about that project. Made on the first call. */
+  openScopedChat(projectId?: string): Promise<{ projectId: string; threadId: string }> {
+    return this.oneChatAtATime(() => {
+      const p = this.ensureScopedChat(projectId);
+      return this.openChatNow(p, projectId ? `${p.title} chat` : `${fleetOf(this.machine.settings.fleet)} fleet chat`, false);
+    });
+  }
+
+  private oneChatAtATime<T extends { projectId: string; threadId: string }>(open: () => Promise<T>): Promise<T> {
+    const run = (this.chatOpening ?? Promise.resolve()).catch(() => {}).then(open);
     this.chatOpening = run;
     return run;
   }
@@ -1306,31 +1338,39 @@ export class Engine {
     return rows;
   }
 
-  /** The machine's chat project, made on the first call. */
-  private ensureChatProject(): Project {
-    const held = this.db.listProjects().find(isChatProject);
+  /** The hidden project of the fleet chat, or of the chat about `projectId`. */
+  private ensureScopedChat(projectId?: string): Project {
+    if (projectId === undefined) return this.ensureChatProject(FLEET_CHAT_LOCAL_ID, "fleet");
+    const own = this.db.getProject(projectId);
+    if (!own) throw new EngineError("not_found", "project not found");
+    if (isChatProject(own)) throw new EngineError("unsupported", "a chat has no chat of its own");
+    return this.ensureChatProject(projectChatLocalId(own.id), own.title, own.id);
+  }
+
+  /** The machine's hidden project for one chat, made on the first call. */
+  private ensureChatProject(localId = COVEY_CHAT_LOCAL_ID, title = "covey", chatOf?: string): Project {
+    const held = this.db.listProjects().find((p) => p.kind === "local" && p.localId === localId);
     if (held) return held;
-    const root = join(this.projectsDir, "local", COVEY_CHAT_LOCAL_ID);
+    const root = join(this.projectsDir, "local", localId);
     try {
       mkdirSync(root, { recursive: true });
     } catch (e) {
       throw new EngineError("io", `could not make ${root}: ${e instanceof Error ? e.message : String(e)}`);
     }
     const now = new Date().toISOString();
-    const p: Project = { id: randomUUID(), title: "covey", workspaceRoot: root, repositoryIdentity: null, kind: "local", localId: COVEY_CHAT_LOCAL_ID, defaultModel: null, createdAt: now, updatedAt: now };
+    const p: Project = { id: randomUUID(), title, workspaceRoot: root, repositoryIdentity: null, kind: "local", localId, ...(chatOf ? { chatOf } : {}), defaultModel: null, createdAt: now, updatedAt: now };
     this.db.putProject(p);
     this.emitShell({ kind: "project.upserted", project: p });
     return p;
   }
 
-  private async openChatNow(setup: boolean): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
-    const p = this.ensureChatProject();
+  private async openChatNow(p: Project, title: string, setup: boolean): Promise<{ projectId: string; threadId: string; setup?: SetupRow[] }> {
     const live = this.db.listThreads().filter((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo);
     // The newest, should there ever be two: the one the reader spoke to last.
     const held = live.sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
     if (held) return { projectId: p.id, threadId: held.id };
     const threadId = randomUUID();
-    await this.apply({ type: "thread.create", projectId: p.id, threadId, sessionId: randomUUID(), title: "covey chat", origin: { by: "user", client: CHAT_CLIENT } });
+    await this.apply({ type: "thread.create", projectId: p.id, threadId, sessionId: randomUUID(), title, origin: { by: "user", client: CHAT_CLIENT } });
     const rows = setup ? await this.startSetup(threadId) : undefined;
     return { projectId: p.id, threadId, ...(rows ? { setup: rows } : {}) };
   }
@@ -1340,17 +1380,25 @@ export class Engine {
    * this checks the command, asks the reader before a delete, and sends it.
    *
    * `caller` is the chat thread that asked — the one the approval goes in.
+   * `chat` is the project of the chat whose key the connection showed, and a
+   * project chat is held to its own project by it.
    * `signal` ends the wait when the connection goes, so an approval whose
    * `covey admin` was interrupted does not wait on screen for ever.
    */
-  async adminCommand(cmd: Command, caller: string, signal?: AbortSignal): Promise<number> {
+  async adminCommand(cmd: Command, caller: string, signal?: AbortSignal, chat?: Project): Promise<number> {
     const bad = adminCommandError(String((cmd as { type?: unknown })?.type), cmd);
     if (bad) throw new EngineError("unsupported", bad);
+    if (chat && chatLevel(chat) === "project") {
+      const own = { id: chat.chatOf ?? "", chat: chat.id, title: this.db.getProject(chat.chatOf ?? "")?.title ?? chat.title };
+      const outside = projectReachError(cmd, own, (id) => this.db.getThread(id)?.projectId ?? null);
+      if (outside) throw new EngineError("forbidden", outside);
+    }
     if (adminIsDestructive(cmd.type)) {
       const summary = describeDestructive(cmd, {
         project: (id) => this.db.getProject(id),
         thread: (id) => this.db.getThread(id),
         threadsOf: (id) => this.db.listThreads().filter((t) => t.projectId === id).length,
+        hasChat: (id) => this.db.listProjects().some((p) => p.chatOf === id),
       });
       await this.adminAsk(caller, summary, cmd, signal);
     }
@@ -1827,11 +1875,9 @@ export class Engine {
         return this.emitShell({ kind: "project.upserted", project: p });
       }
       case "project.delete": {
-        for (const t of this.db.listThreads().filter((t) => t.projectId === cmd.projectId)) {
-          await this.apply({ type: "thread.delete", threadId: t.id });
-        }
-        this.db.deleteProject(cmd.projectId);
-        return this.emitShell({ kind: "project.removed", projectId: cmd.projectId });
+        // The chat about a project goes with it: nothing would paint it after.
+        for (const c of this.db.listProjects().filter((p) => p.chatOf === cmd.projectId)) await this.deleteProject(c.id);
+        return this.deleteProject(cmd.projectId);
       }
       case "thread.create": {
         const p = this.db.getProject(cmd.projectId);
@@ -2327,7 +2373,7 @@ export class Engine {
   private knownPeerParent(remote: ThreadOrigin["remoteParent"] | undefined): ThreadOrigin["remoteParent"] | undefined {
     if (!remote || typeof remote.machineId !== "string" || typeof remote.threadId !== "string" || !remote.threadId) return undefined;
     if (remote.machineId === this.machine.machineId) return undefined;
-    return peerFor(this.peers(), remote.machineId) ? { machineId: remote.machineId, threadId: remote.threadId } : undefined;
+    return peerFor(this.peers(), remote.machineId) ? { machineId: remote.machineId, threadId: remote.threadId, ...(remote.everyFleet === true ? { everyFleet: true as const } : {}) } : undefined;
   }
 
   /** The peer list the TUI gave this daemon. A test hands in its own. */
@@ -4679,12 +4725,17 @@ export class Engine {
    */
   private sessionPlugins(t: Thread, p: Project, takesPlugins: boolean, shared: SharedFolder[]): { plugins?: string[]; systemPromptAppend?: string } {
     const own = this.opts.plugins ?? [];
-    const preamble = [preambleFor(p, this.forgeKindOf(p)), ...(shared.length ? [sharedNote(shared)] : [])].join("\n\n");
+    const preamble = [this.preambleOf(p), ...(shared.length ? [sharedNote(shared)] : [])].join("\n\n");
     if (!takesPlugins) return own.length ? { systemPromptAppend: preambleWithoutPlugin(preamble, own) } : {};
     const ext = this.extensions.useExtensions(p, fleetOf(this.machine.settings.fleet), t.id);
     for (const s of ext.suspended) if (s.once) this.note(t.id, "warning", s.text);
     const plugins = [...own, ...ext.plugins];
     return { ...(plugins.length ? { plugins } : {}), ...(own.length ? { systemPromptAppend: preamble } : {}) };
+  }
+
+  /** The note a session of `p` starts with. A fleet chat and a project chat are told what they are about. */
+  private preambleOf(p: Project): string {
+    return preambleFor(p, this.forgeKindOf(p), { fleet: fleetOf(this.machine.settings.fleet), project: p.chatOf ? this.db.getProject(p.chatOf) : null });
   }
 
   /**
@@ -4735,8 +4786,8 @@ export class Engine {
         // named in it, which any agent with a shell can read (#250).
         ...this.sessionPlugins(t, p, caps.plugins, shared),
         ...(shared.length ? { sharedFolders: shared } : {}),
-        // The admin tier goes to the covey chat and to nothing else (#247).
-        ...(isChatProject(p) ? { adminKey: this.adminKey } : {}),
+        // The admin tier goes to a chat and to nothing else (#247), with that chat's own key.
+        ...(isChatProject(p) ? { adminKey: chatKey(this.adminKey, p.id) } : {}),
       },
       this.sinkFor(t.id),
     );
@@ -5661,7 +5712,7 @@ export class Engine {
       from: { machineId: this.machine.machineId, machineName: this.machine.name, threadId: member.id, title: member.title },
       ...(reason ? { reason } : {}),
     };
-    const send = this.opts.relay ?? ((id: string, p: AskRelay) => relayAsk({ machineId: this.machine.machineId, fleet: this.machine.settings.fleet }, this.peers(), id, p));
+    const send = this.opts.relay ?? ((id: string, p: AskRelay) => relayAsk({ machineId: this.machine.machineId, fleet: this.machine.settings.fleet, everyFleet: member.origin?.remoteParent?.everyFleet === true }, this.peers(), id, p));
     void send(route.machineId, params).then((answer) => {
       if (kind === "escalated") return;
       if ("gone" in answer) { this.escalateAsk(item.threadId, item.id, answer.gone, false); return; }
@@ -5744,6 +5795,7 @@ export class Engine {
         title: project.title, workspaceRoot: project.workspaceRoot, repositoryIdentity: project.repositoryIdentity,
         ...(project.kind ? { kind: project.kind } : {}),
         ...(project.localId ? { localId: project.localId } : {}),
+        ...(project.chatOf ? { chatOf: project.chatOf } : {}),
         ...(project.baseBranch ? { baseBranch: project.baseBranch } : {}),
         // The export goes to another machine, and a credential in the URL never does (#258).
         remoteUrl: cleanRemote({ remoteUrl: project.remoteUrl ?? (isGitRepo(project.workspaceRoot) ? await remoteUrl(project.workspaceRoot) : null), repositoryIdentity: project.repositoryIdentity }),
@@ -5838,12 +5890,15 @@ export class Engine {
    * the old thread, so they are rewritten to the new ones; the files
    * themselves arrive one at a time through `chat.putFile`.
    */
-  async importChat(exp: ThreadExport): Promise<{ threadId: string; projectId: string }> {
-    if (!isChatProject(exp.project)) throw new EngineError("bad_request", "this export is not the covey chat");
-    if (this.db.listProjects().some(isChatProject)) {
-      throw new EngineError("has_chat", `${this.machine.name} already holds a covey chat, so moving one here would make two. Nothing was changed`);
+  async importChat(exp: ThreadExport, projectId?: string): Promise<{ threadId: string; projectId: string }> {
+    const level = chatLevel(exp.project);
+    if (!level) throw new EngineError("bad_request", "this export is not a covey chat");
+    if (level === "project" && !projectId) throw new EngineError("bad_request", "a project chat lands beside its project, and none was named");
+    const localId = level === "covey" ? COVEY_CHAT_LOCAL_ID : level === "fleet" ? FLEET_CHAT_LOCAL_ID : projectChatLocalId(projectId!);
+    if (this.db.listProjects().some((p) => p.kind === "local" && p.localId === localId)) {
+      throw new EngineError("has_chat", `${this.machine.name} already holds a ${level} chat${level === "project" ? " for this project" : ""}, so moving one here would make two. Nothing was changed`);
     }
-    const project = this.ensureChatProject();
+    const project = level === "covey" ? this.ensureChatProject() : this.ensureScopedChat(level === "project" ? projectId : undefined);
     const threadId = randomUUID();
     const now = new Date().toISOString();
     const oldStore = join(exp.project.workspaceRoot, ".covey", "threads", exp.thread.id);
@@ -5867,7 +5922,7 @@ export class Engine {
     for (const tr of exp.transcripts) {
       this.db.appendTranscript(threadId, t.sessionId, tr.subpath, tr.entries.map((e) => rewriteCwd(e, exp.project.workspaceRoot, project.workspaceRoot)));
     }
-    this.note(threadId, "info", `Moved here from ${exp.sourceMachineName}. This machine's covey chat is this conversation from now on, and its files are in ${project.workspaceRoot}.`);
+    this.note(threadId, "info", `Moved here from ${exp.sourceMachineName}. This machine's ${level} chat is this conversation from now on, and its files are in ${project.workspaceRoot}.`);
     if (lostSecrets.length) this.note(threadId, "warning", `This chat set ${lostSecrets.join(", ")} on ${exp.sourceMachineName}. A value never leaves the machine that holds it, so set them again here.`);
     this.emitShell({ kind: "thread.upserted", thread: this.db.getThread(threadId)! });
     return { threadId, projectId: project.id };

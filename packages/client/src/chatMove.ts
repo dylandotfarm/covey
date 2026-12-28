@@ -1,5 +1,5 @@
 /**
- * Moving the covey chat to another machine of its fleet (#270).
+ * Moving a chat of any level to another machine of its fleet (#270).
  *
  * The chat lives on the machine where it started, and `chatTarget` opens the
  * machine that holds its project. A move therefore has to do two things the
@@ -12,8 +12,10 @@
  * and not against a client, because the CLI holds a bare socket and the TUI
  * holds a `MachineClient`, and no daemon dials a daemon.
  */
-import { isChatProject, threadIsBusy, MAX_THREAD_FILE_BYTES, type PathEntry, type Project, type Thread, type ThreadExport } from "@covey/protocol";
+import { chatLevel, isChatProject, threadIsBusy, MAX_THREAD_FILE_BYTES, type PathEntry, type Project, type Thread, type ThreadExport } from "@covey/protocol";
 import { fleetKey, fleetOf } from "./fleets.js";
+import { chatThreadOf } from "./chat.js";
+import { projectPool } from "./projects.js";
 import { uuid } from "./uuid.js";
 
 /** One machine of the move, as the plan needs to see it. */
@@ -32,6 +34,8 @@ export interface ChatMovePlan {
   project: Project;
   /** The chat is working now. The TUI refuses, and the chat's own command waits. */
   busy: boolean;
+  /** The project on the target that a project chat is about there. */
+  targetProjectId?: string;
   /** What the reader is asked. */
   summary: string;
 }
@@ -48,20 +52,35 @@ export const MAX_CHAT_MOVE_FILES = 2000;
  * unless the caller says which.
  */
 export function planChatMove(from: ChatSide, to: ChatSide, want?: string): ChatMovePlan | { error: string } {
-  if (from.machineId === to.machineId) return { error: `the covey chat is already on ${to.name}` };
+  const wanted = from.threads.find((t) => t.id === want);
+  // The thread says which chat moves. With no thread, it is the covey chat.
+  const said = from.projects.find((p) => p.id === wanted?.projectId && isChatProject(p));
+  const level = (said && chatLevel(said)) ?? "covey";
+  const name = `${level} chat`;
+  if (from.machineId === to.machineId) return { error: `the ${name} is already on ${to.name}` };
   if (fleetKey(fleetOf(from.fleet)) !== fleetKey(fleetOf(to.fleet))) {
-    return { error: `${to.name} is in the fleet ${fleetKey(fleetOf(to.fleet))}, and the covey chat of ${from.name} belongs to the fleet ${fleetKey(fleetOf(from.fleet))}. There is one chat for each fleet, and it moves inside its own. Nothing was changed` };
+    return { error: `${to.name} is in the fleet ${fleetKey(fleetOf(to.fleet))}, and the ${name} of ${from.name} belongs to the fleet ${fleetKey(fleetOf(from.fleet))}. A chat moves inside its own fleet. Nothing was changed` };
   }
-  const project = from.projects.find(isChatProject);
-  const live = project ? from.threads.filter((t) => t.projectId === project.id && !t.archivedAt && !t.movedTo) : [];
-  const thread = live.find((t) => t.id === want) ?? [...live].sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
-  if (!project || !thread) return { error: `${from.name} holds no covey chat to move` };
-  const held = to.projects.find(isChatProject);
-  if (held) return { error: `${to.name} already holds a covey chat${held.archivedAt ? " (archived)" : ""}, so moving one there would make two. Nothing was changed` };
+  const project = said ?? from.projects.find((p) => chatLevel(p) === level);
+  const thread = !project ? null : wanted && wanted.projectId === project.id && !wanted.archivedAt && !wanted.movedTo ? wanted : chatThreadOf(from.threads, project.id);
+  if (!project || !thread) return { error: `${from.name} holds no ${name} to move` };
+  const about = projectChatTarget(from, to, project);
+  if (about && "error" in about) return about;
+  const held = to.projects.find((p) => chatLevel(p) === level && p.chatOf === about?.id);
+  if (held) return { error: `${to.name} already holds a ${name}${about ? ` for ${about.title}` : ""}${held.archivedAt ? " (archived)" : ""}, so moving one there would make two. Nothing was changed` };
   return {
-    thread, project, busy: threadIsBusy(thread),
-    summary: `Move the covey chat from ${from.name} to ${to.name}. ${to.name} then holds the conversation and the chat's files. ${from.name}'s copy of the chat is deleted, with its transcript. The files stay on disk in ${project.workspaceRoot}`,
+    thread, project, busy: threadIsBusy(thread), ...(about ? { targetProjectId: about.id } : {}),
+    summary: `Move the ${name}${about ? ` of ${about.title}` : ""} from ${from.name} to ${to.name}. ${to.name} then holds the conversation and the chat's files. ${from.name}'s copy of the chat is deleted, with its transcript. The files stay on disk in ${project.workspaceRoot}`,
   };
+}
+
+/** The project on `to` that a project chat is about there: the member of the same pool. Null for the other levels. */
+function projectChatTarget(from: ChatSide, to: ChatSide, chat: Project): Project | { error: string } | null {
+  if (chatLevel(chat) !== "project") return null;
+  const own = from.projects.find((p) => p.id === chat.chatOf);
+  const pool = own ? projectPool(own) : null;
+  const there = pool ? to.projects.find((p) => projectPool(p) === pool) : undefined;
+  return there ?? { error: `${to.name} does not hold the project ${own?.title ?? chat.title}, so its chat cannot live there. Copy the project to ${to.name} first. Nothing was changed` };
 }
 
 /** What a move needs of a connection: one call, with an optional time limit. */
@@ -122,7 +141,8 @@ export async function moveChat(
   const files = await readChatFiles(src, plan.thread.id);
   const exp = (await src.call("thread.export", { threadId: plan.thread.id })) as ThreadExport;
   // An import may make the chat's directory, which is quick; a clone is never part of it.
-  const landed = (await dst.call("thread.import", { export: exp })) as { threadId: string };
+  const scoped = chatLevel(plan.project) !== "covey";
+  const landed = (await dst.call(scoped ? "chat.importScoped" : "thread.import", { export: exp, ...(plan.targetProjectId ? { projectId: plan.targetProjectId } : {}) })) as { threadId: string };
   let left = ` ${names.to} holds the chat as ${landed.threadId.slice(0, 8)}, and ${names.from} still holds the first copy.`;
   try {
     const old = storeOf(plan.thread.id);

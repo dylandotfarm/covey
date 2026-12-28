@@ -16,8 +16,9 @@
  * conversation and answers when the reader does.
  *
  * A verb acts on the machine the chat runs on, or with `--on <machine>` on
- * another machine of the chat's fleet. The chat is one per fleet, so its
- * admin work must not stop at the machine it happens to run on. No daemon
+ * another machine that the chat reaches: any fleet for the covey chat, one
+ * fleet for a fleet chat, and the machines of one project for a project chat
+ * (`adminReach.ts`). The work must not stop at the machine a chat runs on. No daemon
  * dials another for this: the CLI is a client, as it is for `covey threads`,
  * so it asks its own daemon for the fleet (`machine.access`) and dials the
  * machine it was told to. Two rules hold that route:
@@ -35,10 +36,11 @@
  * spelling sends without a daemon.
  */
 import { readFileSync } from "node:fs";
+import { everyFleet, readReach, reachError, withinReach } from "./adminReach.js";
 import { describeDestructive, fleetKey, fleetOf } from "@covey/client";
 import {
   ADMIN_DESTRUCTIVE, DECISION_PROVIDERS, DECISION_THRESHOLD_DEFAULT, DECISION_THRESHOLD_MIN, decisionThresholdOf, PROTOCOL_VERSION, isChatProject, secretKeyError,
-  type Command, type DecisionPatch, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread,
+  type Command, type DecisionPatch, type DecisionSettings, type MachineInfo, type PeerMachine, type Project, type Thread, type AdminReach,
 } from "@covey/protocol";
 import { EXTENSION_USAGE, parseExtension, runExtension, type ExtensionFleet, type ExtensionVerb } from "./adminExtension.js";
 import { openRpc, type LoopOutcome, type Rpc } from "./loop.js";
@@ -80,11 +82,13 @@ export type AdminVerb =
   | { kind: "decisions"; set: DecisionPatch | null }
   | { kind: "token.rotate" };
 
-export const ADMIN_USAGE = `From the covey chat only: the thread that the covey title row opens. Each acts on this
-machine, or with --on <machine> on another machine of the fleet. A project or a thread is
+export const ADMIN_USAGE = `From a chat only: the thread that the covey title row, a fleet row or a project row opens.
+Each acts on this machine, or with --on <machine> on another one. The covey chat reaches the
+machines of every fleet, a fleet chat those of its fleet, and a project chat its own project
+alone, on each machine that holds it. A project or a thread is
 named by as much of its id as names one, or a project by its title.
 
-  covey admin machines       every machine of the fleet, and whether it answers
+  covey admin machines       every machine this chat reaches, and whether it answers
   covey admin projects       every project on the machine, with its id
   covey admin project create --local <name> [--title T]
   covey admin project create --url <url> [--base <branch>] [--title T]
@@ -126,7 +130,7 @@ named by as much of its id as names one, or a project by its title.
 ${EXTENSION_USAGE}
 
 Put --on <machine> on any of the others to act on that machine: covey admin --on box projects.
-A list of what every thread of the fleet is doing is \`covey threads --fleet\`.`;
+A list of what every thread on those machines is doing is \`covey threads --fleet\`.`;
 
 /** The flags that take a value, and the words that stand alone. */
 const VALUE_FLAGS = new Set(["--fleet", "--rev", "--local", "--url", "--base", "--title", "--text", "--text-file", "--model", "--project", "--thread", "--from-env", "--to", "--port", "--on", "--agent", "--from", "--token", "--owner", "--provider", "--base-url", "--secret", "--threshold"]);
@@ -508,17 +512,20 @@ export async function runAdmin(
     // Asked first, and asked here, so a verb that only reads is refused in an
     // ordinary thread as a verb that writes is, and `--on` is refused with it:
     // the tier is the chat's, whatever the verb and wherever it goes.
-    await rpc.call("admin.check", {});
-    if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened)) };
+    const reach = await readReach(rpc);
+    const outside = reachError(request, reach);
+    if (outside) return { ok: false, lines: [outside] };
+    const wide = everyFleet(reach);
+    if (request.kind === "machines") return { ok: true, lines: renderMachines(info, await reachFleet(rpc, info, connect, budgetMs, opened, wide)) };
     if (request.kind === "token.rotate") return await rotateToken(rpc, info, { connect, budgetMs });
     if (request.kind === "chat.move") return await runChatMove(request, rpc, info, env, connect, budgetMs, opened, chatWait);
-    if (request.kind === "extension") return await runExtension(request, rpc, extensionFleet(rpc, info, connect, budgetMs, opened), request.on);
-    const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened) : null;
+    if (request.kind === "extension") return await runExtension(request, rpc, extensionFleet(rpc, info, connect, budgetMs, opened, wide), request.on);
+    const target = request.on ? await reachMachine(rpc, info, request.on, connect, budgetMs, opened, wide) : null;
     if (target && "error" in target) return { ok: false, lines: [target.error] };
-    if (request.kind === "thread.move" || request.kind === "project.copy") return await across(request, rpc, info, target, connect, budgetMs, opened);
+    if (request.kind === "thread.move" || request.kind === "project.copy") return await across(request, { rpc, info, reach }, target, connect, budgetMs, opened);
     // The chat supervises what it makes on another machine too (#306): the
     // daemon there sends the thread's questions back here, to the chat.
-    return await act(request, rpc, target, env.threadId ? { machineId: info.machineId, threadId: env.threadId } : undefined);
+    return await act(request, { rpc, reach }, target, env.threadId ? { machineId: info.machineId, threadId: env.threadId, ...(wide ? { everyFleet: true as const } : {}) } : undefined);
   } catch (e) {
     return { ok: false, lines: [said(e)] };
   } finally {
@@ -532,16 +539,20 @@ export async function runAdmin(
  * where it goes (`--to`). Both are read before anything is sent.
  */
 async function across(
-  request: Extract<AdminVerb, { kind: "thread.move" | "project.copy" }>, here: Rpc, info: MachineInfo, source: Reached | null,
+  request: Extract<AdminVerb, { kind: "thread.move" | "project.copy" }>, chat: { rpc: Rpc; info: MachineInfo; reach: AdminReach }, source: Reached | null,
   connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[],
 ): Promise<LoopOutcome> {
-  const target = await reachMachine(here, info, request.to, connect, budgetMs, opened);
+  const { rpc: here, info, reach } = chat;
+  const target = await reachMachine(here, info, request.to, connect, budgetMs, opened, everyFleet(reach));
   if (target && "error" in target) return { ok: false, lines: [target.error] };
   const side = async (r: Reached | null): Promise<MoveSide> => {
     const rpc = r?.rpc ?? here;
-    return { name: r?.name ?? info.name, rpc, info: r?.info ?? info, snap: await readSnapshot(rpc, r?.name) };
+    return { name: r?.name ?? info.name, rpc, info: r?.info ?? info, snap: withinReach(await readSnapshot(rpc, r?.name), reach) };
   };
   const [from, to] = [await side(source), await side(target)];
+  if (reach.level === "project" && request.kind === "thread.move" && to.snap.projects.length === 0) {
+    return { ok: false, lines: [`${to.name} does not hold ${reach.title ?? "this project"}. Copy the project there first: covey admin project copy ${reach.projectId ?? "<project>"} --to ${to.name}`] };
+  }
   const line = request.kind === "thread.move"
     ? await moveThread(here, from, to, request)
     : await copyProject(from, to, request.project);
@@ -549,7 +560,7 @@ async function across(
 }
 
 /** The fleet a `covey admin extension` verb reaches, made from the same dials as `--on`. */
-function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[]): ExtensionFleet {
+function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[], wide: boolean): ExtensionFleet {
   return {
     here: info.name,
     hereId: info.machineId,
@@ -561,7 +572,7 @@ function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => 
       const out: { name: string; rpc: Rpc; info?: MachineInfo }[] = [];
       const errors: string[] = [];
       for (const n of names) {
-        const r = await reachMachine(here, info, n, connect, budgetMs, opened);
+        const r = await reachMachine(here, info, n, connect, budgetMs, opened, wide);
         if (r === null) errors.push(`${n} is this machine`);
         else if ("error" in r) errors.push(r.error);
         else out.push({ name: r.name, rpc: r.rpc, info: r.info });
@@ -572,9 +583,9 @@ function extensionFleet(here: Rpc, info: MachineInfo, connect: (url: string) => 
 }
 
 /** One verb, on this machine (`there` null) or on the machine `there` names. */
-async function act(request: AdminVerb, here: Rpc, there: Reached | null, parent?: RemoteParent): Promise<LoopOutcome> {
-  const on = there?.rpc ?? here;
-  const snap = await readSnapshot(on, there?.name);
+async function act(request: AdminVerb, chat: { rpc: Rpc; reach: AdminReach }, there: Reached | null, parent?: RemoteParent): Promise<LoopOutcome> {
+  const here = chat.rpc;
+  const snap = withinReach(await readSnapshot(there?.rpc ?? here, there?.name), chat.reach);
   if (request.kind === "projects") return { ok: true, lines: renderProjects(snap) };
   if (request.kind === "machines") return { ok: false, lines: ["covey admin machines takes no --on"] };
   if (request.kind === "thread.move" || request.kind === "project.copy") return { ok: false, lines: [`covey admin ${request.kind.replace(".", " ")} names two machines`] };
@@ -623,6 +634,7 @@ async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command
       project: (id) => snap.projects.find((p) => p.id === id) ?? null,
       thread: (id) => snap.threads.find((t) => t.id === id) ?? null,
       threadsOf: (id) => snap.threads.filter((t) => t.projectId === id).length,
+      hasChat: (id) => snap.projects.some((p) => p.chatOf === id),
     }, there.name);
     await here.call("admin.ask", { summary, command });
   }
@@ -631,7 +643,7 @@ async function sendThere(here: Rpc, there: Reached, snap: AdminSnapshot, command
 }
 
 /** The chat on this machine, as the supervisor of a thread it makes on another one (#306). */
-type RemoteParent = { machineId: string; threadId: string };
+type RemoteParent = { machineId: string; threadId: string; everyFleet?: true };
 
 /** A machine of the fleet, dialled and answering. */
 export interface Reached {
@@ -655,11 +667,12 @@ export interface Unreached {
  * machine asleep on the tailnet would otherwise hang the command until TCP
  * gives up, but a clone that `project create` starts there may take minutes
  * and must not be cut off. A machine of another fleet is left out and not
- * reported, because the reader drew that line on purpose; the same machine
+ * reported, because the reader drew that line on purpose; `every` is the covey
+ * chat's reach, and keeps the machines of every fleet. The same machine
  * under two addresses is kept once.
  */
 export async function reachFleet(
-  here: Rpc, info: MachineInfo, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[],
+  here: Rpc, info: MachineInfo, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[], every = false,
 ): Promise<{ reached: Reached[]; missed: Unreached[] }> {
   const access = (await here.call("machine.access", {})) as { peers?: PeerMachine[]; fleet?: PeerMachine[] };
   const peers = access.peers ?? access.fleet ?? [];
@@ -673,7 +686,7 @@ export async function reachFleet(
   const missed: Unreached[] = [];
   for (const a of answers) {
     if ("why" in a) { missed.push(a); continue; }
-    if (seen.has(a.info.machineId) || fleetKey(fleetOf(a.info.settings?.fleet)) !== fleet) continue;
+    if (seen.has(a.info.machineId) || (!every && fleetKey(fleetOf(a.info.settings?.fleet)) !== fleet)) continue;
     seen.add(a.info.machineId);
     reached.push(a);
   }
@@ -712,17 +725,25 @@ export async function dialPeer(peer: PeerMachine, connect: (url: string) => Prom
  * `null`: there is nothing to dial.
  */
 export async function reachMachine(
-  here: Rpc, info: MachineInfo, name: string, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[],
+  here: Rpc, info: MachineInfo, name: string, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[], every = false,
 ): Promise<Reached | null | { error: string }> {
   const want = name.toLowerCase();
   if (info.name.toLowerCase() === want) return null;
-  const { reached, missed } = await reachFleet(here, info, connect, budgetMs, opened);
-  const hit = reached.find((r) => r.name.toLowerCase() === want || r.saved.toLowerCase() === want);
-  if (hit) return hit;
+  const { reached, missed } = await reachFleet(here, info, connect, budgetMs, opened, every);
+  const hits = reached.filter((r) => [r.name, r.saved, r.info.machineId].some((n) => n.toLowerCase() === want));
+  // Two fleets may each have a machine of this name. The one in the chat's own
+  // fleet is the one the reader means; with none there, covey does not choose.
+  const own = hits.find((r) => fleetKey(fleetOf(r.info.settings?.fleet)) === fleetKey(fleetOf(info.settings?.fleet)));
+  if (own) return own;
   const away = missed.find((m) => m.name.toLowerCase() === want);
+  if (hits.length === 1 && !away) return hits[0]!;
+  if (hits.length > 0) {
+    const which = hits.map((r) => `${r.info.machineId} in the fleet ${fleetOf(r.info.settings?.fleet)}`).join(", ");
+    return { error: `more than one machine is called ${name}: ${which}${away ? ", and one that did not answer" : ""}. Name one by its id. Nothing was changed` };
+  }
   if (away) return { error: `${away.name} did not answer: ${away.why}. Nothing was changed there` };
   const names = [info.name, ...reached.map((r) => r.name)];
-  return { error: `no machine of this fleet is called ${name}. The fleet is ${names.join(", ")}${missed.length ? `, and ${missed.map((m) => m.name).join(", ")} did not answer` : ""}` };
+  return { error: `no machine of ${every ? "any" : "this"} fleet is called ${name}. ${every ? "The machines are" : "The fleet is"} ${names.join(", ")}${missed.length ? `, and ${missed.map((m) => m.name).join(", ")} did not answer` : ""}` };
 }
 
 /** The words after a machine that serves the web client, and after none. */
@@ -737,7 +758,10 @@ export const NO_WEB = "no machine that answered serves the web client, so no add
 export function renderMachines(info: MachineInfo, fleet: { reached: Reached[]; missed: Unreached[] }): string[] {
   const web = (m: MachineInfo) => (m.settings.webEnabled ? SERVES_WEB : "");
   const lines = [`  ${info.name}  (this machine, where the chat runs)${web(info)}`];
-  for (const r of fleet.reached) lines.push(`  ${r.name}${web(r.info)}`);
+  // A machine of another fleet says which one, because the reader keeps them apart.
+  const own = fleetKey(fleetOf(info.settings.fleet));
+  const line = (m: MachineInfo) => (fleetKey(fleetOf(m.settings.fleet)) === own ? "" : `  (fleet ${fleetOf(m.settings.fleet)})`);
+  for (const r of fleet.reached) lines.push(`  ${r.name}${line(r.info)}${web(r.info)}`);
   for (const m of fleet.missed) lines.push(`  ${m.name}  did not answer: ${m.why}`);
   if (![info, ...fleet.reached.map((r) => r.info)].some((m) => m.settings.webEnabled)) lines.push(NO_WEB);
   if (fleet.reached.length === 0 && fleet.missed.length === 0) lines.push("this machine knows of no other machine. The covey TUI tells it the fleet when it connects");

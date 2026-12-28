@@ -336,7 +336,7 @@ test("--fleet lists every project of every machine, and leaves the covey chat's 
   const out = await runThreads({ kind: "list", all: false, fleet: true }, { threadId: "c0ffee00-chat", port: 3790 }, { connect });
   assert.equal(out.ok, true, out.lines.join("\n"));
   const text = out.lines.join("\n");
-  assert.match(text, /every project in fleet covey/);
+  assert.match(text, /every project in every fleet/);
   assert.match(text, /a1a1a1a1  api {4}box  .*fix the login/);
   assert.match(text, /b2b2b2b2  notes  pi {3}.*the shopping list/);
   assert.doesNotMatch(text, /c0ffee00/, "the chat is where the question is asked, not an answer to it");

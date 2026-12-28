@@ -64,7 +64,10 @@ export {
   type DeviceMessage, type DeviceStatus, type DeviceThread, type DownType, type Hello,
   type Selection, type UpType, type Utterance,
 } from "./device.js";
-export { CHAT_CHOOSE, CHAT_OFFLINE, chatAwayError, chatOpenError, chatTarget, describeDestructive, type ChatMachine, type ChatTarget } from "./chat.js";
+export {
+  CHAT_CHOOSE, CHAT_OFFLINE, chatAwayError, chatChoose, chatName, chatOfflineError, chatOpenCall, chatOpenError, chatProjectOf, chatTarget, chatThreadOf,
+  describeDestructive, type ChatMachine, type ChatScope, type ChatTarget,
+} from "./chat.js";
 export { cleanRemote } from "./remote.js";
 export { MAX_CHAT_MOVE_BYTES, MAX_CHAT_MOVE_FILES, moveChat, planChatMove, readChatFiles, type ChatCall, type ChatMoved, type ChatMovePlan, type ChatSide } from "./chatMove.js";
 export { conflictName, planShared, syncShared, type SharedEnd, type SharedResult, type SharedStep } from "./sharedSync.js";

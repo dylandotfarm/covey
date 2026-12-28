@@ -51,6 +51,8 @@ test("an address that answers as another machine, or from another fleet, gets no
   const work = fake({ machineId: "m-dylan", fleet: "work" });
   await assert.rejects(relayAsk(HERE, PEERS, "m-dylan", RELAY, work.connect), /in another fleet/);
   assert.ok(!work.calls.some(([, m]) => m === "ask.relay"));
+  // The covey chat supervises across fleets, so its relay goes.
+  assert.deepEqual(await relayAsk({ ...HERE, everyFleet: true }, PEERS, "m-dylan", RELAY, work.connect), { delivered: true });
 });
 
 test("a machine that is asleep costs one budget and no more", async () => {

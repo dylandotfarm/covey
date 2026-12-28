@@ -43,7 +43,13 @@ a { color: var(--accent); }
 .address.unreachable .url { color: var(--subtle); }
 .address .why { display: block; color: var(--warning); font-size: 12px; }
 .project-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px 16px; color: var(--muted); font-size: 14px; text-transform: uppercase; letter-spacing: .04em; }
-.project-row .chevron { width: 14px; color: var(--subtle); }
+.project-row { cursor: pointer; }
+.project-row .chevron { flex: none; width: 34px; min-height: 34px; margin: -8px -8px -8px -12px; padding: 0; border: 0; background: none; font: inherit; color: var(--subtle); cursor: pointer; }
+.chat-dot { flex: none; display: inline-flex; }
+.chat-dot .dot, .fleet-row .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.fleet-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 16px; }
+.fleet-row .label { color: var(--subtle); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.fleet-row button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 12px; }
 .project-row .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-row .title .homes { color: var(--faint); text-transform: none; letter-spacing: 0; font-size: 12px; }
 /* The fleet the row's machines are in, painted only when there is more than

@@ -63,7 +63,13 @@ prints the same checklist in a terminal.
 
 The covey chat is the thread that the `covey` title row at the top of the sidebar opens. Its
 subject is covey itself: ask it to make a project, to start a thread, or what your threads
-are doing.
+are doing. It reaches every machine of every fleet.
+
+A **project** and a **fleet** each have a chat of their own. Click the row, or press `enter`
+on it. It is the same chat with a smaller scope: a project chat knows and acts on its own
+project, and a fleet chat on the machines and the projects of its fleet. Fold a row with `←`
+and `→` in the sidebar, or with the fold rows of the command palette. Everything starts open
+except the archived projects and the archived threads.
 
 Then press `a` in the sidebar to add a project, and `n` to start a thread in it. A project
 is a clone of a repository, or a **local project**: a directory with no repository, where
@@ -133,7 +139,7 @@ fleet called `covey`; a machine's control panel moves it to another, and the com
 palette makes one ("New fleet") and adds a machine to it by its tailnet address.
 
 The sidebar then grows one more level: a row per fleet, with its own projects, its own
-machines and its own fold. Nothing changes until you make a second fleet.
+machines, its own chat and its own fold. Nothing changes until you make a second fleet.
 
 The line is real. The repositories covey offers for a new project come from the `gh` on a
 machine *in that fleet*, so your work login never lists work repositories into the tree at
@@ -207,7 +213,8 @@ when the daemon is somewhere else. Nothing goes to GitHub and nothing is committ
 | `ctrl+o` | anywhere | detail: chains folded into one `>_` sentence, every call, or every call open |
 | `ctrl+b` | anywhere | background the running tool calls — the turn moves on, they report back |
 | `ctrl+c` ×2 | anywhere | quit |
-| `j/k` `enter` | sidebar | move, open thread / fold project / machine control panel |
+| `j/k` `enter` | sidebar | move, open a thread, the chat of a project or a fleet, or the control panel of a machine |
+| `←` `→` | sidebar | fold and unfold a project, a fleet, a run or a group of threads |
 | `n` | sidebar | new thread, in a worktree of its own in a repository. When the project is on more than one machine, covey asks which machine |
 | `a` | sidebar | add a project: a repository (pick one, give a URL, or make a new one), the branch it works from and the machines that clone it; or a local project, a directory with no repository |
 | `b` | sidebar | change the branch a project's threads start from and its pull requests target |
@@ -219,7 +226,7 @@ when the daemon is somewhere else. Nothing goes to GitHub and nothing is committ
 | `cmd+d` / `d` | anywhere / sidebar | show the last turn's diff; `j/k` scroll, `d` or `esc` close |
 | `ctrl+k` → Revert | anywhere | restore files and conversation to before a chosen turn |
 | `enter` on a machine | sidebar | control panel: update (pull, rebuild, restart), restart, default model, default mode, which fleet it is in, this client's settings |
-| `enter` on a fleet | sidebar | add a machine by its tailnet address, add a project, rename the fleet |
+| `ctrl+k` on a fleet | sidebar | control panel of the fleet: add a machine by its tailnet address, add a project, rename the fleet, fold or unfold it |
 | `ctrl+k` → Settings | anywhere | theme (eight palettes), detail, the bell — this client, not the daemon |
 | `ctrl+k` → Update covey | anywhere | pull, rebuild and relaunch the client itself (and, if you want, restart the local daemon) |
 | `ctrl+k` → Open issue / pull request | in a thread | open the thread's issue or pull request in the browser; a `#N` in the transcript is a hyperlink too — `cmd+click` it |

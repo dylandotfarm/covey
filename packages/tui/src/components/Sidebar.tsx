@@ -230,7 +230,8 @@ export function runIndent(depth: number): number { return depth <= 0 ? 1 : threa
 export function memberIndent(depth: number): number { return runIndent(depth - 1) + 2; }
 
 function isActive(s: AppState, r: SidebarRow) {
-  return (r.kind === "thread" || r.kind === "chat") && !!r.thread && s.selected?.machine === r.machine && s.selected.threadId === r.thread.id;
+  const at = r.kind === "thread" || r.kind === "chat" ? (r.thread ? { machine: r.machine, thread: r.thread } : undefined) : r.chat;
+  return !!at && s.selected?.machine === at.machine && s.selected.threadId === at.thread.id;
 }
 
 /**
@@ -239,12 +240,30 @@ function isActive(s: AppState, r: SidebarRow) {
  * the header reads as it always did until the chat needs the reader.
  */
 function ChatMark({ row, state }: { row: SidebarRow | undefined; state: AppState }) {
-  const t = row?.kind === "chat" ? row.thread : undefined;
-  if (!t) return null;
-  const attention = state.attention.get(`${row!.machine}:${t.id}`);
+  const mark = row?.thread ? quietMark(state, row.machine, row.thread) : null;
+  return mark ? <Text color={mark.color}>{mark.glyph} </Text> : null;
+}
+
+/** The mark of a chat, or null while the chat has nothing to say. */
+function quietMark(state: AppState, machine: string, t: Thread) {
+  const attention = state.attention.get(`${machine}:${t.id}`);
   if (t.status === "idle" && t.pendingApprovals === 0 && !attention) return null;
-  const mark = threadMark(t, attention, state.tick % 2 === 0);
-  return <Text color={mark.color}>{mark.glyph} </Text>;
+  return threadMark(t, attention, state.tick % 2 === 0);
+}
+
+/**
+ * The title of a fleet row or a project row, and after it the mark of its
+ * chat. `room` is what the row leaves for both. The title takes the accent
+ * while its chat is the open conversation, as the covey title does.
+ */
+function HeadTitle({ row, state, active, title, room, color }: { row: SidebarRow; state: AppState; active: boolean; title: string; room: number; color: string }) {
+  const mark = row.chat ? quietMark(state, row.chat.machine, row.chat.thread) : null;
+  return (
+    <>
+      <Text color={active ? T.accent : color} bold> {truncate(title, Math.max(1, room - (mark ? 2 : 0)))}</Text>
+      {mark && <Text color={mark.color}> {mark.glyph}</Text>}
+    </>
+  );
 }
 
 function Row({ row, state, selected, active, width }: { row: SidebarRow; state: AppState; selected: boolean; active: boolean; width: number }) {
@@ -283,7 +302,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       // One section per fleet, so the counts are that fleet's own and not the
       // whole client's: a reader looking at `work` is told how many work
       // machines are away, not how many machines are away somewhere.
-      const open = state.expanded[machinesKey(row.fleet ?? DEFAULT_FLEET)] ?? false;
+      const open = state.expanded[machinesKey(row.fleet ?? DEFAULT_FLEET)] ?? true;
       const keys = fleetMachines(state, row.fleet ?? DEFAULT_FLEET);
       const offline = keys.filter((k) => state.machines.get(k)?.conn === "offline").length;
       const behind = keys.filter((k) => { const x = state.machines.get(k); return x?.conn === "connected" && buildSkew(state.clientBuild, x.info?.build) === "behind"; }).length;
@@ -320,7 +339,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       return (
         <Box paddingLeft={indent} paddingRight={1} height={1} backgroundColor={bg}>
           {agg}
-          <Text color={T.text} bold> {truncate(row.fleet ?? "", Math.max(1, width - indent - 5 - meta.length))}</Text>
+          <HeadTitle row={row} state={state} active={active} title={row.fleet ?? ""} room={width - indent - 5 - meta.length} color={T.text} />
           <Text color={T.faint}>  {meta}</Text>
         </Box>
       );
@@ -401,7 +420,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
               back to, not the work in hand. Not the `T.faint` of an archived
               thread — this title is bold, and bold faint reads as a fault in
               the terminal rather than as a row that is quiet. */}
-          <Text color={row.archived ? T.muted : T.text} bold> {truncate(row.project!.title, Math.max(1, room - base.length))}</Text>
+          <HeadTitle row={row} state={state} active={active} title={row.project!.title} room={room - base.length} color={row.archived ? T.muted : T.text} />
           <Text color={T.subtle}>{base}</Text>
           <Text color={T.subtle}>{pool}</Text>
           <Text color={T.faint}> {num}</Text>
@@ -492,7 +511,7 @@ function Row({ row, state, selected, active, width }: { row: SidebarRow; state: 
       // A run and its members are measured against this indent — see
       // `threadIndent`.
       const indent = threadIndent(row.depth);
-      const open = state.expanded[threadGroupKey(row.machine, t.id)] ?? false;
+      const open = state.expanded[threadGroupKey(row.machine, t.id)] ?? true;
       // The tree gutter: one fixed two-column cell, so every thread title in
       // the sidebar starts in the same column. It holds the caret when the row
       // heads a group, and otherwise the mark of a thread a program started —

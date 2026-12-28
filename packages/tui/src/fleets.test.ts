@@ -66,7 +66,7 @@ function twoFleets(expanded: Record<string, boolean> = {}): AppState {
     machine(PI, "pi", null, [project("p-covey", "covey", COVEY)], [thread("on-pi", "p-covey")]),
     machine(MAC, "mac", null, [project("m-covey", "covey", COVEY)], []),
     machine(BOX, "box", "work", [project("b-covey", "covey", COVEY), project("b-api", "api", "github.com/acme/api")], [thread("on-box", "b-api")]),
-  ], expanded);
+  ], { [MACHINES_KEY]: false, [machinesKey("work")]: false, ...expanded });
 }
 
 // ---- the sidebar -----------------------------------------------------------

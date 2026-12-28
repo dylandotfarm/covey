@@ -1,5 +1,5 @@
 /**
- * `covey admin chat move --to <machine>` (#270): the covey chat moves itself
+ * `covey admin chat move --to <machine>` (#270): a chat of any level moves itself
  * to another machine of its fleet.
  *
  * The reader says "move yourself to box" *inside the chat's turn*, so the chat
@@ -43,7 +43,7 @@ async function sideOf(name: string, rpc: Rpc, info: MachineInfo): Promise<ChatSi
  */
 async function reachTarget(here: Rpc, info: MachineInfo, name: string, connect: (url: string) => Promise<Rpc>, budgetMs: number, opened: Rpc[]): Promise<Reached | { error: string }> {
   const want = name.toLowerCase();
-  if (info.name.toLowerCase() === want) return { error: `the covey chat is already on ${info.name}` };
+  if (info.name.toLowerCase() === want) return { error: `this chat is already on ${info.name}` };
   const access = (await here.call("machine.access", {})) as { peers?: PeerMachine[]; fleet?: PeerMachine[] };
   const peers = (access.peers ?? access.fleet ?? []).filter((p) => p.machineId !== info.machineId);
   const peer = peers.find((p) => p.name.toLowerCase() === want);
@@ -72,7 +72,7 @@ export async function runChatMove(
     // daemon checks before it deletes anything (#270).
     const answer = (await here.call("admin.ask", { ...oneLine(plan.summary), command: { type: "project.delete", projectId: plan.project.id } satisfies Command, grantMove: { to } })) as { token?: string };
     token = answer.token;
-    if (!token) return { ok: false, lines: ["this machine's daemon is older than the move of the covey chat and gave no token. Update it, then ask again"] };
+    if (!token) return { ok: false, lines: ["this machine's daemon is older than the move of a chat and gave no token. Update it, then ask again"] };
     if (plan.busy) return deferred(req.to, plan, env, info.name, token);
   } else {
     // Refused before anything is copied, and before the wait.
@@ -86,10 +86,10 @@ export async function runChatMove(
 
 /** Start the background step, and say what the chat does next. */
 function deferred(to: string, plan: ChatMovePlan, env: AdminEnv, from: string, token: string): LoopOutcome {
-  if (!env.defer) return { ok: false, lines: [`the covey chat is working, and a move waits for the turn to end, which this command cannot do here. Ask again when the chat is idle`] };
+  if (!env.defer) return { ok: false, lines: [`the chat is working, and a move waits for the turn to end, which this command cannot do here. Ask again when the chat is idle`] };
   env.defer(["admin", "chat", "move", "--to", to, "--finish", "--token", token]);
   return { ok: true, lines: [
-    `The reader said yes. The covey chat moves from ${from} to ${to} when this turn ends.`,
+    `The reader said yes. This chat moves from ${from} to ${to} when this turn ends.`,
     `End your turn now with one sentence that says so, and send nothing more: ${from}'s copy of this conversation is deleted once ${to} holds it.`,
     `If the move fails, a message arrives here that says why.`,
   ] };
@@ -124,7 +124,7 @@ async function perform(here: Rpc, info: MachineInfo, target: Reached, env: Admin
   const call = (r: Rpc): ChatCall => ({ call: (m, p) => r.call(m, p) });
   try {
     const moved = await moveChat(call(plain), call(target.rpc), plan, { from: info.name, to: target.name }, () => plain.call("chat.moveToken", { token, to: target.info.machineId, delete: true }));
-    return { ok: true, lines: [`moved the covey chat from ${info.name} to ${target.name}, where it is ${moved.threadId.slice(0, 8)}, with ${moved.files} file${moved.files === 1 ? "" : "s"}`] };
+    return { ok: true, lines: [`moved the chat from ${info.name} to ${target.name}, where it is ${moved.threadId.slice(0, 8)}, with ${moved.files} file${moved.files === 1 ? "" : "s"}`] };
   } catch (e) {
     return await tell(here, plan, to, said(e), env);
   }
@@ -132,7 +132,7 @@ async function perform(here: Rpc, info: MachineInfo, target: Reached, env: Admin
 
 /** A failure of the background step goes to the chat as a message, and out as the result. */
 async function tell(here: Rpc, plan: ChatMovePlan | undefined, to: string, why: string, env?: AdminEnv): Promise<LoopOutcome> {
-  const text = `The move of the covey chat to ${to} did not happen: ${why}`;
+  const text = `The move of this chat to ${to} did not happen: ${why}`;
   const id = plan?.thread.id ?? env?.threadId;
   if (id) {
     try { await here.call("admin.command", { command: { type: "turn.send", threadId: id, turnId: crypto.randomUUID(), text } satisfies Command }); } catch { /* the chat may be gone */ }

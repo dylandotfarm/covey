@@ -203,6 +203,15 @@ test("a session gets the folders of its own project, in its environment and in i
   engine.shutdown?.();
 });
 
+test("the chat about a project shares the folder of that project", () => {
+  const a = machine("a");
+  const project = (id: string, chatOf?: string) => ({ id, title: id, workspaceRoot: a.root, repositoryIdentity: null, kind: "local", localId: id, ...(chatOf ? { chatOf } : {}), defaultModel: null, createdAt: "", updatedAt: "" }) as Parameters<Db["putProject"]>[0];
+  a.db.putProject(project("p1"));
+  a.db.putProject(project("c1", "p1"));
+  const [of, chat] = ["p1", "c1"].map((projectId) => a.shared.folder({ scope: "project", projectId }));
+  assert.deepEqual(chat, of, "with the id of the project, which a sync looks for on the other machines");
+});
+
 test("the note names the sync and keeps secrets out", () => {
   const note = sharedNote([{ scope: "fleet", name: "work", path: "/s/f", files: 0 }]);
   assert.match(note, /`\/s\/f`/);

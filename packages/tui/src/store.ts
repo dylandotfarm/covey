@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import type { RpcMethodName, DecisionPatch, RpcMethods, BuildInfo, PeerMachine, MachineInfo, Project, RepoInfo, Run, RunIssue, RunMember, RunMemberPatch, RunMemberState, RunTask, SecretScope, SecretWrite, Thread, TimelineItem, SavedMachine, ShellEvent, ThreadEvent, ThreadSnapshot, PermissionMode, TurnDiff, ProjectGit, RemoteBranches, MachineUpdate, ClaudeInstall, ClaudeInstallRun, MachineSource, MachineSettings, ThreadCommands, PathEntry, UsageGroupBy, UsageReport, UsageTotals, TerminalEvent, SetupRow, PanelView } from "@covey/protocol";
-import { asLod, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, threadShownStatus, type Lod } from "@covey/protocol";
+import { asLod, chatLevel, DEFAULT_LOD, DEFAULT_PORT, isChatProject, isFinalMemberState, LOD_LABEL, LOD_ORDER, threadIsBusy, threadIsHidden, threadNeedsPerson, threadShownStatus, type Lod } from "@covey/protocol";
 import WebSocket from "ws";
-import { DEFAULT_FLEET, MachineClient, chatOpenError, moveChat, planChatMove, type ChatCall, type ChatMovePlan, type ChatSide, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
+import { DEFAULT_FLEET, MachineClient, chatOpenCall, chatOpenError, chatProjectOf, chatThreadOf, type ChatScope, moveChat, planChatMove, type ChatCall, type ChatMovePlan, type ChatSide, cleanFleet, coveyCommand, liveShellRun, RunSizing, shellCommand, fleetKey, fleetOf, fleetScope, isDefaultFleet, projectPool, sortFleets, threadNews, type ClientOptions, type ConnState } from "@covey/client";
 import { DEFAULT_BRIEF, allocatePorts, allocateResources, memberSlug, placeTasks, rankMachines, renderBrief, withIssueTitles, type PlacementMachine } from "./run.js";
 import { loadConfig, saveConfig, type TuiConfig } from "./config.js";
 import { keepTagged, type TaggedAttachment } from "./attachments.js";
@@ -1511,25 +1511,26 @@ export class Store {
   }
 
   /**
-   * Open the covey chat on one machine (#247): the daemon makes it on the
-   * first call and answers the same thread after, so this is the one route a
-   * key and a click take.
+   * Open a chat on `machine`: the covey chat (#247), or the chat of the fleet
+   * or the project that `scope` names. The daemon makes it on the first call
+   * and answers the same thread after, so this is the one route a key and a
+   * click take. `setup` asks for the first-run chat (#252). Answers false
+   * when it did not open, and else the checklist the daemon read for a new
+   * first-run chat, or true.
    */
-  /**
-   * Open the covey chat on `machine`. `setup` asks for the first-run chat
-   * (#252). Answers false when it did not open, and else the checklist the
-   * daemon read for a new first-run chat, or true.
-   */
-  async openChat(machine: string, o: { setup?: boolean } = {}): Promise<boolean | SetupRow[]> {
+  async openChat(machine: string, o: { setup?: boolean; scope?: ChatScope } = {}): Promise<boolean | SetupRow[]> {
     const client = this.clients.get(machine);
     const name = machineLabel(this.state, machine);
-    if (!client) { this.notify(chatOpenError("not connected", name), "error"); return false; }
+    if (!client) { this.notify(chatOpenError("not connected", name, o.scope), "error"); return false; }
     try {
-      const { threadId, setup } = await client.rpc("chat.open", o.setup ? { setup: true } : {});
+      const at = o.scope ? chatOpenCall(o.scope, machine) : null;
+      const { threadId, setup } = at?.method === "chat.openScoped"
+        ? { ...(await client.rpc("chat.openScoped", at.params)), setup: undefined }
+        : await client.rpc("chat.open", o.setup ? { setup: true } : {});
       await this.select({ machine, threadId });
       this.setFocus("composer");
       return setup ?? true;
-    } catch (e) { this.notify(chatOpenError(e instanceof Error ? e.message : String(e), name), "error"); return false; }
+    } catch (e) { this.notify(chatOpenError(e instanceof Error ? e.message : String(e), name, o.scope), "error"); return false; }
   }
 
   // ---- first run (#252) ------------------------------------------------------
@@ -2598,32 +2599,32 @@ export class Store {
   }
 
   /** Whether the chat on `from` may move to `to`: the plan, or the sentence that refuses it. */
-  planChatMove(from: string, to: string): ChatMovePlan | { error: string } {
+  planChatMove(from: string, to: string, want?: string): ChatMovePlan | { error: string } {
     const a = this.chatSide(from); const b = this.chatSide(to);
     if (!a || !b) return { error: "both machines must be connected" };
-    const plan = planChatMove(a, b);
+    const plan = planChatMove(a, b, want);
     // The terminal can wait no better than the chat's own command can, and a
     // reader who is looking at a running chat can interrupt it: that is theirs to decide.
-    if (!("error" in plan) && plan.busy) return { error: "the covey chat is working. Wait for its turn to end, or interrupt it, and move it then" };
+    if (!("error" in plan) && plan.busy) return { error: "the chat is working. Wait for its turn to end, or interrupt it, and move it then" };
     return plan;
   }
 
   /**
-   * Move the covey chat (#270). The reader has already said yes to the plan's
+   * Move a chat (#270): the one that holds the thread `want`, else the covey chat. The reader has already said yes to the plan's
    * summary. The chat's connection and the target's carry the move; the old
    * copy is deleted last, so a failure leaves the chat where it was.
    */
-  async moveChat(from: string, to: string) {
+  async moveChat(from: string, to: string, want?: string) {
     const src = this.clients.get(from); const dst = this.clients.get(to);
-    const plan = this.planChatMove(from, to);
+    const plan = this.planChatMove(from, to, want);
     if ("error" in plan) { this.notify(plan.error, "error"); return; }
     const names = { from: this.chatSide(from)!.name, to: this.chatSide(to)!.name };
     if (!src || !dst) { this.notify("both machines must be connected", "error"); return; }
     const call = (c: MachineClient): ChatCall => ({ call: (m, p, t) => c.rpc(m as RpcMethodName, p as never, t) as Promise<unknown> });
     try {
-      this.notify(`moving the covey chat to ${names.to}…`);
+      this.notify(`moving the chat to ${names.to}…`);
       const moved = await moveChat(call(src), call(dst), plan, names);
-      this.notify(`the covey chat is on ${names.to}`, "success");
+      this.notify(`the chat is on ${names.to}`, "success");
       await this.select({ machine: to, threadId: moved.threadId });
     } catch (e) { this.notify(`move failed: ${e instanceof Error ? e.message : String(e)}`, "error"); }
   }
@@ -3519,6 +3520,12 @@ export interface SidebarRow {
   /** Set on a project row: something in it is working, or waits on a person. */
   busy?: boolean;
   waiting?: boolean;
+  /**
+   * Set on a fleet row and on a project row once a connected machine holds its
+   * chat. Not `thread`: the cursor on these rows shows the summary, and only
+   * enter or a click opens the chat.
+   */
+  chat?: { machine: string; thread: Thread };
   /** Set on a run row and on every member row inside it. */
   run?: Run;
   member?: RunMember;
@@ -3540,28 +3547,55 @@ export const CHAT_ROW_KEY = "chat";
  * other; it is painted in the header and not in the list, so it never scrolls
  * away.
  *
- * The chat is the fleet's, and the fleet is the one this client's own machine
- * is in. `machine` and `thread` are set once a machine of that fleet holds the
+ * The chat reaches every fleet. When two fleets each hold one, the row opens
+ * the one in the fleet of this client's own machine. `machine` and `thread` are set once a machine of that fleet holds the
  * chat, so the row can preview it and paint its status as a thread row does;
  * before that, enter asks a machine to make it.
  */
 export function chatRow(s: AppState): SidebarRow {
   const fleet = s.order[0] ? machineFleet(s, s.order[0]) : DEFAULT_FLEET;
-  for (const key of s.order) {
+  const near = (key: string) => (fleetKey(machineFleet(s, key)) === fleetKey(fleet) ? 0 : 1);
+  for (const key of [...s.order].sort((a, b) => near(a) - near(b))) {
     const m = s.machines.get(key);
-    if (!m || m.conn !== "connected" || fleetKey(machineFleet(s, key)) !== fleetKey(fleet)) continue;
-    const p = [...m.projects.values()].find(isChatProject);
-    if (!p) continue;
-    const live = [...m.threads.values()].filter((t) => t.projectId === p.id && !t.archivedAt && !t.movedTo);
-    const thread = live.sort((a, b) => (b.lastMessageAt ?? b.createdAt).localeCompare(a.lastMessageAt ?? a.createdAt))[0];
+    if (!m || m.conn !== "connected") continue;
+    const p = chatProjectOf(m.projects.values(), { level: "covey", fleet }, key);
+    const thread = p ? chatThreadOf(m.threads.values(), p.id) : null;
     if (thread) return { key: CHAT_ROW_KEY, kind: "chat", machine: key, thread, fleet, depth: 0 };
   }
   return { key: CHAT_ROW_KEY, kind: "chat", machine: "", fleet, depth: 0 };
 }
 
-/** The machines of a fleet, as `chatTarget` in `@covey/client` reads them. */
-export function chatMachines(s: AppState, fleet: string) {
-  return fleetMachines(s, fleet).map((key) => {
+/** What the chat of a row is about, or null for a row that has no chat. */
+export function rowChatScope(row: SidebarRow): ChatScope | null {
+  const fleet = row.fleet ?? DEFAULT_FLEET;
+  if (row.kind === "chat") return { level: "covey", fleet };
+  if (row.kind === "fleet") return { level: "fleet", fleet };
+  if (row.kind !== "project" || row.archived || !row.pool) return null;
+  return { level: "project", fleet, title: row.project!.title, members: row.pool.map((x) => ({ key: x.machine, projectId: x.projectId })) };
+}
+
+/**
+ * The live thread of every fleet chat and project chat, by machine and by the
+ * project it is about. One pass for the whole sidebar, because a rebuild
+ * runs on every frame a daemon sends.
+ */
+export function scopedChats(s: AppState): (machine: string, projectId?: string) => { machine: string; thread: Thread } | undefined {
+  const found = new Map<string, { machine: string; thread: Thread }>();
+  for (const [key, m] of s.machines) {
+    if (m.conn !== "connected") continue;
+    for (const p of m.projects.values()) {
+      const level = chatLevel(p);
+      if (level !== "fleet" && level !== "project") continue;
+      const thread = chatThreadOf(m.threads.values(), p.id);
+      if (thread) found.set(`${key}\n${p.chatOf ?? ""}`, { machine: key, thread });
+    }
+  }
+  return (machine, projectId) => found.get(`${machine}\n${projectId ?? ""}`);
+}
+
+/** The machines, as `chatTarget` in `@covey/client` reads them: every one, or those of `fleet`. */
+export function chatMachines(s: AppState, fleet?: string) {
+  return (fleet === undefined ? s.order : fleetMachines(s, fleet)).map((key) => {
     const m = s.machines.get(key)!;
     return { key, connected: m.conn === "connected", fleet: machineFleet(s, key), projects: m.projects.values() };
   });
@@ -3590,8 +3624,8 @@ export const PROJECTS_ARCHIVE_KEY = "projects:archived";
 export function runKey(machine: string, runId: string): string { return `${machine}:run:${runId}`; }
 
 /**
- * `expanded` key for the threads one thread started. Furled unless opened,
- * which is the point of #69: fifteen dispatched threads become one row.
+ * `expanded` key for the threads one thread started. Open unless furled, like
+ * every fold but the archives; furled, fifteen dispatched threads are one row.
  *
  * It is the same mechanism a project and an archive folder use, so a group the
  * user furled is still furled after a restart (`TuiConfig.prefs.expanded`).
@@ -3721,6 +3755,17 @@ function threadOnMachineId(s: AppState, machineId: string, threadId: string): Th
   return null;
 }
 
+/** The chat a fleet row or a project row opens: the first one held, in the order of its machines. */
+function headChat(held: ({ machine: string; thread: Thread } | undefined)[]): Pick<SidebarRow, "chat"> {
+  const chat = held.find((x) => x !== undefined);
+  return chat ? { chat } : {};
+}
+
+/** What a project's chat adds to the dot of its row. The chat is no thread of the project, so the count leaves it out. */
+function chatState(t?: Thread): { busy: boolean; waiting: boolean } {
+  return { busy: !!t && threadIsBusy(t), waiting: !!t && threadShownStatus(t) === "waiting" };
+}
+
 export function sidebarRows(s: AppState): SidebarRow[] {
   const rows: SidebarRow[] = [];
   // The threads a run already speaks for, as `<machine key>:<thread id>`.
@@ -3786,6 +3831,7 @@ export function sidebarRows(s: AppState): SidebarRow[] {
   // so.
   const all = fleetsOf(s).filter((f) => fleetMachines(s, f).length > 0);
   const fleets = all.length ? all : [DEFAULT_FLEET];
+  const chatAt = scopedChats(s);
   // One fleet is the shape covey has always had, and it keeps it: no fleet
   // row, and every row at the depth it was at. A reader who never makes a
   // second fleet never pays a column of indent for the word.
@@ -3815,7 +3861,7 @@ export function sidebarRows(s: AppState): SidebarRow[] {
           fwaiting ||= threadShownStatus(t) === "waiting";
         }
       }
-      rows.push({ key: `f:${fleetKey(fleet)}`, kind: "fleet", machine: "", fleet, busy: fbusy, waiting: fwaiting, count: live.length, machineCount: keys.length, depth: 0 });
+      rows.push({ key: `f:${fleetKey(fleet)}`, kind: "fleet", machine: "", fleet, busy: fbusy, waiting: fwaiting, count: live.length, machineCount: keys.length, depth: 0, ...headChat(keys.map((k) => chatAt(k))) });
       if (!(s.expanded[fleetRowKey(fleet)] ?? true)) continue;
     }
     const inFleet = new Set(keys);
@@ -3836,14 +3882,14 @@ export function sidebarRows(s: AppState): SidebarRow[] {
     const pushProject = (g: ProjectGroup, depth: number, inArchive: boolean) => {
       const first = g.members[0]!;
       const pooled = poolMachines(g.members) > 1;
-      rows.push({ key: `p:${g.key}`, kind: "project", machine: first.machine, projectId: first.projectId, project: first.project, pool: g.members, groupKey: g.key, fleet, depth, ...(inArchive ? { archived: true } : {}) });
+      rows.push({ key: `p:${g.key}`, kind: "project", machine: first.machine, projectId: first.projectId, project: first.project, pool: g.members, groupKey: g.key, fleet, depth, ...(inArchive ? { archived: true } : {}), ...headChat(g.members.map((x) => chatAt(x.machine, x.projectId))) });
       // Every machine's threads of this repository, in one list by recency. A
       // thread's row keeps the machine it lives on; the tag says which when the
       // pool has more than one. The row's dot and count are summed here, once
       // per rebuild, over the same walk that finds the threads.
       const tagOf = (machine: string) => pooled ? machineLabel(s, machine) : undefined;
       const owned: { machine: string; projectId: string; t: Thread }[] = [];
-      let busy = false, waiting = false, count = 0;
+      let { busy, waiting } = chatState(rows[rows.length - 1]!.chat?.thread), count = 0;
       for (const x of g.members) {
         const m = s.machines.get(x.machine)!;
         const runs = (runsOf.get(`${x.machine}:${x.projectId}`) ?? []).map((r) => r.run);
@@ -3957,7 +4003,7 @@ export function sidebarRows(s: AppState): SidebarRow[] {
         const mine = ownRuns.get(t.id) ?? [];
         const children = kids.get(t.id) ?? [];
         const held = mine.length + children.length;
-        const open = held > 0 && (s.expanded[threadGroupKey(at.machine, t.id)] ?? false);
+        const open = held > 0 && (s.expanded[threadGroupKey(at.machine, t.id)] ?? true);
         // Furled hides the children that are working. It never hides one that
         // has failed, is blocked on a person, or is holding something that is
         // — see `wantsPerson` and `runNeedsPerson`.
@@ -4020,12 +4066,9 @@ export function sidebarRows(s: AppState): SidebarRow[] {
       rows.push({ key: `ap:${fleetKey(fleet)}`, kind: "archivedProjects", machine: "", fleet, busy: abusy, waiting: awaiting, count: away.length, depth: base });
       if (s.expanded[projectsArchiveKey(fleet)] ?? false) for (const g of away) pushProject(g, base + 1, true);
     }
-    // The machines of this fleet, below its work. A machine row still opens
-    // the control panel, and an offline one still says what to press; the
-    // section is furled by default because the machines are where the work
-    // runs, not what it is.
+    // The machines of this fleet, below its work.
     rows.push({ key: `machines:${fleetKey(fleet)}`, kind: "machines", machine: "", fleet, count: keys.length, depth: base });
-    if (s.expanded[machinesKey(fleet)] ?? false) {
+    if (s.expanded[machinesKey(fleet)] ?? true) {
       for (const key of keys) rows.push({ key: `m:${key}`, kind: "machine", machine: key, fleet, depth: base + 1 });
     }
   }

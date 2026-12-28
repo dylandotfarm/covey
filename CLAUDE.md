@@ -704,7 +704,7 @@
   a local project the daemon makes on `chat.open`, whose `localId` is `COVEY_CHAT_LOCAL_ID`
   (`.covey`) — a leading dot `localProjectId` strips, so no name a reader types can make it —
   and `isChatProject` is the one test. No client paints that project as a row. There is one
-  chat per fleet, and `chatTarget` in `@covey/client` says which machine to ask: the one that
+  covey chat for all the fleets, and `chatTarget` in `@covey/client` says which machine to ask: the one that
   holds it, else the only one, else the reader picks, because the chat's files and its tier
   stay where it starts. Three rules. **The admin tier is a key the daemon makes at start**
   and gives to the chat's session alone (`COVEY_ADMIN_KEY`, `chat.ts`); `covey admin` hands it
@@ -718,8 +718,8 @@
   is not one socket call from being skipped. **The tier is a gate on covey's verbs and not a
   sandbox**: an agent is the reader's own user on the reader's own machine. `admin.command`
   takes the ordinary commands in `ADMIN_COMMANDS` and nothing else, and acts on the chat's
-  own machine. **`covey admin --on <machine>` acts on another machine of the chat's fleet**,
-  because the chat is one per fleet and its admin work must not stop at the box it runs on.
+  own machine. **`covey admin --on <machine>` acts on another machine the chat reaches**,
+  because its admin work must not stop at the box it runs on.
   No daemon dials a daemon for it: the CLI asks its own daemon `admin.check` first, then
   `machine.access`, and dials that machine with the fleet's token, as `covey threads` does —
   so the other machine sees an ordinary client, which may already send every command there,
@@ -791,6 +791,28 @@
   Change
   `packages/cli/src/admin.ts`, `COVEY_CHAT_PREAMBLE` and the skill's *The covey chat* section
   together.
+- **There are three levels of chat**: the covey chat, a **fleet chat** (the fleet row) and a
+  **project chat** (the project row). Each is the covey chat with a smaller scope, so never
+  write a second copy of anything the bullet above names. The identity is the `localId` of
+  the hidden project (`.covey`, `.covey-fleet`, `.covey-project-<id>` with `Project.chatOf`);
+  `chatLevel` reads it and `isChatProject` is true for all three. `chat.openScoped` makes
+  the two new ones and `chat.importScoped` moves them. Six rules. **The admin key is one per
+  chat** (`chatKey`, an HMAC over the hidden project's id), because one key for the machine
+  would let a project chat act as the covey chat; `server.ts` holds the chat's *project* for a
+  connection and never a boolean. **The daemon holds the project line** (`projectReachError`,
+  read in `Engine.adminCommand` before any prompt; `isWide` gates the token and the extensions),
+  and **the CLI holds the fleet line** (`adminReach.ts`), because a daemon knows its own machine
+  only. **The covey chat reaches every fleet**, and `remoteParent.everyFleet` is what lets the
+  relay of its threads cross the line, and nothing else does. The page and the TUI choose the
+  chat with `chatTarget(machines, scope)`: a project chat is asked only of the machines of
+  its pool, by the project id each one holds. A project chat goes with its project
+  (`deleteProject`). A command added to `ADMIN_COMMANDS` needs its answer in
+  `projectReachError`, which refuses what it does not know. **A click or enter on a project or
+  a fleet opens its chat and never folds it**; the arrow keys and the palette rows
+  (`foldOptions`) fold, and on the page and the phone the caret does. The fleet's control
+  panel is the palette with the cursor on the fleet. **Everything is open by default except
+  the archives.** Change the three preamble heads in `plugin.ts`, `adminReach.ts` and the
+  skill's *The covey chat* section together.
 - **A prompt is never the first the reader hears of a thing** (#331). People read the last
   sentence or two of what an agent writes, which is why covey folds agent turns, so a
   question for the reader goes in the conversation, as the last sentence of the agent's

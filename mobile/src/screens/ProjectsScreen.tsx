@@ -13,6 +13,7 @@
 import { View } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { S } from "../ui";
+import { FleetChatRow } from "../components/ChatTitle";
 import { ProjectList } from "../components/ProjectList";
 import { TopLines } from "../components/TopLines";
 import type { Routes } from "../nav";
@@ -23,7 +24,7 @@ export function ProjectsScreen({ route }: Props) {
   return (
     <View style={S.screen}>
       <TopLines />
-      <ProjectList fleet={route.params.fleet} />
+      <ProjectList fleet={route.params.fleet} header={<FleetChatRow fleet={route.params.fleet} />} />
     </View>
   );
 }

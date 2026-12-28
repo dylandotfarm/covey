@@ -71,7 +71,7 @@ export function newFleet(app: AppCtx, then: (fleet: string) => void) {
 }
 
 /**
- * A fleet's own panel, on enter on its row: what a fleet is for is the
+ * A fleet's own panel, from the command palette: what a fleet is for is the
  * machines in it and the work on them, so the panel adds one of each. A
  * fleet is not a thing covey stores — it is the name its machines answer
  * with — so there is nothing here to delete: move the last machine out and

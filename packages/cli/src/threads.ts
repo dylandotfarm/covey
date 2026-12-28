@@ -37,7 +37,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fleetKey, fleetOf, projectPool } from "@covey/client";
 import {
-  PROTOCOL_VERSION, isChatProject, threadIsBusy, threadIsHidden,
+  PROTOCOL_VERSION, chatLevel, isChatProject, threadIsBusy, threadIsHidden,
   type MachineInfo, type PathEntry, type PeerMachine, type Project, type Thread, type TimelineItem,
 } from "@covey/protocol";
 import { LOOP_CLIENT, openRpc, type Rpc } from "./loop.js";
@@ -84,7 +84,7 @@ export const THREADS_USAGE = `  covey threads [--all]      the other threads of 
                              bytes to F, which is the way to fetch a picture or an archive
   covey threads --fleet [--all]
                              every thread of every project, on every machine of the fleet, and
-                             not this project's alone. read, files and get take --fleet too
+                             not this project's alone. In the covey chat, of every fleet. read, files and get take --fleet too
 
 An id is as much of it as names one thread, the way a short commit does. These
 read and never write: covey sends nothing to another thread and changes nothing
@@ -201,14 +201,19 @@ export async function runThreads(
     const snap = (await here.call("shell.snapshot", {})) as { projects: Project[]; threads: Thread[] };
     const mine = snap.threads.find((t) => t.id === threadId);
     if (!mine) return { ok: false, lines: [`${threadId} is not a thread on this machine; pass --thread with an id this daemon holds`] };
-    const project = snap.projects.find((p) => p.id === mine.projectId);
+    // A project chat asks about the project it is about, and not about the
+    // hidden project it stands in.
+    const home = snap.projects.find((p) => p.id === mine.projectId);
+    const project = home?.chatOf ? snap.projects.find((p) => p.id === home.chatOf) : home;
     if (!project) return { ok: false, lines: ["this thread's project is not on this machine"] };
 
     const fleet = fleetOf(info.settings?.fleet);
-    const { found, misses, alone } = await gatherFleet(here, info, snap, project, { fleet, threadId, everyProject: !!request.fleet }, connect, budgetMs);
+    // The covey chat reaches every fleet, and `--fleet` there reads them all.
+    const all = !!request.fleet && chatLevel(home) === "covey";
+    const { found, misses, alone } = await gatherFleet(here, info, snap, project, { fleet: all ? null : fleet, threadId, everyProject: !!request.fleet }, connect, budgetMs);
 
     if (request.kind === "list") {
-      return { ok: true, lines: request.fleet ? renderFleetList(fleet, found, misses, request.all, alone) : renderList(project, fleet, found, misses, request.all, alone) };
+      return { ok: true, lines: request.fleet ? renderFleetList(all ? null : fleet, found, misses, request.all, alone) : renderList(project, fleet, found, misses, request.all, alone) };
     }
 
     // Every other spelling names one thread. The id is resolved against what
@@ -252,7 +257,7 @@ async function gatherFleet(
   info: MachineInfo,
   snap: { projects: Project[]; threads: Thread[] },
   project: Project,
-  o: { fleet: string; threadId: string; everyProject: boolean },
+  o: { fleet: string | null; threadId: string; everyProject: boolean },
   connect: (url: string) => Promise<Rpc>,
   budgetMs: number,
 ): Promise<{ found: FleetThread[]; misses: FleetMiss[]; alone: boolean }> {
@@ -331,7 +336,8 @@ export function olderDaemon(message: string, machine: string): string {
 async function askPeer(
   peer: PeerMachine,
   wanted: (p: Project) => boolean,
-  fleet: string,
+  /** The fleet to keep to, or null for every fleet. */
+  fleet: string | null,
   connect: (url: string) => Promise<Rpc>,
   budgetMs: number,
 ): Promise<{ machineId: string; threads: FleetThread[] } | FleetMiss> {
@@ -340,7 +346,7 @@ async function askPeer(
       // The machine owns its fleet, so this is the only place the answer can
       // come from. A machine on the other side of the line is not a failure
       // and is not reported as one: the reader drew that line on purpose.
-      if (fleetKey(fleetOf(info.settings?.fleet)) !== fleetKey(fleet)) return { machineId: info.machineId, threads: [] };
+      if (fleet !== null && fleetKey(fleetOf(info.settings?.fleet)) !== fleetKey(fleet)) return { machineId: info.machineId, threads: [] };
       const snap = (await rpc.call("shell.snapshot", {})) as { projects: Project[]; threads: Thread[] };
       const threads: FleetThread[] = [];
       for (const p of snap.projects) {
@@ -481,11 +487,11 @@ export function renderList(project: Project, fleet: string, threads: FleetThread
  * The list across every project of the fleet (`--fleet`), as the covey chat
  * reads it: the same columns as `renderList`, with the project in front.
  */
-export function renderFleetList(fleet: string, threads: FleetThread[], misses: FleetMiss[], all: boolean, alone = false): string[] {
+export function renderFleetList(fleet: string | null, threads: FleetThread[], misses: FleetMiss[], all: boolean, alone = false): string[] {
   const shown = threads
     .filter((t) => all || (!t.thread.archivedAt && !threadIsHidden(t.thread)))
     .sort((a, b) => a.project.localeCompare(b.project) || (b.thread.lastMessageAt ?? "").localeCompare(a.thread.lastMessageAt ?? ""));
-  const head = `every project in fleet ${fleet}`;
+  const head = fleet === null ? "every project in every fleet" : `every project in fleet ${fleet}`;
   if (shown.length === 0) {
     return [head, all ? "no threads at all" : "no live threads. --all adds the archived ones and covey's own automated reviewers", ...missLines(misses), ...aloneLines(alone)];
   }

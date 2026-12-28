@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
-import { PROTOCOL_VERSION, isChatProject, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery, type AskRelay, type SharedRef, type SharedScope } from "@covey/protocol";
+import { PROTOCOL_VERSION, isChatProject, chatLevel, type Project, type Command, type RpcRequest, type RpcResponse, type PushMessage, type WireFromDaemon, type PullRequestAttachment, type ClaudeInstall, type ExtensionBundle, type ExtensionOwner, type ThreadExport, type EventsQuery, type AskRelay, type SharedRef, type SharedScope } from "@covey/protocol";
 import { SharedFilesError } from "./sharedFiles.js";
 import { Engine, EngineError } from "./engine.js";
 import { transcribe, TranscribeError } from "./transcribe.js";
@@ -273,7 +273,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
    */
   let callerThread = "";
   /** The admin tier (#247): the daemon's own key, shown at `hello` from this machine — so, unlike `callerThread`, not the client's word. */
-  let admin = false;
+  let admin: Project | null = null;
   /** Ends what this connection waits on — a delete the reader has not answered — when it goes. */
   const closed = new AbortController();
 
@@ -294,7 +294,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         if (p.protocolVersion !== PROTOCOL_VERSION) throw new EngineError("protocol", `daemon speaks v${PROTOCOL_VERSION}, client v${p.protocolVersion}`);
         clientName = typeof p.client === "string" ? p.client : "";
         callerThread = typeof p.threadId === "string" ? p.threadId : "";
-        admin = loopback && engine.isAdminKey(p.adminKey);
+        admin = loopback ? engine.adminChat(p.adminKey) : null;
         return engine.machine;
       case "ping":
         // Nothing to report: the answer arriving is the whole of it (#217).
@@ -395,9 +395,9 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         return engine.readThreadFile(p.threadId, String(p.path ?? ""), p.maxBytes === undefined ? undefined : Number(p.maxBytes));
       case "project.git":
         return engine.projectGit(p.projectId);
-      case "chat.open": case "chat.moveToken": case "admin.check": case "admin.command": case "admin.ask":
+      case "chat.open": case "chat.openScoped": case "chat.importScoped": case "chat.moveToken": case "admin.check": case "admin.command": case "admin.ask":
         return chatRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
-      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "extension.disable": case "extension.enable": case "forge.test": case "events.list": case "rule.test": case "panel.list": case "decision.ask": return extensionRpc(engine, req.method, p, { admin, callerThread, signal: closed.signal });
+      case "extension.list": case "extension.save": case "extension.approve": case "extension.remove": case "extension.export": case "extension.put": case "extension.setOwner": case "extension.disable": case "extension.enable": case "forge.test": case "events.list": case "rule.test": case "panel.list": case "decision.ask": return extensionRpc(engine, req.method, p, { admin: isWide(admin), callerThread, signal: closed.signal });
       case "secrets.list": return { secrets: engine.secretsList({ threadId: p.threadId, projectId: p.projectId, machine: p.machine === true }) };
       case "transcribe": return transcribeRpc(p);
       case "action.run": return actionRpc(engine, p, callerThread);
@@ -427,7 +427,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
         // Every connection here passed `authenticate`, so it may hold the
         // token: a tailnet peer is the owner, and the others already have it.
         return { token: o.token!.current, addresses: webAddresses({ port: o.config.port, bind: o.config.bind, tailnetName: tailnet?.dnsName, tailnetIps: tailnet?.ips }), peers: readPeers() };
-      case "machine.rotateToken": return rotateToken(o, { loopback, admin, callerThread, signal: closed.signal });
+      case "machine.rotateToken": return rotateToken(o, { loopback, admin: isWide(admin), callerThread, signal: closed.signal });
       case "ask.relay": return relayRpc(engine, p, callerThread);
       case "machine.update": return o.updater.start({ restart: p.restart });
       case "machine.buildApp": return o.builder.start();
@@ -593,18 +593,26 @@ function importRpc(engine: Engine, p: { export: ThreadExport; projectId?: string
   return isChatProject(p.export?.project) ? engine.importChat(p.export) : engine.importThread(p.export, { projectId: p.projectId, url: p.url });
 }
 
-async function chatRpc(engine: Engine, method: "chat.open" | "chat.moveToken" | "admin.check" | "admin.command" | "admin.ask", p: { token?: unknown; to?: unknown; delete?: unknown; command?: unknown; setup?: unknown; summary?: unknown; grantMove?: unknown; details?: unknown }, c: { admin: boolean; callerThread: string; signal: AbortSignal }) {
+async function chatRpc(engine: Engine, method: "chat.open" | "chat.openScoped" | "chat.importScoped" | "chat.moveToken" | "admin.check" | "admin.command" | "admin.ask", p: { token?: unknown; to?: unknown; delete?: unknown; command?: unknown; setup?: unknown; summary?: unknown; grantMove?: unknown; details?: unknown; projectId?: unknown; export?: unknown }, c: { admin: Project | null; callerThread: string; signal: AbortSignal }) {
   if (method === "chat.open") return engine.openChat({ setup: p.setup === true });
+  const about = typeof p.projectId === "string" ? p.projectId : undefined;
+  if (method === "chat.openScoped") return engine.openScopedChat(about);
+  if (method === "chat.importScoped") return engine.importChat(p.export as ThreadExport, about);
   // The token is the whole gate: the background step of a move holds no admin tier (#270).
   if (method === "chat.moveToken") return engine.moveToken({ token: String(p.token ?? ""), to: String(p.to ?? ""), delete: p.delete === true });
   if (!c.admin) throw new EngineError("forbidden", adminRefusal(c.callerThread));
-  if (method === "admin.check") return { ok: true };
+  if (method === "admin.check") return { ok: true, ...engine.adminReach(c.admin) };
   if (method === "admin.ask") {
     const grant = p.grantMove as { to?: unknown } | undefined;
     const token = await engine.adminAsk(c.callerThread, String(p.summary ?? ""), p.command, c.signal, typeof grant?.to === "string" ? { to: grant.to } : undefined, typeof p.details === "string" ? p.details : undefined);
     return { ok: true, ...(token ? { token } : {}) };
   }
-  return { seq: await engine.adminCommand(p.command as Command, c.callerThread, c.signal) };
+  return { seq: await engine.adminCommand(p.command as Command, c.callerThread, c.signal, c.admin) };
+}
+
+/** True for the covey chat and a fleet chat: the acts on a whole machine, such as an extension or its token, are not a project chat's. */
+function isWide(chat: Project | null): boolean {
+  return chat !== null && chatLevel(chat) !== "project";
 }
 
 /**

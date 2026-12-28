@@ -8,7 +8,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Command, Project, Thread } from "@covey/protocol";
+import type { AdminReach, Command, Project, Thread } from "@covey/protocol";
 import { cleanRemote } from "@covey/client";
 import { NO_WEB, SERVES_WEB, adminCommands, findProject, parseAdminArgs, renderProjects, runAdmin, type AdminRequest, type AdminSnapshot, type AdminVerb } from "./admin.js";
 import type { Rpc } from "./loop.js";
@@ -126,7 +126,7 @@ test("the key and the thread go to the daemon at hello, and its refusal comes ba
  * A fleet of fakes: this machine (`here`, the chat's) and the peers it knows of.
  * Each records what it was asked, so a test reads which machine did what.
  */
-function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean; web?: boolean }[], o: { deny?: boolean; record?: boolean } = {}) {
+function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null; machineId?: string; snap?: AdminSnapshot; asleep?: boolean; web?: boolean }[], o: { deny?: boolean; record?: boolean; reach?: AdminReach } = {}) {
   // The real daemon puts its whole MachineInfo record in the snapshot (#292).
   const snapOf = (name: string, snap: AdminSnapshot) => (o.record ? { ...snap, machine: { name, machineId: `m-${name}` } } : snap);
   const calls: [string, string, unknown][] = [];
@@ -138,6 +138,7 @@ function fakeFleet(peers: { name: string; calls?: string; fleet?: string | null;
     if (m === "hello") return { name: "desk", machineId: "m-desk", settings: { fleet: null } };
     if (m === "machine.access") return { peers: peers.map((p) => ({ name: p.name, url: `ws://${p.name}:3790`, token: "tok", ...(p.machineId ? { machineId: p.machineId } : {}) })) };
     if (m === "shell.snapshot") return snapOf("desk", SNAP);
+    if (m === "admin.check" && o.reach) return { ok: true, ...o.reach };
     if (m === "admin.ask" && o.deny) throw new Error("the reader said no");
     return { ok: true };
   });
@@ -410,4 +411,67 @@ test("--on thread create says when the chat supervises the new thread (#306)", a
   const out = await runAdmin({ kind: "thread.create", project: "notes", on: "box" }, CHAT_ENV, connect);
   assert.equal(out.ok, true, out.lines.join("\n"));
   assert.match(out.lines[1]!, /^you supervise it: its questions and approvals come to this conversation/);
+});
+
+test("the covey chat reaches a machine of any fleet, and supervises what it makes there", async () => {
+  const f = fakeFleet([{ name: "box" }, { name: "laptop", fleet: "work" }], { reach: { level: "covey" } });
+  const list = await runAdmin({ kind: "machines" }, CHAT_ENV, f.connect, 50);
+  assert.deepEqual(list.lines.slice(0, 3), ["  desk  (this machine, where the chat runs)", "  box", "  laptop  (fleet work)"]);
+  const made = await runAdmin(request("admin thread create notes --on laptop") as AdminVerb, CHAT_ENV, f.connect, 50);
+  assert.equal(made.ok, true, made.lines.join("\n"));
+  const sent = f.calls.find(([who, m]) => who === "laptop" && m === "command")![2] as { origin: { remoteParent: unknown } };
+  assert.deepEqual(sent.origin.remoteParent, { machineId: "m-desk", threadId: "c", everyFleet: true });
+  // A fleet chat keeps to its fleet.
+  const fleet = fakeFleet([{ name: "box" }, { name: "laptop", fleet: "work" }], { reach: { level: "fleet" } });
+  const no = await runAdmin({ kind: "projects", on: "laptop" }, CHAT_ENV, fleet.connect, 50);
+  assert.match(no.lines[0]!, /no machine of this fleet is called laptop/);
+});
+
+test("a project chat sees its own project alone, here and on another machine, and is refused the rest by name", async () => {
+  const reach: AdminReach = { level: "project", projectId: "9f1e2d3c-notes", title: "Notes", pool: "local:notes" };
+  const f = fakeFleet([{ name: "box" }, { name: "pi", snap: { projects: [SNAP.projects[2]!], threads: [] } }], { reach });
+  const run = async (line: string) => runAdmin(request(line, { env: { V: "x" } }) as AdminVerb, CHAT_ENV, f.connect, 50);
+  for (const line of ["admin projects", "admin --on box projects"]) {
+    const out = await run(line);
+    assert.equal(out.lines.length, 1, line);
+    assert.match(out.lines[0]!, /Notes/);
+  }
+  assert.equal((await run("admin thread archive 4f21 --on box")).ok, true);
+  assert.match((await run("admin project archive api --on box")).lines[0]!, /no project on box is called api/);
+  assert.match((await run("admin thread move 4f21 --to pi")).lines[0]!, /pi does not hold Notes. Copy the project there first/);
+  for (const line of ["admin project create --local x --on box", "admin project delete notes --on box", "admin model opus --machine --on box", "admin secret set PIN --machine --from-env V", "admin decisions off", "admin token rotate", "admin extension list"]) {
+    const before = f.calls.length;
+    const out = await run(line);
+    assert.equal(out.ok, false, line);
+    assert.match(out.lines[0]!, /this is the chat of the project Notes/, line);
+    assert.ok(f.calls.slice(before).every(([who, m]) => who === "here" && (m === "hello" || m === "admin.check")), `${line} sent nothing`);
+  }
+});
+
+test("a name two fleets share means the chat's own fleet, and is refused when neither machine is in it", async () => {
+  const reach: AdminReach = { level: "covey" };
+  const on = async (peers: Parameters<typeof fakeFleet>[0], name = "box") => {
+    const f = fakeFleet(peers, { reach });
+    const out = await runAdmin({ kind: "projects", on: name }, CHAT_ENV, f.connect, 50);
+    return { out, asked: f.calls.filter(([, m]) => m === "shell.snapshot").map(([who]) => who) };
+  };
+  const work = { name: "box-w", calls: "box", fleet: "work", machineId: "m-w" };
+  const home = { name: "box-h", calls: "box", fleet: "home", machineId: "m-h" };
+  assert.deepEqual((await on([work, { name: "box" }])).asked, ["box"], "its own fleet wins, whatever the order");
+  const two = await on([work, home]);
+  assert.match(two.out.lines[0]!, /more than one machine is called box: m-w in the fleet work, m-h in the fleet home. Name one by its id/);
+  assert.deepEqual(two.asked, []);
+  assert.deepEqual((await on([work, home], "m-h")).asked, ["box-h"], "the id is the way to name one");
+  // One that sleeps may be the machine the reader means.
+  assert.match((await on([work, { name: "box", asleep: true }])).out.lines[0]!, /and one that did not answer/);
+  assert.deepEqual((await on([work])).asked, ["box-w"]);
+});
+
+test("a project delete on another machine names the chat that goes with it", async () => {
+  const notes = SNAP.projects[1]!;
+  const snap = { ...SNAP, projects: [...SNAP.projects, { ...notes, id: "talk", localId: `.covey-project-${notes.id}`, chatOf: notes.id }] };
+  const f = fakeFleet([{ name: "box", snap }]);
+  await runAdmin(request("admin project delete notes --on box") as AdminVerb, CHAT_ENV, f.connect, 50);
+  const ask = f.calls.find(([, m]) => m === "admin.ask")![2] as { summary: string };
+  assert.match(ask.summary, /and its project chat on box/);
 });

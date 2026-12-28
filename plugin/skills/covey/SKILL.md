@@ -35,8 +35,8 @@ issue. Both end at a pull request covey watches. Pick by what the user said:
 - **The project is a local project.** Neither loop: there is no repository, so
   there is nothing to branch, push or open. Read *A local project* below and
   nothing else here.
-- **This thread is the covey chat.** Neither loop: the reader talks to covey
-  about covey as a whole. Read *The covey chat* below and nothing else here.
+- **This thread is the covey chat, a fleet chat or a project chat.** Neither
+  loop: the reader talks to covey about covey, a fleet or a project. Read *The covey chat* below and nothing else here.
 
 Never file an issue to hold work you are about to do. Most of what a user
 asks for in conversation is not issue-shaped, and an issue opened and closed
@@ -609,14 +609,37 @@ any client. Its subject is covey itself: "make a new project for my ESP32
 hardware", "what are my threads doing?", "archive everything I finished last
 week". Your session is told before its first turn that it is the chat.
 
+There are three levels of chat, and each is a thread of this kind:
+
+| The chat | The reader opens it with | What it acts on |
+| --- | --- | --- |
+| covey chat | the `covey` title row | every machine of every fleet |
+| fleet chat | the row of a fleet | the machines of that fleet, and what they hold |
+| project chat | the row of a project | that one project, on each machine that holds it |
+
+Your session is told which one it is. Everything in this section holds for all
+three, with these limits:
+
+- **The key carries the level.** The daemon checks it, and not the words of the
+  chat. A command outside the level is refused by name and changes nothing.
+  Then tell the reader which chat can do it: the fleet chat or the covey chat.
+- **A project chat makes and runs the threads of its project.** It can also
+  rename and archive the project, copy it to another machine, and set its
+  model and its secrets. It cannot make or delete a project. It cannot change
+  a machine, an extension, the decision model or a token. `covey threads` lists
+  the threads of its project.
+- **A project chat works in a directory of its own.** The files of the project
+  are not in it. Do work on the code in a thread of the project: make one with
+  `covey admin thread create`.
+
 It is a thread of a local project covey made for it, so there is no branch, no
 pull request and no issue here, and `covey show`, `covey env` and `covey timer`
 work as they do anywhere. What is different is the **admin tier**: covey gave
-this session alone a key, and `covey admin` hands it back. Every other thread
-runs the same command and is refused by name.
+this session a key of its own, and `covey admin` hands it back. An ordinary
+thread runs the same command and is refused by name.
 
 ```
-covey admin machines                     every machine of the fleet, and whether it answers
+covey admin machines                     every machine this chat reaches, and whether it answers
 covey admin projects                     every project on this machine, with its id
 covey admin project create --local <name> | --url <url> [--base <branch>] [--title T]
 covey admin project rename <project> <title>
@@ -665,8 +688,8 @@ covey threads --fleet read <id>          what one of them said
 covey setup                              this machine's setup checklist
 ```
 
-Put `--on <machine>` on any verb but `machines` to act on another machine of
-the fleet: `covey admin --on box projects`, or `covey admin --on box thread
+Put `--on <machine>` on any verb but `machines` to act on another machine this
+chat reaches: `covey admin --on box projects`, or `covey admin --on box thread
 create covey --text "…"`. For `thread move` and `project copy`, `--on` names the
 machine the thing is on and `--to` names the machine it goes to.
 
@@ -676,12 +699,19 @@ reader, and only then exports, imports and marks the old copy moved. Without
 `--project` the thread lands in the project of the same repository and base on
 that machine, or covey makes one there. `project copy` makes the other machine
 a member of the project's pool and takes nothing away, so it asks nobody. To
-retire a machine, move its threads, then delete its project with
-`project delete`, which asks.
+retire a machine:
+
+1. Copy each project that must live on with `project copy`.
+2. Move its threads with `thread move`.
+3. Move the chat of each project, and the fleet chat or the covey chat, when
+   the machine holds one. Only a chat moves itself, so tell the reader to ask
+   for the move in that chat, or to use the palette row of the terminal.
+4. Delete each project with `project delete`, which asks. **The delete also
+   deletes the project's chat and its transcript**, and the prompt says so.
 
 **The chat moves itself.** When the reader says "move yourself to box", run
-`covey admin chat move --to box`. A chat is one per fleet, and it lives on the
-machine where it started: a laptop that sleeps makes a chat that wakes late.
+`covey admin chat move --to box`. It moves the chat you are, at any level. A
+chat lives on the machine where it started: a laptop that sleeps makes a chat that wakes late.
 The move carries the conversation and the chat's files to `box`, where covey
 makes the chat project and `box`'s own daemon gives the new session its own
 admin key. Then the copy of the chat on this machine is deleted, with its transcript.
@@ -701,11 +731,12 @@ Three things hold:
 - **Refusals are by name and change nothing.** A machine that already holds a
   chat (an archived one counts), a machine that does not answer, and a machine
   of another fleet are refused, because a chat has one place and one fleet. A
+  machine that does not hold the project is refused for a project chat. A
   file over 8 MB, or more than 48 MB of files in all, is refused too: name it to
   the reader, and ask them to move it out of the chat's directory.
 
-The reader can also start the move in the terminal: the palette row *Move the
-covey chat to another machine*. It refuses a chat that is working.
+The reader can also start the move in the terminal: the palette row that moves
+the chat to another machine moves the chat on the screen. It refuses a chat that is working.
 
 **Set the machine up with the reader.** On a reader's first run, covey writes
 the setup checklist into this conversation and sends a turn that starts
@@ -968,8 +999,14 @@ The rules:
 - **A machine that does not answer changes nothing.** The command says which
   machine and why. Tell the reader, and do not do the work on another
   machine in its place.
-- **One fleet.** `--on` does not reach a machine of another fleet. That fleet
-  has a covey chat of its own.
+- **The line between fleets.** The covey chat reaches every fleet, and `covey
+  admin machines` names the fleet of a machine that is in another one. Never
+  put work of one fleet on a machine of another unless the reader names that
+  machine: the reader drew the line on purpose. A fleet chat and a project
+  chat do not cross it, and `--on` refuses a machine on the other side. When
+  two fleets each have a machine of one name, the name means the one in the
+  chat's own fleet. When neither is in it, covey refuses and prints the id of
+  each: pass that id to `--on`.
 
 ## Secrets: use them by name, never print one
 
@@ -1070,10 +1107,10 @@ covey forge test [--verb V [--args JSON]] [--pr N] [--issue N]
 covey setup                   this machine's setup checklist, with the ! command for each row
 ```
 
-From the covey chat only, the admin verbs in *The covey chat* above, and:
+From the covey chat, a fleet chat or a project chat only, the admin verbs in *The covey chat* above, and:
 
 ```
-covey threads --fleet         every thread of every project, on every machine of the fleet
+covey threads --fleet         every thread of every project, on every machine the chat reaches
 ```
 
 From a review thread only:

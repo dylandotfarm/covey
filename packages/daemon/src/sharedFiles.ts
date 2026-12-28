@@ -66,7 +66,7 @@ export class SharedFiles {
 
   /** The folder of `ref`, made and marked when it is not the one that covey marked before. */
   folder(ref: SharedRef): SharedFolder & { key: string; id: string } {
-    const { key, name, path } = this.locate(ref);
+    const { key, name, path, projectId } = this.locate(ref);
     // The id is a record of the folder with no peer.
     let id = this.db.sharedAgreed(key, "").id ?? "";
     if (!id || readMark(path) !== id) {
@@ -78,14 +78,14 @@ export class SharedFiles {
       writeFileSync(join(path, MARK), `${id}\n`);
       this.db.putSharedAgreed(key, "", { id });
     }
-    return { ...ref, key, id, name, path, files: 0 };
+    return { scope: ref.scope, ...(projectId ? { projectId } : {}), key, id, name, path, files: 0 };
   }
 
   private state(f: { key: string; id: string }, agreed: Record<string, string>): string {
     return hashOf(Buffer.from(f.id + JSON.stringify(agreed)));
   }
 
-  private locate(ref: SharedRef): { key: string; name: string; path: string } {
+  private locate(ref: SharedRef): { key: string; name: string; path: string; projectId?: string } {
     if (ref.scope === "covey") return { key: "covey", name: "", path: join(this.root, "covey") };
     if (ref.scope === "fleet") {
       const name = fleetOf(this.fleet());
@@ -94,9 +94,12 @@ export class SharedFiles {
     if (ref.scope !== "project") throw new SharedFilesError("bad_request", `${JSON.stringify(ref.scope)} is not a shared folder: use project, fleet or covey`);
     // The id and not the repository: a local project that becomes a
     // repository, and a rename, both keep their folder.
-    const p = this.db.getProject(ref.projectId ?? "");
+    const own = this.db.getProject(ref.projectId ?? "");
+    // The chat about a project shares the folder of that project, or it could
+    // not read what the project's threads wrote down.
+    const p = own?.chatOf ? this.db.getProject(own.chatOf) ?? own : own;
     if (!p) throw new SharedFilesError("not_found", "that project is not on this machine");
-    return { key: `project:${p.id}`, name: p.title, path: join(this.root, "projects", p.id) };
+    return { projectId: p.id, key: `project:${p.id}`, name: p.title, path: join(this.root, "projects", p.id) };
   }
 
   /** The three folders of a thread's project, for its environment and its note. */
