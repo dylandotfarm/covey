@@ -10,6 +10,7 @@ import { keepTagged, type TaggedAttachment } from "./attachments.js";
 import { expandPastes, failedLine, mergeDraft, Outbox, sendableAttachments, unsentLine, type LocalMessage, type PastedText } from "@covey/client";
 
 import { modelApplyNotice, type ModelScope, type ScopeFacts } from "@covey/client";
+import { CONTINUE_WAIT_MS, continuedLine, findCopy, foldCopy, machineIsAway, waitingLine, type HeldCopy } from "@covey/client";
 import { threadModel } from "@covey/protocol";
 import { ViewCache } from "./viewCache.js";
 import { Frames, type FrameOptions } from "./frames.js";
@@ -56,6 +57,8 @@ export interface MachineState {
   claudeInstall: ClaudeInstallRun | null;
   /** Every panel that machine holds, as its last `panel.updated` said (#249). Absent until it says. */
   panels?: PanelView[];
+  /** The copy of this machine that another one holds, while this one is away. */
+  copy?: HeldCopy;
   /** We asked the daemon to restart, so the drop that follows is expected. */
   restarting: boolean;
   /**
@@ -81,6 +84,8 @@ export interface ThreadView {
   /** Older items exist before the earliest loaded one. */
   hasMore: boolean;
   loadingOlder: boolean;
+  /** The items came from the copy of a machine that is away, so nothing streams into them. */
+  fromCopy?: boolean;
   /**
    * The thread seq these items are synced to: the snapshot's seq, then the seq
    * of the last event applied. A revisit resubscribes from it, so the daemon
@@ -772,8 +777,7 @@ export class Store {
         // have changed while it was away.
         // A token rotated on the machine is learned first (#319), so the
         // list does not hand every machine the old one again.
-        if (s === "connected") void this.learnToken(ms.key).then(() => this.syncPeers(ms.key));
-        if (s === "connected") this.settleFleet(ms);
+        if (s === "connected") { void this.learnToken(ms.key).then(() => this.syncPeers(ms.key)); this.settleFleet(ms); }
         // A `!` command outlives the socket; its screen comes back with it (#253).
         if (s === "connected") this.reattachRun(ms.key);
         if (s === "connected" && ms.restarting) {
@@ -783,6 +787,7 @@ export class Store {
           this.notify(`${ms.info?.name ?? ms.saved.name} is back up${at ? ` on ${at}` : ""}`, "success");
         }
         if (changed) this.touchFromMachine();
+        this.followCopies(ms, s);
       },
       shellSnapshot: (snap) => {
         ms.info = snap.machine;
@@ -838,6 +843,93 @@ export class Store {
     this.viewCache.dropMachine(key);
     this.touch();
     void this.syncPeerLists();
+  }
+
+  // ---- the conversations of a machine that is away ---------------------------
+
+  /** Read the copies again when a machine goes or comes, and put a view that came from a copy back on its own machine. */
+  private followCopies(ms: MachineState, conn: ConnState): void {
+    if (conn !== "connected") {
+      if (!this.isAway(ms.key)) return;
+      void this.readCopy(ms);
+      // It held the copy of another machine that is away: a third machine may hold one too.
+      for (const other of this.state.machines.values()) if (other.copy?.key === ms.key) { delete other.copy; void this.readCopy(other); }
+      return;
+    }
+    delete ms.copy;
+    const v = this.state.view;
+    if (v?.machine === ms.key && (v.fromCopy || v.error)) void this.select({ machine: v.machine, threadId: v.threadId });
+    // This machine may hold the copy that one of the others lacks.
+    for (const other of this.state.machines.values()) if (!other.copy && this.isAway(other.key)) void this.readCopy(other);
+  }
+
+  private isAway(machine: string): boolean {
+    const client = this.clients.get(machine);
+    return !!client && machineIsAway(client.state, client.attempts);
+  }
+
+  private readingCopy = new Set<string>();
+  /** Find a copy of a machine that is away, and paint its rows where the machine's own would be. */
+  private async readCopy(ms: MachineState): Promise<void> {
+    const machineId = ms.info?.machineId ?? ms.saved.machineId;
+    if (!machineId || ms.copy || this.readingCopy.has(ms.key)) return;
+    const holders = this.state.order.flatMap((key) => {
+      const c = this.clients.get(key);
+      return key !== ms.key && c?.state === "connected" ? [{ key, local: isLoopbackUrl(key), rpc: c.rpc.bind(c) }] : [];
+    });
+    if (holders.length === 0) return;
+    this.readingCopy.add(ms.key);
+    const found = await findCopy(holders, machineId).finally(() => this.readingCopy.delete(ms.key));
+    if (!found || this.clients.get(ms.key)?.state === "connected") return;
+    ms.copy = found.held;
+    foldCopy(ms, found.shell);
+    this.touchFromMachine();
+    const v = this.state.view;
+    if (v?.machine !== ms.key) return;
+    if (v.error || (v.loading && v.items.size === 0)) await this.select({ machine: v.machine, threadId: v.threadId });
+    if (this.state.outbox.of(v.machine, v.threadId).some((m) => m.state === "waiting")) {
+      this.notify(`${waitingLine(machineLabel(this.state, ms.key), machineLabel(this.state, ms.copy.key))}: ctrl+k`, "warning");
+    }
+  }
+
+  /** The machine the open conversation can go on on, or null while its own machine answers. */
+  continueOn(): string | null {
+    const v = this.state.view;
+    const copy = v && this.state.machines.get(v.machine)?.copy;
+    return copy && this.clients.get(copy.key)?.state === "connected" ? copy.key : null;
+  }
+
+  /** Go on with the open conversation on the machine that holds its copy. The reader said yes. */
+  async continueHere(): Promise<void> {
+    const v = this.state.view;
+    const ms = v && this.state.machines.get(v.machine);
+    const client = ms?.copy && this.clients.get(ms.copy.key);
+    if (!v || !ms?.copy || !client) return;
+    const { key, machineId } = ms.copy;
+    const here = machineLabel(this.state, key);
+    try {
+      this.notify(`continuing on ${here}…`);
+      const { threadId } = await client.rpc("copy.continue", { machineId, threadId: v.threadId }, CONTINUE_WAIT_MS);
+      const old = ms.threads.get(v.threadId);
+      const project = old && ms.projects.get(old.projectId);
+      const holder = this.state.machines.get(key)?.info?.machineId ?? "";
+      if (old) ms.threads.set(old.id, { ...old, movedTo: { machineId: holder, threadId } });
+      if (project && isChatProject(project)) ms.projects.set(project.id, { ...project, movedTo: { machineId: holder } });
+      const draft = this.draft(v.threadId);
+      if (draft) { this.setDraft(threadId, draft); this.setDraft(v.threadId, ""); }
+      const messages = this.state.outbox.rehome({ machine: v.machine, threadId: v.threadId }, { machine: key, threadId }, randomUUID);
+      await this.select({ machine: key, threadId });
+      this.notify(continuedLine(here), "success");
+      // One after another, so that they arrive in the order they were written.
+      for (const m of messages) await this.deliver(m);
+    } catch (e) { this.notify(`could not continue on ${here}: ${e instanceof Error ? e.message : String(e)}`, "error"); }
+  }
+
+  /** One page of a conversation from a copy. */
+  private copyPage(copy: HeldCopy, threadId: string, limit: number, beforeSeq?: number): Promise<ThreadSnapshot> {
+    const client = this.clients.get(copy.key);
+    if (!client) return Promise.reject(new Error("not connected"));
+    return client.rpc("copy.thread", { machineId: copy.machineId, threadId, limit, ...(beforeSeq === undefined ? {} : { beforeSeq }) });
   }
 
   client(key: string): MachineClient | undefined { return this.clients.get(key); }
@@ -961,7 +1053,7 @@ export class Store {
    */
   private cacheCurrentView() {
     const v = this.state.view;
-    if (!v || v.loading || v.error || v.seq === 0) return;
+    if (!v || v.loading || v.error || v.seq === 0 || v.fromCopy) return;
     this.viewCache.put(v.machine, v.threadId, { thread: v.thread, items: v.items, hasMore: v.hasMore, seq: v.seq, commands: v.commands });
   }
 
@@ -1015,7 +1107,8 @@ export class Store {
     const view: ThreadView = { machine: sel.machine, threadId: sel.threadId, thread: ms?.threads.get(sel.threadId) ?? null, items: new Map(), loading: true, error: null, hasMore: false, loadingOlder: false, seq: 0, commands: null, dirs: new Map() };
     this.set({ selected: sel, view, scrollFromBottom: 0, scrollAnchor: null, diffView: null, ...dropTerminal });
     try {
-      const snap: ThreadSnapshot | undefined = await client?.watchThread(sel.threadId, limit);
+      const copy = client?.state === "connected" ? undefined : ms?.copy;
+      const snap: ThreadSnapshot | undefined = copy ? await this.copyPage(copy, sel.threadId, limit) : await client?.watchThread(sel.threadId, limit);
       if (gen !== this.selectGen || this.state.selected?.threadId !== sel.threadId) return;
       if (process.env.COVEY_EVLOG) { try { appendFileSync(process.env.COVEY_EVLOG, JSON.stringify({ t: Date.now(), snapshot: sel.threadId.slice(0, 8), seq: snap?.seq, items: snap?.items.length, liveItems: view.items.size }) + "\n"); } catch { /* ignore */ } }
       if (snap) {
@@ -1027,6 +1120,7 @@ export class Store {
         view.items = merged;
         view.hasMore = snap.hasMore;
         view.commands = snap.commands;
+        if (copy) view.fromCopy = true;
         // Events that landed while the snapshot was in flight already carried
         // the view past the snapshot's seq, so keep the higher of the two.
         view.seq = Math.max(view.seq, snap.seq);
@@ -2121,7 +2215,8 @@ export class Store {
     const minSeq = Math.min(...[...v.items.values()].map((i) => i.seq));
     v.loadingOlder = true; this.set({ view: { ...v } });
     try {
-      const snap = await client.rpc("thread.snapshot", { threadId: v.threadId, limit, beforeSeq: minSeq });
+      const copy = client.state === "connected" ? undefined : this.state.machines.get(v.machine)?.copy;
+      const snap = copy ? await this.copyPage(copy, v.threadId, limit, minSeq) : await client.rpc("thread.snapshot", { threadId: v.threadId, limit, beforeSeq: minSeq });
       if (this.state.view?.threadId !== v.threadId) return;
       for (const it of snap.items) if (!v.items.has(it.id)) v.items.set(it.id, it);
       v.hasMore = snap.hasMore;
@@ -3541,6 +3636,9 @@ export interface SidebarRow {
 /** The key of the covey chat's row. One row, whatever the fleet. */
 export const CHAT_ROW_KEY = "chat";
 
+/** Whether a conversation of this machine opens: the machine answers, or another one holds its copy. */
+function readable(m: MachineState): boolean { return m.conn === "connected" || !!m.copy; }
+
 /**
  * The covey title row (#247): the sidebar's header, and the way into the
  * covey chat. It is a row so the cursor and a click can land on it like any
@@ -3554,10 +3652,11 @@ export const CHAT_ROW_KEY = "chat";
  */
 export function chatRow(s: AppState): SidebarRow {
   const fleet = s.order[0] ? machineFleet(s, s.order[0]) : DEFAULT_FLEET;
-  const near = (key: string) => (fleetKey(machineFleet(s, key)) === fleetKey(fleet) ? 0 : 1);
+  // The reader's own fleet first, and in a fleet a machine that answers before a copy of one that does not.
+  const near = (key: string) => (fleetKey(machineFleet(s, key)) === fleetKey(fleet) ? 0 : 2) + (s.machines.get(key)?.conn === "connected" ? 0 : 1);
   for (const key of [...s.order].sort((a, b) => near(a) - near(b))) {
     const m = s.machines.get(key);
-    if (!m || m.conn !== "connected") continue;
+    if (!m || !readable(m)) continue;
     const p = chatProjectOf(m.projects.values(), { level: "covey", fleet }, key);
     const thread = p ? chatThreadOf(m.threads.values(), p.id) : null;
     if (thread) return { key: CHAT_ROW_KEY, kind: "chat", machine: key, thread, fleet, depth: 0 };
@@ -3582,7 +3681,7 @@ export function rowChatScope(row: SidebarRow): ChatScope | null {
 export function scopedChats(s: AppState): (machine: string, projectId?: string) => { machine: string; thread: Thread } | undefined {
   const found = new Map<string, { machine: string; thread: Thread }>();
   for (const [key, m] of s.machines) {
-    if (m.conn !== "connected") continue;
+    if (!readable(m)) continue;
     for (const p of m.projects.values()) {
       const level = chatLevel(p);
       if (level !== "fleet" && level !== "project") continue;
@@ -3756,8 +3855,8 @@ function threadOnMachineId(s: AppState, machineId: string, threadId: string): Th
 }
 
 /** The chat a fleet row or a project row opens: the first one held, in the order of its machines. */
-function headChat(held: ({ machine: string; thread: Thread } | undefined)[]): Pick<SidebarRow, "chat"> {
-  const chat = held.find((x) => x !== undefined);
+function headChat(s: AppState, held: ({ machine: string; thread: Thread } | undefined)[]): Pick<SidebarRow, "chat"> {
+  const chat = held.find((x) => x && s.machines.get(x.machine)?.conn === "connected") ?? held.find((x) => x !== undefined);
   return chat ? { chat } : {};
 }
 
@@ -3861,7 +3960,7 @@ export function sidebarRows(s: AppState): SidebarRow[] {
           fwaiting ||= threadShownStatus(t) === "waiting";
         }
       }
-      rows.push({ key: `f:${fleetKey(fleet)}`, kind: "fleet", machine: "", fleet, busy: fbusy, waiting: fwaiting, count: live.length, machineCount: keys.length, depth: 0, ...headChat(keys.map((k) => chatAt(k))) });
+      rows.push({ key: `f:${fleetKey(fleet)}`, kind: "fleet", machine: "", fleet, busy: fbusy, waiting: fwaiting, count: live.length, machineCount: keys.length, depth: 0, ...headChat(s, keys.map((k) => chatAt(k))) });
       if (!(s.expanded[fleetRowKey(fleet)] ?? true)) continue;
     }
     const inFleet = new Set(keys);
@@ -3882,7 +3981,7 @@ export function sidebarRows(s: AppState): SidebarRow[] {
     const pushProject = (g: ProjectGroup, depth: number, inArchive: boolean) => {
       const first = g.members[0]!;
       const pooled = poolMachines(g.members) > 1;
-      rows.push({ key: `p:${g.key}`, kind: "project", machine: first.machine, projectId: first.projectId, project: first.project, pool: g.members, groupKey: g.key, fleet, depth, ...(inArchive ? { archived: true } : {}), ...headChat(g.members.map((x) => chatAt(x.machine, x.projectId))) });
+      rows.push({ key: `p:${g.key}`, kind: "project", machine: first.machine, projectId: first.projectId, project: first.project, pool: g.members, groupKey: g.key, fleet, depth, ...(inArchive ? { archived: true } : {}), ...headChat(s, g.members.map((x) => chatAt(x.machine, x.projectId))) });
       // Every machine's threads of this repository, in one list by recency. A
       // thread's row keeps the machine it lives on; the tag says which when the
       // pool has more than one. The row's dot and count are summed here, once

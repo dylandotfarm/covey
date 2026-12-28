@@ -73,3 +73,5 @@ export { MAX_CHAT_MOVE_BYTES, MAX_CHAT_MOVE_FILES, moveChat, planChatMove, readC
 export { conflictName, planShared, syncShared, type SharedEnd, type SharedResult, type SharedStep } from "./sharedSync.js";
 export { SETUP_CAUSE, SETUP_TURN, claudeReady, setupAction, setupLine, setupMark, setupNote, setupPickLine, setupTodo } from "./setup.js";
 export { ASK_PREFIX, approvalFold, askTurnLead, type ApprovalFold } from "./approval.js";
+
+export { CONTINUE_WAIT_MS, continueNo, continuePrompt, continueYes, continuedLine, findCopy, foldCopy, machineIsAway, waitingLine, type CopyHolder, type HeldCopy } from "./copies.js";

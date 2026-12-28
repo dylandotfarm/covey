@@ -1,5 +1,6 @@
 /**
- * The one dial from a daemon to a daemon (#306).
+ * The relay of a question from a daemon to a daemon (#306). The other dial
+ * between daemons is the reader of the copies, `copySync.ts`.
  *
  * A spawned thread asks its supervisor first (#54). When the supervisor is a
  * thread on another machine of the fleet, the daemon of the thread that asks
@@ -49,7 +50,7 @@ export function peerFor(peers: PeerMachine[], machineId: string): PeerMachine | 
 }
 
 /** A machine's address with its token on it, as the daemon reads one off a socket's URL. */
-function withToken(url: string, token: string | undefined): string {
+export function withToken(url: string, token: string | undefined): string {
   return token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url;
 }
 

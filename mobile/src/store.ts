@@ -32,7 +32,7 @@ import {
   type PeerMachine, type QuestionItem, type Thread,
 } from "@covey/protocol";
 import {
-  chatChoosing, chatStep, type ChatAt, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, composerKey, emptyState,
+  CopyDesk, chatChoosing, chatStep, type ChatAt, addMachine, applyShellEvent, applyShellSnapshot, applyThreadEvent, applyThreadSnapshot, composerKey, emptyState,
   draftEdited, editSend, retrySend, sendWaiting, type SendGo, machineHttpBase, openView, outgoingLine, pendingAttachments, pendingBytes, primaryMachine, refuseSend, sendDraft, takeDraft,
   setPendingAttachments, syncAttachments, type MachineSlot, type SheetTarget, type State, type View,
 } from "@covey/web";
@@ -83,9 +83,28 @@ function askLarge(files: { name: string; size: number }[]): Promise<boolean> {
   });
 }
 
+/** Put the question about a machine that is away to the reader. A dismissed alert is a no, and the message waits. */
+function askContinue(question: string, yes: string, no: string): Promise<boolean> {
+  return new Promise((done) => {
+    Alert.alert("Continue somewhere else?", question, [
+      { text: no, style: "cancel", onPress: () => done(false) },
+      { text: yes, onPress: () => done(true) },
+    ], { onDismiss: () => done(false) });
+  });
+}
+
 class Store {
   readonly state: State = emptyState();
   private readonly clients = new Map<string, MachineClient>();
+  /** Set by the navigator: how a conversation that went on elsewhere comes on screen. */
+  onOpenThread: ((machine: string, threadId: string) => void) | null = null;
+  /** The conversations of a machine that is away, read from another one's copy. */
+  private readonly copies = new CopyDesk(this.state, this.clients, {
+    schedule: () => this.schedule(), fail: (e) => this.fail(e), ask: askContinue,
+    open: (machine, threadId) => { if (this.onOpenThread) this.onOpenThread(machine, threadId); else this.showThread(machine, threadId); },
+    reload: (v) => { v.loading = true; this.watchView(); },
+    send: (m, files) => this.sendTurn(m, files),
+  });
   /** The last list of panels each machine sent (#249), by the machine's key. */
   readonly panels: PanelMap = new Map();
   /**
@@ -282,6 +301,8 @@ class Store {
         // the socket went, and the machine that posted the row is a laptop that
         // is now shut.
         if (s === "offline" || s === "error") this.failView(slot);
+        // After the sentence: a copy on another machine takes its place.
+        this.copies.follow(slot);
       },
       shellSnapshot: (snap) => {
         applyShellSnapshot(slot, snap);
@@ -352,8 +373,10 @@ class Store {
     if (m.machineId && primary?.info?.machineId === m.machineId) return;
     let key: string;
     try { key = new URL(m.url).toString().replace(/\/$/, ""); } catch { return; }
-    if (this.state.machines.has(key)) return;
-    this.dial(addMachine(this.state, key, m.name, false, m.token), m.token);
+    const known = this.state.machines.get(key);
+    const slot = known ?? addMachine(this.state, key, m.name, false, m.token);
+    slot.machineId = m.machineId;
+    if (known) this.copies.follow(known); else this.dial(slot, m.token);
   }
 
   /**
@@ -539,7 +562,7 @@ class Store {
     // A client with no socket rejects an rpc at once with "not connected", so
     // asking now would paint that as the conversation's error. The `connected`
     // callback in `dial` comes back here instead.
-    if (client.state !== "connected") return;
+    if (client.state !== "connected") { this.copies.load(v); return; }
     this.watching = v;
     v.loading = true;
     v.error = null;
@@ -705,7 +728,8 @@ class Store {
 
   /** A send that failed says why once, where every other failure says it. The mark stays on the message. */
   private saySendFailed = (why: string | null): void => {
-    if (why !== null && why !== "not connected") this.fail(new Error(failedLine(why)));
+    if (why === "not connected") void this.copies.offer();
+    else if (why !== null) this.fail(new Error(failedLine(why)));
   };
 
   /** The one line about a send the open composer refused, or null (#336). */

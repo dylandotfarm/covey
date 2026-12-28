@@ -543,7 +543,78 @@ Comparable clients forbid this. With the SDK's pluggable session store it is a d
 4. The next turn on the destination resumes via `SessionStore.load()`. Verified: the resumed
    session recalls earlier tool calls and reports its new working directory.
 
-The client brokers the transfer, so daemons never need to authenticate to each other.
+The client brokers the transfer, so a move needs no login between daemons.
+
+## Copies of the fleet's conversations
+
+A conversation lives on one machine. When that machine goes away, the reader must still read
+the conversation and go on with it on another machine. A move cannot do that, because a move
+asks the source. So each daemon keeps a copy of every conversation of its fleet before the
+machine goes.
+
+**The daemon makes the copy, not a client.** A client is closed for most of the day, and the
+copy must be there in the hour when the link fails. So this is the second place where a daemon
+dials a daemon, after the relay of a question. It reads and does not write, except to settle.
+It stays in the fleet, because the conversations of work must not lie on a machine at home.
+The peer list is the one the terminal gives each machine.
+
+**What moved.** `sync_heads` has one row for each thread and each project, and triggers in
+SQLite keep it. `rev` counts over the whole table, so one number is the cursor for "what
+changed since". `epoch` moves when a row is deleted, for example by a revert or a `/clear`,
+and the reader then starts that thread again. In one epoch the cursor of a part is the
+`rowid`, because `INSERT OR REPLACE` gives a row a new, higher one. Each machine is asked every
+ten seconds, and the answer on a database that did not move is one index lookup.
+
+**What a copy holds.** It holds the rows of the projects and the threads, every item of the
+timeline, and the main transcript of each live thread. That transcript is what lets the model
+remember. It does not hold the lines of subagents, which are most of the bytes and whose
+answers are in the main transcript. It does not hold the transcript of a thread that was
+archived before the copy began. On the machine this was designed on, that is about 900 MB of a
+database of 5 GB, and gzip halves the transcripts. Items and transcripts are redacted before
+the source stores them, so no secret crosses, and no secret comes with a conversation.
+
+**Read.** A client that cannot reach a machine asks the others with `copy.status`, and takes
+the copy on its own machine first, then the newest one. `copy.shell` gives the rows for the
+lists, and `copy.thread` the pages of one conversation. The rows stand where the machine's own
+would, so the lists look as before, and the machine says `offline · copy`.
+
+**Continue.** A message to a machine that is away waits in the outbox, as before. Then the
+client asks once whether to go on where the copy is. Covey never does it alone, because a link
+that is down for a minute would make two conversations of one. A yes makes an ordinary export
+from the copy and imports it. The thread gets a worktree on its branch when the branch is on
+`origin`, and a new branch when it is not. The first turn starts with a preface that names the
+other machine and says what did not come: commits that were not pushed, and files. The model
+has its whole memory of the work, so it can make them again.
+
+Two machines can hold a copy of one machine that is away. So a daemon also reads
+`continuedFrom` in its copies of the *other* machines. A conversation that one of them
+continued is painted as moved there, and `copy.continue` refuses it and names that machine. A
+thread that `diverged` or that the reader archived does not count, so its conversation can go
+on here a second time. An item id is unique in the whole database, so an import gives a new id
+to each item that a thread here holds already, and the first thread keeps its rows.
+
+**Settle.** When the other machine answers again, the daemon that continued tells it with
+`copy.settle`:
+
+| The other machine | The answer | What stands |
+| --- | --- | --- |
+| did nothing more in the thread | `moved` | The new thread. The old row points at it. |
+| worked on after the copy | `diverged` | Both, with a note on each. |
+| runs a turn now | `busy` | The daemon asks again. |
+| gave it to a third machine, or deleted it | `gone` | Both new threads, with a note that names the other one. |
+
+The last case happens when two machines continued one conversation and neither saw the other.
+The first to settle has it, and takes the watch over. The second takes no watch over.
+
+A chat has one holder for each scope, so a chat is `moved` in the first two cases, and in the
+last one the second machine puts its own away. Its hidden
+project gets `movedTo` and no longer counts as the holder. The watch of a pull request starts
+on the new thread when the old one is put away, so two machines never watch for one thread.
+A daemon with `keepCopies` off still dials a machine that must hear of a conversation.
+
+**What this does not do.** A machine that was never connected while the other one was up has no
+copy. The last ten seconds before the link failed can be missing. `covey sync` prints how new
+each copy is.
 
 ## Protocol
 

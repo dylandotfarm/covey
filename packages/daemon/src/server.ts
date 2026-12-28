@@ -279,7 +279,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
 
   const rpc = async (req: RpcRequest): Promise<RpcResponse> => {
     try {
-      const result = await handle(req);
+      const result = isCopyMethod(req.method) ? await copyRpc(engine, req.method, (req.params ?? {}) as Record<string, unknown>, callerThread) : await handle(req);
       return { id: req.id, ok: true, result } as RpcResponse;
     } catch (e: any) {
       const code = e instanceof EngineError ? e.code : "internal";
@@ -380,7 +380,7 @@ function handleConnection(ws: WebSocket, o: ServerOptions, tailnet: TailscaleSel
       case "thread.import": return importRpc(engine, p);
       case "chat.putFile": return engine.putChatFile(p.threadId, String(p.path ?? ""), String(p.bytes ?? ""));
       case "thread.markMoved":
-        engine.markMoved(p.threadId, p.machineId, p.newThreadId);
+        engine.handedOver(p.threadId, p.machineId, p.newThreadId);
         return null;
       case "models.list": return engine.models();
       case "shared.folders": case "shared.manifest": case "shared.read": case "shared.write": case "shared.agree": return sharedRpc(engine, req.method, p);
@@ -755,6 +755,34 @@ async function rotateToken(o: ServerOptions, c: { loopback: boolean; admin: bool
   o.engine.forgetRedactors();
   o.log(`rotated the token of ${name}`);
   return { token };
+}
+
+const COPY_METHODS = ["sync.changes", "sync.items", "sync.transcript", "copy.status", "copy.shell", "copy.thread", "copy.continue", "copy.forget", "copy.settle"] as const;
+type CopyMethod = (typeof COPY_METHODS)[number];
+const isCopyMethod = (m: string): m is CopyMethod => (COPY_METHODS as readonly string[]).includes(m);
+
+/**
+ * The copies of the fleet's conversations. The reads are gated by the socket,
+ * as `thread.snapshot` is. A thread's own connection may read and never
+ * continue or settle: where a conversation lives is the reader's, or covey's.
+ */
+function copyRpc(engine: Engine, method: CopyMethod, p: Record<string, unknown>, callerThread: string) {
+  const machineId = String(p.machineId ?? "");
+  const threadId = String(p.threadId ?? "");
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  switch (method) {
+    case "sync.changes": return engine.syncChanges(num(p.since), typeof p.store === "string" ? p.store : undefined);
+    case "sync.items": case "sync.transcript":
+      return engine.syncPart(method === "sync.items" ? "items" : "transcript", { threadId, cursor: num(p.cursor), ...(typeof p.epoch === "string" ? { epoch: p.epoch } : {}) });
+    case "copy.status": return engine.copyStatus();
+    case "copy.shell": return engine.copyShell(machineId);
+    case "copy.thread": return engine.copyThread(machineId, threadId, typeof p.limit === "number" ? p.limit : undefined, typeof p.beforeSeq === "number" ? p.beforeSeq : undefined);
+  }
+  if (callerThread) throw new EngineError("forbidden", `${method} is the reader's, or a covey daemon's; a thread cannot send it`);
+  if (method === "copy.continue") return engine.continueCopy(machineId, threadId);
+  if (method === "copy.settle") return engine.copySettle({ threadId, machineId, newThreadId: String(p.newThreadId ?? ""), seq: num(p.seq), running: p.running === true });
+  engine.copyForget(machineId);
+  return null;
 }
 
 /**

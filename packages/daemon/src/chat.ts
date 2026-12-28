@@ -135,6 +135,7 @@ export const CHAT_READ_COMMANDS: readonly string[] = [
   "covey files",
   "covey setup",
   "covey events:*",
+  "covey sync",
   "covey info:*",
   "covey env",
   "covey timer",

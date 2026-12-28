@@ -66,7 +66,7 @@ export function planChatMove(from: ChatSide, to: ChatSide, want?: string): ChatM
   if (!project || !thread) return { error: `${from.name} holds no ${name} to move` };
   const about = projectChatTarget(from, to, project);
   if (about && "error" in about) return about;
-  const held = to.projects.find((p) => chatLevel(p) === level && p.chatOf === about?.id);
+  const held = to.projects.find((p) => chatLevel(p) === level && p.chatOf === about?.id && !p.movedTo);
   if (held) return { error: `${to.name} already holds a ${name}${about ? ` for ${about.title}` : ""}${held.archivedAt ? " (archived)" : ""}, so moving one there would make two. Nothing was changed` };
   return {
     thread, project, busy: threadIsBusy(thread), ...(about ? { targetProjectId: about.id } : {}),

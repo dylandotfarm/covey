@@ -291,6 +291,19 @@ export class Outbox {
   }
 
   /**
+   * The conversation went on on another machine: its waiting messages go with
+   * it, under new turn ids, ready to be sent there.
+   */
+  rehome(from: { machine: string; threadId: string }, to: { machine: string; threadId: string }, id: () => string): LocalMessage[] {
+    const waiting = this.of(from.machine, from.threadId).filter((m) => m.state === "waiting");
+    return waiting.map((m) => {
+      this.remove(from.machine, from.threadId, m.turnId);
+      const { state: _state, reason: _reason, progress: _progress, sentAt: _sentAt, ...rest } = m;
+      return this.add({ ...rest, ...to, turnId: id() });
+    });
+  }
+
+  /**
    * Send one message, and keep its state.
    *
    * `go` sends the command and throws when it cannot. "not connected" means

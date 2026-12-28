@@ -385,6 +385,22 @@ The rules:
 It works in a local project too: it needs no repository, no branch and no pull
 request.
 
+## A conversation that went on: `covey sync`
+
+Every machine keeps a copy of the conversations of its fleet. When a machine is away, the reader can continue one of its conversations on another machine. Your next turn then starts with a message from covey that says so. In that turn:
+
+- **You remember the work, and the files may not be here.** The worktree is new. It has what was pushed to `origin`. Commits that were not pushed, changes that were not committed, and files outside git are still on the other machine.
+- **Look before you rely on anything**: run `git status` and `git log`, and list the files you need. Then make again what is missing and what the work needs. The conversation says what you did.
+- **When covey names a `conversation.md`**, you do not remember the conversation. Read that file first.
+- A secret of the project does not come along. Run `covey env`, and tell the reader the name of one that is missing.
+- When the other machine is back, covey puts its copy away and writes a note here. When both machines went on, or a third machine continued it too, both conversations stay. Then read the other one with `covey threads read <id>`, and tell the reader what differs.
+
+```
+covey sync                          the copies on this machine, and how new each one is
+```
+
+`covey sync forget <machine>` drops a copy. It is the reader's command, and covey refuses it from a thread. A chat that went on elsewhere moves back with `covey admin chat move --to <machine>`.
+
 ## Why did covey do that: `covey events`
 
 Covey writes down every event that makes it act: a checks verdict, a merge, a
@@ -760,7 +776,7 @@ The rules:
 - **A command that only reads runs with no approval.** These are `covey admin
   machines`, `covey admin projects`, `covey admin extensions`, `covey admin
   extension list`, `covey threads` (with `--fleet`, `read` and `files`), `covey files`, `covey
-  setup`, `covey events`, `covey info`, `covey env`, `covey timer`, `covey
+  setup`, `covey events`, `covey sync`, `covey info`, `covey env`, `covey timer`, `covey
   answer`, `covey --help` and `covey help`. Put `--on <machine>` after the verb, for example
   `covey admin projects --on box`: before the verb, the command asks. Every
   command that changes something asks the reader.
@@ -1095,6 +1111,7 @@ covey files sync [--project] [--fleet] [--covey]
                               bring the copies of the other machines together with this one
 covey events [--mine] [--kind K] [--batch B] [--since 2h] [--limit N] [--json]
                               the journal of events on this machine, and what each rule did
+covey sync                    the copies of the fleet's conversations on this machine
 covey decide [request.json]   ask the machine's decision model typed questions about a state;
                               the answer is JSON, with the probability of each answer
 covey rule test <event.json>  which rules match one event ({"kind":"timer.fired","data":{}}) and which

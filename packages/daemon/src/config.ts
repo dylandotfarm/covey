@@ -115,6 +115,8 @@ export interface DaemonConfig {
   webEnabled?: boolean | null;
   /** Archive a thread when its pull request merges; null = the default, which is on. */
   archiveOnMerge?: boolean | null;
+  /** Keep a copy of the fleet's conversations; null = the default, which is on. */
+  keepCopies?: boolean | null;
   /** The decision model (#206); null = off. */
   decisions?: DecisionSettings | null;
   /** Which fleet this machine belongs to; null = the default fleet. */
@@ -208,7 +210,7 @@ function readConfigFile(): Record<string, unknown> {
 }
 
 /** Settings written before these fields existed simply read as "no opinion". */
-export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" | "defaultPermissionMode" | "defaultStreaming" | "sessionIdleMinutes" | "maxLiveSessions" | "webEnabled" | "archiveOnMerge" | "decisions" | "fleet" | "claudePath" | "bind">>): MachineSettings {
+export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" | "defaultPermissionMode" | "defaultStreaming" | "sessionIdleMinutes" | "maxLiveSessions" | "webEnabled" | "archiveOnMerge" | "keepCopies" | "decisions" | "fleet" | "claudePath" | "bind">>): MachineSettings {
   return {
     defaultModel: cfg.defaultModel ?? null,
     defaultPermissionMode: cfg.defaultPermissionMode ?? null,
@@ -226,6 +228,8 @@ export function machineSettings(cfg: Partial<Pick<DaemonConfig, "defaultModel" |
     // written `false` turns it off. `COVEY_ARCHIVE_ON_MERGE=0` is the escape
     // for a daemon with no TUI to turn it off in.
     archiveOnMerge: cfg.archiveOnMerge ?? (process.env.COVEY_ARCHIVE_ON_MERGE === "0" ? false : null),
+    // `COVEY_KEEP_COPIES=0` is the escape for a daemon with no TUI, as above.
+    keepCopies: cfg.keepCopies ?? (process.env.COVEY_KEEP_COPIES === "0" ? false : null),
     decisions: decisionSettings(cfg.decisions),
     // The default fleet is what a machine that names none is in, so only
     // another name is written down and `daemon.json` holds nothing for most

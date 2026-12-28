@@ -58,7 +58,7 @@ export type ChatScope =
 export function chatProjectOf(projects: Iterable<Project>, scope: ChatScope, key: string): Project | undefined {
   const about = scope.level === "project" ? scope.members.find((m) => m.key === key)?.projectId : undefined;
   if (scope.level === "project" && !about) return undefined;
-  for (const p of projects) if (chatLevel(p) === scope.level && p.chatOf === about) return p;
+  for (const p of projects) if (chatLevel(p) === scope.level && p.chatOf === about && !p.movedTo) return p;
   return undefined;
 }
 

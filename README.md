@@ -24,6 +24,8 @@ working machine beside it.*
 - Tailscale-native: a daemon bound to your tailnet accepts peers that `tailscale whois`
   says belong to you. No tokens to copy on a personal tailnet.
 - Threads can be **moved between machines** and resume with full memory.
+- Every machine keeps a **copy of the conversations** of its fleet. When a machine goes offline,
+  read its threads and chats and continue them on another one. `covey sync` shows the copies.
 - A control panel per machine: update it from git and restart its daemon without leaving the
   TUI, and set the model and permission mode new threads there start with. The client can
   update and relaunch *itself* the same way — no quitting to pull and build.
